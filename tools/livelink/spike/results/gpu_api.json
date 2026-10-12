@@ -1,0 +1,90 @@
+{
+ "blender": "5.2.0 LTS",
+ "gpu_dir": [
+  "capabilities",
+  "compute",
+  "init",
+  "matrix",
+  "platform",
+  "select",
+  "shader",
+  "state",
+  "texture",
+  "types"
+ ],
+ "gpu_types": [
+  "Buffer",
+  "GPUBatch",
+  "GPUDevice",
+  "GPUFrameBuffer",
+  "GPUIndexBuf",
+  "GPUOffScreen",
+  "GPUShader",
+  "GPUShaderCreateInfo",
+  "GPUStageInterfaceInfo",
+  "GPUTexture",
+  "GPUUniformBuf",
+  "GPUVertBuf",
+  "GPUVertFormat",
+  "MatrixStackContext",
+  "OffScreenStackContext"
+ ],
+ "gpu_state": [
+  "active_framebuffer_get",
+  "blend_get",
+  "blend_set",
+  "clip_distances_set",
+  "color_mask_set",
+  "depth_mask_get",
+  "depth_mask_set",
+  "depth_test_get",
+  "depth_test_set",
+  "face_culling_set",
+  "front_facing_set",
+  "line_width_get",
+  "line_width_set",
+  "point_size_set",
+  "program_point_size_set",
+  "scissor_get",
+  "scissor_set",
+  "scissor_test_set",
+  "viewport_get",
+  "viewport_set"
+ ],
+ "fb_type_name": "builtins.GPUFrameBuffer",
+ "fb_methods": [
+  "bind",
+  "clear",
+  "is_bound",
+  "read_color",
+  "read_depth",
+  "viewport_get",
+  "viewport_set"
+ ],
+ "fb_docs": {
+  "bind": ".. method:: bind()\n\n   Context manager to ensure balanced bind calls, even in the case of an error.",
+  "clear": ".. method:: clear(*, color=None, depth=None, stencil=None)\n\n   Fill color, depth and stencil textures with specific value.\n   Common values: color=(0.0, 0.0, 0.0, 1.0), depth=1.0, stencil=0.\n\n   :param color: Sequence of 3 or 4 floats representing ``(r, g, b, a)``.\n   :type color: Sequence[float] | None\n   :param depth: depth value.\n   :type depth: float | None\n   :param stencil: stencil value.\n   :type stencil: int | None",
+  "read_color": ".. method:: read_color(x, y, xsize, ysize, channels, slot, format, *, data=None)\n\n   Read a block of pixels from the frame buffer.\n\n   :param x: Lower left corner x of a rectangular block of pixels.\n   :type x: int\n   :param y: Lower left corner y of a rectangular block of pixels.\n   :type y: int\n   :param xsize: Width of the pixel rectangle.\n   :type xsize: int\n   :param ysize: Height of the pixel rectangle.\n   :type ysize: int\n   :param channels: Number of components to read.\n   :type channels: int\n   :param slot: The framebuffer slot to read data from.\n   :type slot: int\n   :param format: The format that describes the content of a single channel.\n      ``UINT_24_8`` is deprecated, use ``FLOAT`` instead.\n   :type format: Literal['FLOAT', 'INT', 'UINT', 'UBYTE', 'UINT_24_8', '10_11_11_REV']\n   :param data: Optional Buffer object to fill with the pixels values.\n   :type data: :class:`gpu.types.Buffer` | None\n   :return: The Buffer with the read pixels.\n   :rtype: :class:`gpu.types.Buffer`",
+  "read_depth": ".. method:: read_depth(x, y, xsize, ysize, *, data=None)\n\n   Read a pixel depth block from the frame buffer.\n\n   :param x: Lower left corner x of a rectangular block of pixels.\n   :type x: int\n   :param y: Lower left corner y of a rectangular block of pixels.\n   :type y: int\n   :param xsize: Width of the pixel rectangle.\n   :type xsize: int\n   :param ysize: Height of the pixel rectangle.\n   :type ysize: int\n   :param data: Optional Buffer object to fill with the pixels values.\n   :type data: :class:`gpu.types.Buffer` | None\n   :return: The Buffer with the read pixels.\n   :rtype: :class:`gpu.types.Buffer`",
+  "viewport_get": ".. method:: viewport_get()\n\n   Returns position and dimension to current viewport.\n\n   :return: The viewport as ``(x, y, width, height)``.\n   :rtype: tuple[int, int, int, int]",
+  "viewport_set": ".. method:: viewport_set(x, y, xsize, ysize)\n\n   Set the viewport for this framebuffer object.\n   Note: The viewport state is not saved upon framebuffer rebind.\n\n   :param x: Lower left corner x of the viewport rectangle, in pixels.\n   :type x: int\n   :param y: Lower left corner y of the viewport rectangle, in pixels.\n   :type y: int\n   :param xsize: Width of the viewport.\n   :type xsize: int\n   :param ysize: Height of the viewport.\n   :type ysize: int"
+ },
+ "offscreen_type": "builtins.GPUOffScreen",
+ "offscreen_methods": [
+  "bind",
+  "draw_view3d",
+  "free",
+  "height",
+  "texture_color",
+  "unbind",
+  "width"
+ ],
+ "offscreen_docs": {
+  "bind": ".. method:: bind()\n\n   Context manager to ensure balanced bind calls, even in the case of an error.\n\n   :return: A context manager for the off-screen binding.\n   :rtype: :class:`gpu.types.OffScreenStackContext`",
+  "draw_view3d": ".. method:: draw_view3d(scene, view_layer, view3d, region, view_matrix, projection_matrix, *, do_color_management=False, draw_background=True)\n\n   Draw the 3d viewport in the offscreen object.\n\n   :param scene: Scene to draw.\n   :type scene: :class:`bpy.types.Scene`\n   :param view_layer: View layer to draw.\n   :type view_layer: :class:`bpy.types.ViewLayer`\n   :param view3d: 3D View to get the drawing settings from.\n   :type view3d: :class:`bpy.types.SpaceView3D`\n   :param region: Region of the 3D View (required as temporary draw target).\n   :type region: :class:`bpy.types.Region`\n   :param view_matrix: View Matrix (e.g. ``camera.matrix_world.inverted()``).\n   :type view_matrix: :class:`mathutils.Matrix`\n   :param projection_matrix: Projection Matrix (e.g. ``camera.calc_matrix_camera(...)``).\n   :type projection_matrix: :class:`mathutils.Matrix`\n   :param do_color_management: Color manage the output.\n   :type do_color_management: bool\n   :param draw_background: Draw background.\n   :type draw_background: bool",
+  "free": ".. method:: free()\n\n   Free the offscreen object.\n   The framebuffer, texture and render objects will no longer be accessible.",
+  "unbind": ".. method:: unbind(*, restore=True)\n\n   Unbind the offscreen object.\n\n   :param restore: Restore the OpenGL state, can only be used when the state has been saved before.\n   :type restore: bool"
+ },
+ "offscreen_init_doc": "Initialize self.  See help(type(self)) for accurate signature.",
+ "GPUTexture_read_doc": ".. method:: read()\n\n   Creates a buffer with the value of all pixels.\n\n   :return: The Buffer with the read pixels.\n   :rtype: :class:`gpu.types.Buffer`"
+}

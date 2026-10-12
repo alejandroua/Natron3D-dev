@@ -1,0 +1,16 @@
+{
+ "role": "reader",
+ "format": "RGBA16",
+ "w": 1920,
+ "h": 1080,
+ "received": 234,
+ "torn": 6,
+ "bad_payload": 0,
+ "first_error": null,
+ "dropped_by_writer_backlog": 0,
+ "lat_ms_mean": 4.764550427350427,
+ "lat_ms_p50": 4.4036,
+ "lat_ms_p95": 6.373399999999999,
+ "copy_ms_mean": 3.2178286324786325,
+ "achieved_fps": 23.51296734664062
+}

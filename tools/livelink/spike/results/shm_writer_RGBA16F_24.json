@@ -1,0 +1,15 @@
+{
+ "role": "writer",
+ "format": "RGBA16F",
+ "w": 1920,
+ "h": 1080,
+ "rate_requested": 24.0,
+ "published": 180,
+ "dropped": 0,
+ "pub_ms_mean": 64.78707444444444,
+ "gen_ms_mean": 58.127347777777786,
+ "chk_ms_mean": 5.134178888888889,
+ "publish_ms_mean": 1.5238155555555555,
+ "pub_ms_p95": 79.07352499999999,
+ "achieved_fps": 15.105921209162801
+}

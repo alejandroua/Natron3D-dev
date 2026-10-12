@@ -1,0 +1,189 @@
+{
+ "probe": "depth",
+ "part": "b",
+ "errors": [],
+ "steps": [
+  {
+   "t": 0.002,
+   "note": "part_b_setup"
+  },
+  {
+   "t": 0.432,
+   "note": "part_b_fmt",
+   "fmt": "RGBA8",
+   "unique": 1,
+   "ms": 3.2388966608171663,
+   "err": null
+  },
+  {
+   "t": 0.706,
+   "note": "part_b_fmt",
+   "fmt": "RGBA16F",
+   "unique": 1,
+   "ms": 5.739986655923228,
+   "err": null
+  },
+  {
+   "t": 0.888,
+   "note": "part_b_fmt",
+   "fmt": "RGBA32F",
+   "unique": 1,
+   "ms": 4.48766666619728,
+   "err": null
+  },
+  {
+   "t": 0.9,
+   "note": "part_b_complete"
+  }
+ ],
+ "B": {
+  "shader": "SMOOTH_COLOR",
+  "RGBA8": {
+   "format_kwarg": "accepted",
+   "create_ms": 1.8436999525874853,
+   "viewport": [
+    0,
+    0,
+    1280,
+    720
+   ],
+   "draw_read_ms": 4.718299955129623,
+   "corners": [
+    [
+     "0.75294125",
+     "0.7960785",
+     "0.0"
+    ],
+    [
+     "0.0",
+     "0.0",
+     "0.0"
+    ],
+    [
+     "0.0",
+     "0.0",
+     "0.0"
+    ]
+   ],
+   "unique_r_midband": 1,
+   "unique_r_whole": 2,
+   "unique_r_midband_identity": 128,
+   "corners_identity": [
+    [
+     "0.0",
+     "0.0",
+     "0.0"
+    ],
+    [
+     "0.5019608",
+     "0.5019608",
+     "0.0"
+    ]
+   ],
+   "precision_verdict": "flat/quantized (1 values)",
+   "draw_read_ms_mean30": 3.2388966608171663,
+   "texture_read": "ok len=3686400"
+  },
+  "RGBA16F": {
+   "format_kwarg": "accepted",
+   "create_ms": 0.7522001396864653,
+   "viewport": [
+    0,
+    0,
+    1280,
+    720
+   ],
+   "draw_read_ms": 8.888199925422668,
+   "corners": [
+    [
+     "0.75146484",
+     "0.7939453",
+     "0.0"
+    ],
+    [
+     "0.0",
+     "0.0",
+     "0.0"
+    ],
+    [
+     "0.0",
+     "0.0",
+     "0.0"
+    ]
+   ],
+   "unique_r_midband": 1,
+   "unique_r_whole": 2,
+   "unique_r_midband_identity": 640,
+   "corners_identity": [
+    [
+     "0.00039052963",
+     "0.0006942749",
+     "0.0"
+    ],
+    [
+     "0.5",
+     "0.5004883",
+     "0.0"
+    ]
+   ],
+   "precision_verdict": "flat/quantized (1 values)",
+   "draw_read_ms_mean30": 5.739986655923228,
+   "texture_read": "ok len=14745600"
+  },
+  "RGBA32F": {
+   "format_kwarg": "accepted",
+   "create_ms": 0.6100998725742102,
+   "viewport": [
+    0,
+    0,
+    1280,
+    720
+   ],
+   "draw_read_ms": 10.080400155857205,
+   "corners": [
+    [
+     "0.751503",
+     "0.7943925",
+     "0.0"
+    ],
+    [
+     "0.0",
+     "0.0",
+     "0.0"
+    ],
+    [
+     "0.0",
+     "0.0",
+     "0.0"
+    ]
+   ],
+   "unique_r_midband": 1,
+   "unique_r_whole": 2,
+   "unique_r_midband_identity": 640,
+   "corners_identity": [
+    [
+     "0.000390625",
+     "0.00069444446",
+     "0.0"
+    ],
+    [
+     "0.5003906",
+     "0.50069445",
+     "0.0"
+    ]
+   ],
+   "precision_verdict": "flat/quantized (1 values)",
+   "draw_read_ms_mean30": 4.48766666619728,
+   "texture_read": "ok len=14745600"
+  }
+ },
+ "read_style": "5.x",
+ "B_done": true,
+ "all_done": true,
+ "finish_reason": "complete",
+ "duration_s": 25.0,
+ "region": [
+  1311,
+  861
+ ]
+}

@@ -1,0 +1,121 @@
+{
+ "probe": "depth",
+ "part": "a",
+ "errors": [],
+ "steps": [
+  {
+   "t": 0.001,
+   "note": "part_a_setup",
+   "engine_ok": true
+  },
+  {
+   "t": 1.267,
+   "note": "part_a_complete",
+   "verdict": "FLOAT adds no info (same 8-bit source)"
+  }
+ ],
+ "engine_unavailable": {
+  "engine": "BLENDER_EEVEE_NEXT",
+  "error": "bpy_struct: item.attr = val: enum \"BLENDER_EEVEE_NEXT\" not found in ('BLENDER_EEVEE', 'BLENDER_WORKBENCH', 'CYCLES')"
+ },
+ "A": {
+  "engine_ok": true,
+  "pairs": [
+   {
+    "strip_unique_UBYTE": 119,
+    "strip_unique_FLOAT": 119,
+    "frame_unique_UBYTE": 256,
+    "frame_unique_FLOAT": 256,
+    "mean_abs_diff_uf": 64.25038485395052
+   },
+   {
+    "strip_unique_UBYTE": 119,
+    "strip_unique_FLOAT": 119,
+    "frame_unique_UBYTE": 256,
+    "frame_unique_FLOAT": 256,
+    "mean_abs_diff_uf": 64.25038485395052
+   },
+   {
+    "strip_unique_UBYTE": 119,
+    "strip_unique_FLOAT": 119,
+    "frame_unique_UBYTE": 256,
+    "frame_unique_FLOAT": 256,
+    "mean_abs_diff_uf": 64.25038485395052
+   },
+   {
+    "strip_unique_UBYTE": 142,
+    "strip_unique_FLOAT": 142,
+    "frame_unique_UBYTE": 256,
+    "frame_unique_FLOAT": 256,
+    "mean_abs_diff_uf": 9.963604220002802
+   },
+   {
+    "strip_unique_UBYTE": 142,
+    "strip_unique_FLOAT": 142,
+    "frame_unique_UBYTE": 256,
+    "frame_unique_FLOAT": 256,
+    "mean_abs_diff_uf": 9.963604220002802
+   },
+   {
+    "strip_unique_UBYTE": 142,
+    "strip_unique_FLOAT": 142,
+    "frame_unique_UBYTE": 256,
+    "frame_unique_FLOAT": 256,
+    "mean_abs_diff_uf": 9.963604220002802
+   },
+   {
+    "strip_unique_UBYTE": 142,
+    "strip_unique_FLOAT": 142,
+    "frame_unique_UBYTE": 256,
+    "frame_unique_FLOAT": 256,
+    "mean_abs_diff_uf": 9.963604220002802
+   },
+   {
+    "strip_unique_UBYTE": 142,
+    "strip_unique_FLOAT": 142,
+    "frame_unique_UBYTE": 256,
+    "frame_unique_FLOAT": 256,
+    "mean_abs_diff_uf": 9.963604220002802
+   },
+   {
+    "strip_unique_UBYTE": 142,
+    "strip_unique_FLOAT": 142,
+    "frame_unique_UBYTE": 256,
+    "frame_unique_FLOAT": 256,
+    "mean_abs_diff_uf": 9.963604220002802
+   },
+   {
+    "strip_unique_UBYTE": 142,
+    "strip_unique_FLOAT": 142,
+    "frame_unique_UBYTE": 256,
+    "frame_unique_FLOAT": 256,
+    "mean_abs_diff_uf": 9.963604220002802
+   },
+   {
+    "strip_unique_UBYTE": 142,
+    "strip_unique_FLOAT": 142,
+    "frame_unique_UBYTE": 256,
+    "frame_unique_FLOAT": 256,
+    "mean_abs_diff_uf": 9.963604220002802
+   },
+   {
+    "strip_unique_UBYTE": 142,
+    "strip_unique_FLOAT": 142,
+    "frame_unique_UBYTE": 256,
+    "frame_unique_FLOAT": 256,
+    "mean_abs_diff_uf": 9.963604220002802
+   }
+  ],
+  "strip_unique_UBYTE_max": 142,
+  "strip_unique_FLOAT_max": 142,
+  "verdict": "FLOAT adds no info (same 8-bit source)"
+ },
+ "read_style": "5.x",
+ "A_done": true,
+ "finish_reason": "timeout",
+ "duration_s": 26.0,
+ "region": [
+  1311,
+  861
+ ]
+}

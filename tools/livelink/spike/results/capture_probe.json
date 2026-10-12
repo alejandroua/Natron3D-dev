@@ -1,0 +1,136 @@
+{
+ "probe": "capture",
+ "errors": [],
+ "buckets": {
+  "ROWTEST": {
+   "UBYTE": {
+    "n": 21,
+    "read_ms_mean": 1.2243714161394608,
+    "read_ms_p95": 1.5654000453650951,
+    "conv_ms_mean": 0.011228579318239576,
+    "region_mp": 1.128771,
+    "est_1080p_ms": 2.249222002077291
+   },
+   "FLOAT": {
+    "n": 20,
+    "read_ms_mean": 4.75430004298687,
+    "read_ms_p95": 6.748365133535118,
+    "conv_ms_mean": 0.021134980488568544,
+    "region_mp": 1.128771,
+    "est_1080p_ms": 8.733849974120147
+   }
+  },
+  "P1_SOLID": {
+   "FLOAT": {
+    "n": 69,
+    "read_ms_mean": 3.9118724618700966,
+    "read_ms_p95": 5.229700030758977,
+    "conv_ms_mean": 0.021259408390176468,
+    "region_mp": 1.128771,
+    "est_1080p_ms": 7.18627492815977
+   },
+   "UBYTE": {
+    "n": 69,
+    "read_ms_mean": 1.2064043371735707,
+    "read_ms_p95": 1.5603799838572738,
+    "conv_ms_mean": 0.01018697166464467,
+    "region_mp": 1.128771,
+    "est_1080p_ms": 2.2162157191876086
+   }
+  },
+  "P2_MATERIAL": {
+   "FLOAT": {
+    "n": 71,
+    "read_ms_mean": 5.780442260389386,
+    "read_ms_p95": 7.716750027611852,
+    "conv_ms_mean": 0.021009860088078067,
+    "region_mp": 1.128771,
+    "est_1080p_ms": 10.618916566020417
+   },
+   "UBYTE": {
+    "n": 70,
+    "read_ms_mean": 1.1683985757242357,
+    "read_ms_p95": 1.4836650225333867,
+    "conv_ms_mean": 0.009707138607544559,
+    "region_mp": 1.128771,
+    "est_1080p_ms": 2.1463975302535014
+   }
+  },
+  "P3_EEVEE": {
+   "UBYTE": {
+    "n": 70,
+    "read_ms_mean": 1.2005485760580217,
+    "read_ms_p95": 1.5578650403767824,
+    "conv_ms_mean": 0.010089998665664877,
+    "region_mp": 1.128771,
+    "est_1080p_ms": 2.205458438703611
+   },
+   "FLOAT": {
+    "n": 70,
+    "read_ms_mean": 5.652389994689396,
+    "read_ms_p95": 7.765755010768771,
+    "conv_ms_mean": 0.021287150281880583,
+    "region_mp": 1.128771,
+    "est_1080p_ms": 10.383679145715059
+   }
+  },
+  "P4_CYCLES": {
+   "UBYTE": {
+    "n": 67,
+    "read_ms_mean": 3.6413999997190576,
+    "read_ms_p95": 10.036709951236844,
+    "conv_ms_mean": 0.020994019430519928,
+    "region_mp": 1.128771,
+    "est_1080p_ms": 6.689405591937991
+   },
+   "FLOAT": {
+    "n": 67,
+    "read_ms_mean": 10.940986567301982,
+    "read_ms_p95": 39.68368011992425,
+    "conv_ms_mean": 0.025098497020219688,
+    "region_mp": 1.128771,
+    "est_1080p_ms": 20.099054410467126
+   }
+  },
+  "P5_SOLID": {
+   "UBYTE": {
+    "n": 46,
+    "read_ms_mean": 1.249419575881051,
+    "read_ms_p95": 1.6295249806717038,
+    "conv_ms_mean": 0.01326955490462158,
+    "region_mp": 1.128771,
+    "est_1080p_ms": 2.295236529417346
+   },
+   "FLOAT": {
+    "n": 45,
+    "read_ms_mean": 6.088553317305115,
+    "read_ms_p95": 9.124680003151292,
+    "conv_ms_mean": 0.02100888846649064,
+    "region_mp": 1.128771,
+    "est_1080p_ms": 11.184929590469533
+   }
+  }
+ },
+ "row_order": {
+  "red_row_median": 809.5,
+  "blue_row_median": 50.5,
+  "red_rows": 82,
+  "blue_rows": 82,
+  "conclusion": "row0=bottom(GL); row index rises upward"
+ },
+ "api": {
+  "active_fb": "gpu.state.active_framebuffer_get()",
+  "read_color_doc": ".. method:: read_color(x, y, xsize, ysize, channels, slot, format, *, data=None)\n\n   Read a block of pixels from the frame buffer.\n\n   :param x: Lower left corner x of a rectangular block of pixels.\n   :type x: int\n   :param y: Lower left corner y of a rectangular block of pixels.\n   :type y: int\n   :param xsize: Width of the pixel rectangle.\n   :type xsize: int\n   :param ysize: Height of the pixel rectangle.\n   :type ysize: int\n   :param channels: Number of components to read.\n   :type channels: int\n   :param slot: The framebuffer slot to read data from.\n   :type slot: int\n   :param format: The format that describes the content of a single channel.\n      ``UINT_24_8`` is deprecated, use ``FLOAT`` instead.\n   :type format: Literal['FLOAT', 'INT', 'UINT', 'UBYTE', 'UINT_24_8', '10_11_11_REV']\n   :param data: Optional Buffer object to fill with the pixels values.\n   :type data: :class:`gpu.types.Buffer` | None\n   :return: The Buffer with the read pixels.\n   :rtype: :class:`gpu.types.Buffer`",
+  "read_color_signature": "(x,y,w,h,4,slot=0,format='UBYTE')",
+  "rowtest_done_at_try": 1,
+  "engine_P3_EEVEE": "BLENDER_EEVEE",
+  "engine_P4_CYCLES": "CYCLES"
+ },
+ "region": [
+  1311,
+  861
+ ],
+ "draw_calls": 772,
+ "draw_errors": 0,
+ "duration_s": 34.0
+}

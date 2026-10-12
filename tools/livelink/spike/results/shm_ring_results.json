@@ -1,0 +1,182 @@
+{
+ "python": "3.14.0",
+ "numpy": "2.5.3",
+ "platform": "win32",
+ "configs": [
+  {
+   "format": "RGBA8",
+   "rate": 24.0,
+   "writer": {
+    "role": "writer",
+    "format": "RGBA8",
+    "w": 1920,
+    "h": 1080,
+    "rate_requested": 24.0,
+    "published": 240,
+    "dropped": 0,
+    "pub_ms_mean": 10.370124166666667,
+    "gen_ms_mean": 4.4620179166666665,
+    "chk_ms_mean": 5.112967083333333,
+    "publish_ms_mean": 0.7910670833333333,
+    "pub_ms_p95": 13.05936999999999,
+    "achieved_fps": 24.06164280102977
+   },
+   "reader": {
+    "role": "reader",
+    "format": "RGBA8",
+    "w": 1920,
+    "h": 1080,
+    "received": 225,
+    "torn": 15,
+    "bad_payload": 0,
+    "first_error": null,
+    "dropped_by_writer_backlog": 0,
+    "lat_ms_mean": 2.3959586666666666,
+    "lat_ms_p50": 2.2548,
+    "lat_ms_p95": 2.9919399999999996,
+    "copy_ms_mean": 1.6086946666666666,
+    "achieved_fps": 22.774155050976457
+   }
+  },
+  {
+   "format": "RGBA8",
+   "rate": 0.0,
+   "writer": {
+    "role": "writer",
+    "format": "RGBA8",
+    "w": 1920,
+    "h": 1080,
+    "rate_requested": 0.0,
+    "published": 120,
+    "dropped": 0,
+    "pub_ms_mean": 10.149071666666666,
+    "gen_ms_mean": 4.47642,
+    "chk_ms_mean": 4.891405833333335,
+    "publish_ms_mean": 0.7799175,
+    "pub_ms_p95": 13.750744999999997,
+    "achieved_fps": 92.10362609842338
+   },
+   "reader": {
+    "role": "reader",
+    "format": "RGBA8",
+    "w": 1920,
+    "h": 1080,
+    "received": 115,
+    "torn": 5,
+    "bad_payload": 0,
+    "first_error": null,
+    "dropped_by_writer_backlog": 0,
+    "lat_ms_mean": 2.4112947826086963,
+    "lat_ms_p50": 2.2946,
+    "lat_ms_p95": 3.02952,
+    "copy_ms_mean": 1.6435504347826084,
+    "achieved_fps": 90.15631065963736
+   }
+  },
+  {
+   "format": "RGBA16",
+   "rate": 24.0,
+   "writer": {
+    "role": "writer",
+    "format": "RGBA16",
+    "w": 1920,
+    "h": 1080,
+    "rate_requested": 24.0,
+    "published": 240,
+    "dropped": 0,
+    "pub_ms_mean": 27.72098,
+    "gen_ms_mean": 20.892578333333336,
+    "chk_ms_mean": 5.263883750000001,
+    "publish_ms_mean": 1.5611341666666667,
+    "pub_ms_p95": 35.53538499999999,
+    "achieved_fps": 23.96151588842111
+   },
+   "reader": {
+    "role": "reader",
+    "format": "RGBA16",
+    "w": 1920,
+    "h": 1080,
+    "received": 234,
+    "torn": 6,
+    "bad_payload": 0,
+    "first_error": null,
+    "dropped_by_writer_backlog": 0,
+    "lat_ms_mean": 4.764550427350427,
+    "lat_ms_p50": 4.4036,
+    "lat_ms_p95": 6.373399999999999,
+    "copy_ms_mean": 3.2178286324786325,
+    "achieved_fps": 23.51296734664062
+   }
+  },
+  {
+   "format": "RGBA16F",
+   "rate": 24.0,
+   "writer": {
+    "role": "writer",
+    "format": "RGBA16F",
+    "w": 1920,
+    "h": 1080,
+    "rate_requested": 24.0,
+    "published": 180,
+    "dropped": 0,
+    "pub_ms_mean": 64.78707444444444,
+    "gen_ms_mean": 58.127347777777786,
+    "chk_ms_mean": 5.134178888888889,
+    "publish_ms_mean": 1.5238155555555555,
+    "pub_ms_p95": 79.07352499999999,
+    "achieved_fps": 15.105921209162801
+   },
+   "reader": {
+    "role": "reader",
+    "format": "RGBA16F",
+    "w": 1920,
+    "h": 1080,
+    "received": 175,
+    "torn": 5,
+    "bad_payload": 0,
+    "first_error": null,
+    "dropped_by_writer_backlog": 0,
+    "lat_ms_mean": 4.717363428571429,
+    "lat_ms_p50": 4.4663,
+    "lat_ms_p95": 5.75496,
+    "copy_ms_mean": 3.2124462857142864,
+    "achieved_fps": 14.866548263341803
+   }
+  },
+  {
+   "format": "RGBA32F",
+   "rate": 24.0,
+   "writer": {
+    "role": "writer",
+    "format": "RGBA32F",
+    "w": 1920,
+    "h": 1080,
+    "rate_requested": 24.0,
+    "published": 120,
+    "dropped": 0,
+    "pub_ms_mean": 17.9594925,
+    "gen_ms_mean": 7.5621275,
+    "chk_ms_mean": 7.123245,
+    "publish_ms_mean": 3.2704925000000005,
+    "pub_ms_p95": 22.212564999999998,
+    "achieved_fps": 24.091494194274777
+   },
+   "reader": {
+    "role": "reader",
+    "format": "RGBA32F",
+    "w": 1920,
+    "h": 1080,
+    "received": 116,
+    "torn": 4,
+    "bad_payload": 0,
+    "first_error": null,
+    "dropped_by_writer_backlog": 0,
+    "lat_ms_mean": 9.501783620689656,
+    "lat_ms_p50": 8.8551,
+    "lat_ms_p95": 11.652425,
+    "copy_ms_mean": 6.308315517241379,
+    "achieved_fps": 23.577551577339992
+   }
+  }
+ ]
+}

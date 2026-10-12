@@ -1,0 +1,16 @@
+{
+ "role": "reader",
+ "format": "RGBA32F",
+ "w": 1920,
+ "h": 1080,
+ "received": 116,
+ "torn": 4,
+ "bad_payload": 0,
+ "first_error": null,
+ "dropped_by_writer_backlog": 0,
+ "lat_ms_mean": 9.501783620689656,
+ "lat_ms_p50": 8.8551,
+ "lat_ms_p95": 11.652425,
+ "copy_ms_mean": 6.308315517241379,
+ "achieved_fps": 23.577551577339992
+}
