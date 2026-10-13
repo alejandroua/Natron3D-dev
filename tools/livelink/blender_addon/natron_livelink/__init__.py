@@ -579,10 +579,21 @@ class NATRON_PT_livelink_panel(bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
+        try:
+            self._draw_inner(context, layout)
+        except Exception as e:
+            import traceback
+            col = layout.column(align=True)
+            box = col.box()
+            box.label(text="panel error:", icon="ERROR")
+            msg = "".join(traceback.format_exception_only(type(e), e)).strip()
+            for i in range(0, len(msg), 40):
+                box.label(text=msg[i:i + 40])
+
+    def _draw_inner(self, context, layout):
         p = context.scene
         col = layout.column()
-        col.label(text="v%d.%d.%d" % bl_info["version"],
-                  icon="LINK")
+        col.label(text="v%d.%d.%d" % bl_info["version"])
         col.label(text=p.natron_link_status or "idle")
         row = col.row(align=True)
         row.operator("natron.livelink_connect", icon="LINKED", text="Connect")
@@ -590,7 +601,7 @@ class NATRON_PT_livelink_panel(bpy.types.Panel):
         col.prop(p, "natron_link_auto_connect")
         col.prop(p, "natron_link_bit_depth")
         col.prop(p, "natron_link_min_interval_ms")
-        col.operator("natron.livelink_launch_natron", icon="RENDER_ANIM")
+        col.operator("natron.livelink_launch_natron")
         if p.natron_link_project_path:
             col.label(text="project: %s" % p.natron_link_project_path)
         col.prop(p, "natron_link_auto_quit")
@@ -686,9 +697,15 @@ _PROP_DEFS = {
 
 def register():
     for c in _classes:
-        bpy.utils.register_class(c)
+        try:
+            bpy.utils.register_class(c)
+        except Exception as e:
+            _log("register_class %s failed: %s" % (c.__name__, e))
     for name, mk in _PROP_DEFS.items():
-        setattr(bpy.types.Scene, name, mk())
+        try:
+            setattr(bpy.types.Scene, name, mk())
+        except Exception as e:
+            _log("register prop %s failed: %s" % (name, e))
     _register_handlers()
     # autostart after a tick so the scene/viewport are ready
     bpy.app.timers.register(_autostart, first_interval=0.5)
