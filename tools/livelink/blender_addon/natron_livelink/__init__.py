@@ -151,6 +151,9 @@ def _do_connect():
 
 
 def _do_disconnect():
+    import traceback
+    _log("disconnect called from:\n%s" %
+         "".join(traceback.format_stack()[:-1]))
     st = STATE
     _stop_tick()
     if st.cap:
@@ -202,6 +205,8 @@ def _write_results():
             "scene_frame": int(bpy.context.scene.frame_current),
             "connected": bool(ctl and ctl.connected),
             "published": STATE.writer.published if STATE.writer else 0,
+            "frame_max": getattr(STATE.writer, "last_frame_max", None),
+            "frame_unique": getattr(STATE.writer, "last_frame_unique", None),
         }
         path = os.path.join(rd, "blender_last.json")
         tmp = path + ".tmp"
@@ -219,10 +224,57 @@ def _tick():
     try:
         if st.ctl:
             st.ctl.tick()
+        if st.writer and st.writer.m is not None:
+            st.writer.touch_heartbeat()
+            _check_resize()
+            _check_engine_change()
+        # liveness breadcrumb: proves the timer loop is running
+        st.tick_count = getattr(st, "tick_count", 0) + 1
+        if st.tick_count % 200 == 0:   # every ~10 s at 20 Hz
+            _log("tick alive (%s publishes)" %
+                 (st.writer.published if st.writer else 0))
     except Exception:
         import traceback
         _log("addon tick traceback:\n%s" % traceback.format_exc())
     return 0.05
+
+
+_resize_pending = [0.0]
+
+
+def _check_resize():
+    """Viewport resize → re-create the session (the shm ring is fixed-size;
+    the node's sender-death detection swaps to the new session, holding the
+    last frame during the swap)."""
+    st = STATE
+    area, reg = capture_mod.find_v3d()
+    if area is None or reg is None:
+        return
+    if (reg.width, reg.height) == (st.writer.w, st.writer.h):
+        _resize_pending[0] = 0.0
+        return
+    now = time.time()
+    if not _resize_pending[0]:
+        _resize_pending[0] = now
+        return
+    if now - _resize_pending[0] > 0.5:
+        _log("viewport resized %dx%d -> %dx%d — re-creating the session"
+             % (st.writer.w, st.writer.h, reg.width, reg.height))
+        _resize_pending[0] = 0.0
+        _do_disconnect()
+        _do_connect()
+
+
+def _check_engine_change():
+    """Engine switch → re-send meta (the node's Status shows the new engine;
+    the stream itself needs no change)."""
+    st = STATE
+    eng = _engine_name()
+    if eng and st.writer.engine != eng:
+        st.writer.engine = eng
+        if st.ctl and st.ctl.connected:
+            st.ctl.send_meta()
+            _log("engine changed to %s — meta re-sent" % eng)
 
 
 def _start_tick():

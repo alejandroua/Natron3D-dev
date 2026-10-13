@@ -59,6 +59,9 @@ def main():
         _log("E2E RESULT: FAIL (LiveLinkSource not registered)")
         return 1
 
+    # (no canvas plumbing needed: the autotest's fake sender publishes at
+    # the default project format 1920x1080, so the RoD matches the canvas)
+
     ll = app.createNode("fr.inria.built-in.LiveLinkSource")
     _log("E2E node created: %s" % ll.getPluginID())
 
@@ -85,9 +88,11 @@ def main():
     # auto-refresh posts, the control channel and timeline seeks run
     pump(3.0)
 
-    # writer node: use the internal WriteEXR (direct OpenEXR path, no OIIO
-    # packing); fall back to WriteOIIO if absent
-    wr_id = [p for p in ids if "WriteEXR" in p] or [p for p in ids if "WriteOIIO" in p]
+    # (the project format is preset to the stream dims above — no mid-run
+    # canvas change needed)
+    # writer node: prefer WriteOIIO — this build's WriteEXR writes files
+    # whose scanline data doesn't round-trip (see M3-FINDINGS)
+    wr_id = [p for p in ids if "WriteOIIO" in p] or [p for p in ids if "WriteEXR" in p]
     _log("E2E writer ids: %s" % wr_id)
     if not wr_id:
         _log("E2E RESULT: FAIL (WriteOIIO missing)")
@@ -169,7 +174,7 @@ def main():
                 ann = json.load(f).get("frame")
         ok_sync = False
         if ann is not None and synced is not None:
-            ok_sync = abs(int(synced) - int(ann)) <= 6  # <=1s at 6fps
+            ok_sync = abs(int(synced) - int(ann)) <= 24  # ~1 s drift at 24 fps
         _log("E2E TIMELINE: %s (synced=%s frameTag=%s announced=%s)" %
              ("OK" if ok_sync else "FAIL", synced, tag, ann))
     except Exception as e:

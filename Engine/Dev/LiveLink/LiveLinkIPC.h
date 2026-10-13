@@ -61,6 +61,7 @@ struct StreamHeaderInfo
     std::string colorSpace;
     std::string sessionId;
     std::uint64_t seq = 0;
+    std::uint64_t heartbeatMs = 0;  // writer wall clock (UTC ms), per last publish
 };
 
 /// A complete frame pulled from the ring.

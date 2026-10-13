@@ -61,6 +61,7 @@ parseHeader(unsigned char* base, StreamHeaderInfo* info)
     info->sceneFlags = loadU32(reinterpret_cast<volatile std::uint32_t*>(base + kOffSceneFlags));
     info->scalePct = loadU32(reinterpret_cast<volatile std::uint32_t*>(base + kOffScalePct));
     info->seq = loadU64(reinterpret_cast<volatile std::uint64_t*>(base + kOffSeq));
+    info->heartbeatMs = loadU64(reinterpret_cast<volatile std::uint64_t*>(base + kOffHeartbeatMs));
     info->viewTransform.assign(reinterpret_cast<const char*>(base + kOffViewTransform), 32);
     info->colorSpace.assign(reinterpret_cast<const char*>(base + kOffColorSpace), 32);
     info->sessionId.assign(reinterpret_cast<const char*>(base + kOffSessionId), 40);

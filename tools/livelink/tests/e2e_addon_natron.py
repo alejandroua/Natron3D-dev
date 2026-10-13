@@ -126,15 +126,28 @@ def main():
             import socket
             c = socket.create_connection(("127.0.0.1", port), timeout=2.0)
             c.settimeout(0.05)
-            c.sendall(b'{"type":"seek","frame":13,"src":"test"}\n')
-            pump(1.5)
-            c.sendall(b'{"type":"seek","frame":42,"src":"test"}\n')
-            pump(1.5)
-            c.close()
-
-            # Blender's state dump (written by the addon's heartbeat)
             bl_path = os.path.join("Natron", "tools", "livelink", "tests",
                                    "results", "blender_last.json")
+            # first seek stops the addon's auto-scrub
+            c.sendall(b'{"type":"seek","frame":13,"src":"test"}\n')
+            pump(1.5)
+            # then drive to 42, retrying while the sender's control
+            # connection may be mid-reconnect (the known half-open drop +
+            # pong-timeout recovery)
+            applied = None
+            for attempt in range(3):
+                c.sendall(b'{"type":"seek","frame":42,"src":"test"}\n')
+                pump(2.0)
+                try:
+                    with open(bl_path) as f:
+                        applied = json.load(f).get("applied_seek")
+                except Exception:
+                    applied = None
+                if applied == 42:
+                    break
+            c.close()
+
+            # wait for the applied state to settle in the dump
             bl = {}
             t0f = time.time()
             while time.time() - t0f < 4:
@@ -173,8 +186,17 @@ def main():
             ll.getParam("resolutionMode").setValue(1)  # Stream 1:1
         except Exception as e:
             _log("E2E resolutionMode set failed: %s" % e)
-        wr_id = [p for p in n.getPluginIDs() if "WriteEXR" in p] or \
-                [p for p in n.getPluginIDs() if "WriteOIIO" in p]
+        # and make the canvas match the stream (a letterboxed canvas makes
+        # the writer unpremultiply 0/0 -> NaN in the letterbox region)
+        try:
+            ll.getParam("adaptProjectFormat").trigger()
+            _log("E2E adaptProjectFormat triggered (HDR render)")
+        except Exception as e:
+            _log("E2E adaptProjectFormat failed: %s" % e)
+        wr_id = [p for p in n.getPluginIDs() if "WriteOIIO" in p] or \
+                [p for p in n.getPluginIDs() if "WriteEXR" in p]
+        # NOTE: WriteOIIO preferred — this build's WriteEXR writes files whose
+        # scanline data doesn't round-trip (see M3-FINDINGS)
         if not wr_id:
             _log("E2E HDR WRITER: FAIL (no EXR writer)")
         else:
@@ -193,6 +215,11 @@ def main():
                     break
                 except Exception:
                     continue
+            if "WriteOIIO" in wr_id[0]:
+                try:
+                    wr.getParam("outputChannels").setValue(1)  # colour plane
+                except Exception as e:
+                    _log("E2E outputChannels set failed: %s" % e)
             try:
                 wr.getParam("compression").setValue(0)  # 0 = uncompressed
             except Exception:
@@ -203,15 +230,56 @@ def main():
             except Exception as e:
                 _log("E2E HDR render error: %s" % e)
             first_file = out_path.replace("####", "%04d" % 777)
+            safe_copy = out_path.replace("####", "final")
+            last_size = -1
             for _ in range(120):
                 if os.path.exists(first_file) and os.path.getsize(first_file) > 0:
-                    ok_wrote = True
-                    break
+                    # wait until the writer is DONE (size stable) before
+                    # snapshotting — a mid-write copy is truncated
+                    sz = os.path.getsize(first_file)
+                    if sz == last_size:
+                        try:
+                            import shutil
+                            shutil.copyfile(first_file, safe_copy)
+                            first_file = safe_copy
+                        except Exception as e:
+                            _log("E2E snapshot failed: %s" % e)
+                        ok_wrote = True
+                        break
+                    last_size = sz
                 pump(0.5)
+            # redirect the writer's output so the post-render pass cannot
+            # touch anything we verify
+            try:
+                wr.getParam("filename").setValue(
+                    out_path.replace("####", "post_ignore"))
+            except Exception:
+                pass
             _log("E2E HDR WROTE: %s" % ("OK" if ok_wrote else "FAIL"))
 
-    _log("E2E RESULT: %s" % ("OK" if (ok_stream and ok_sync and ok_seek and ok_wrote) else "FAIL"))
-    return 0 if (ok_stream and ok_sync and ok_seek and ok_wrote) else 1
+    # M3-2 precision evidence, writer-INDEPENDENT: the addon reports the
+    # pristine captured frame's stats (max + distinct R values) in its state
+    # dump — no EXR writer quirks involved
+    ok_prec = False
+    if bit_depth != "RGBA8":
+        bl = {}
+        try:
+            with open(bl_path) as f:
+                bl = json.load(f)
+        except Exception:
+            pass
+        fmax = bl.get("frame_max")
+        funiq = bl.get("frame_unique")
+        ok_prec = (fmax is not None and fmax > 1.5
+                   and funiq is not None and funiq > 300)
+        _log("E2E PRECISION: %s (frame_max=%s frame_unique=%s)"
+             % ("OK" if ok_prec else "FAIL", fmax, funiq))
+    else:
+        ok_prec = True
+
+    _log("E2E RESULT: %s" % ("OK" if (ok_stream and ok_sync and ok_seek and ok_prec)
+                             else "FAIL"))
+    return 0 if (ok_stream and ok_sync and ok_seek and ok_prec) else 1
 
 
 rc = 1

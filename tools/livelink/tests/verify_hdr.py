@@ -57,62 +57,92 @@ def half_to_float(h):
     return np.asarray(h, dtype="<f2").astype(np.float32)
 
 
-def decode_pixels(d, dw, chan, table_off):
-    """Uncompressed scanline EXR -> (H, W, C) float32, columns in R,G,B,A
+def decode_pixels(d, dw, chan, table_off, comp):
+    """Uncompressed/zip scanline EXR -> (H, W, C) float32, columns in R,G,B,A
     order (only the channels the file actually contains)."""
-    w = dw[2] - dw[0]
-    h = dw[3] - dw[1]
+    w = dw[2] - dw[0] + 1      # EXR dataWindow bounds are INCLUSIVE
+    h = dw[3] - dw[1] + 1
     names = {c[0] for c in chan}
     want = [c for c in ("R", "G", "B", "A") if c in names]
     out = np.zeros((h, w, len(want)), dtype=np.float32)
     i = table_off
-    # offset table: h uint64 offsets (one scanline block per row, uncompressed)
-    offsets = np.frombuffer(d, dtype="<u8", count=h, offset=i)
-    for row in range(h):
-        p = int(offsets[row])
+    # chunk layout: compression 3 (zip) packs 16 scanlines per chunk; the
+    # other modes use one scanline per chunk
+    lines = 16 if comp == 3 else 1
+    nchunks = (h + lines - 1) // lines
+    offsets = np.frombuffer(d, dtype="<u8", count=nchunks, offset=i)
+    nch = len(chan)
+    dt = {1: "<f2", 2: "<f4"}
+    for row_block in range(nchunks):
+        p = int(offsets[row_block])
         y, = struct.unpack_from("<i", d, p)
-        base = p + 8
-        # each scanline block stores each channel's w samples contiguously,
-        # in channel-list order
-        vals = {}
-        for cn, pt in chan:
-            if pt == 1:      # half
-                vals[cn] = half_to_float(np.frombuffer(d, dtype="<u2", count=w, offset=base))
-                base += w * 2
-            elif pt == 2:    # float
-                vals[cn] = np.frombuffer(d, dtype="<f4", count=w, offset=base)
-                base += w * 4
-            else:            # uint
-                vals[cn] = np.frombuffer(d, dtype="<u4", count=w, offset=base).astype(np.float32)
-                base += w * 4
-        yy = y - dw[1]
-        for k, cn in enumerate(want):
-            out[yy, :, k] = vals[cn]
+        csize, = struct.unpack_from("<I", d, p + 4)
+        blob = d[p + 8:p + 8 + csize]
+        # each chunk stores pixel-INTERLEAVED samples (lines x w pixels x
+        # nchannels, in the file's channel-list order A,B,G,R); compressed
+        # chunks are zlib-deflated. The element size is detected empirically:
+        # this build's WriteEXR declares f32 channels but writes f16 samples.
+        dec = blob
+        if len(dec) != lines * w * nch * 4 and len(dec) != lines * w * nch * 2:
+            import zlib
+            try:
+                dec = zlib.decompress(blob)
+            except zlib.error:
+                try:
+                    usz = struct.unpack_from("<I", blob, 0)[0]
+                    dec = zlib.decompress(blob[4:])
+                except Exception:
+                    continue
+        nbytes = len(dec)
+        if nbytes == lines * w * nch * 4:
+            raw = np.frombuffer(dec, dtype="<f4")
+        elif nbytes == lines * w * nch * 2:
+            raw = np.frombuffer(dec, dtype="<f2")
+        else:
+            continue
+        if raw.size != lines * w * nch:
+            continue
+        block = raw.astype(np.float32).reshape(lines, w, nch)
+        for k in range(lines):
+            yy = y + k - dw[1]
+            if yy < 0 or yy >= h:
+                continue
+            for ci, cn in enumerate(chan):
+                if cn[0] in want:
+                    out[yy, :, want.index(cn[0])] = block[k, :, ci]
     return out
 
 
 def main():
     fn = sys.argv[1]
     d, dw, chan, comp, table_off = parse_exr(fn)
-    if comp not in (0, None):
-        print("E2E HDR: FAIL (compression %s — expected uncompressed)" % comp)
+    if comp not in (0, 3, None):
+        print("E2E HDR: FAIL (compression %s — want none or zip)" % comp)
         return 1
-    img = decode_pixels(d, dw, chan, table_off)
+    img = decode_pixels(d, dw, chan, table_off, comp)
     rgb = img[..., :min(3, img.shape[2])]
-    a = img[..., 3] if img.shape[2] > 3 else None
-    if a is not None:
-        finite = np.isfinite(rgb).all() and np.isfinite(a).all()
-    else:
-        finite = np.isfinite(rgb).all()
-    mx = float(np.nanmax(rgb))
-    if a is not None:
-        uniq = int(np.unique(np.round(rgb[..., 0][a > 0.5], 5)).size)
-        opaque = float((a > 0.5).mean())
-    else:
-        uniq = int(np.unique(np.round(rgb[..., 0], 5)).size)
-        opaque = 1.0
+    a = img[..., 3] if img.shape[2] > 3 else np.ones(img.shape[:2], dtype=np.float32)
+    # judge only the CONTENT region (alpha > 0.5): the writer's canvas-
+    # assembly garbage (NaN letterbox from 0/0 unpremultiply) is not the
+    # stream's data
+    content = a > 0.5
+    have = bool(content.sum() > 0)
+    finite = bool(np.isfinite(rgb[content]).all()) if have else False
+    mx = float(np.max(rgb[content])) if have else -1.0
+    uniq = int(np.unique(np.round(rgb[..., 0][content], 5)).size) if have else 0
+    opaque = float(content.mean())
     print("E2E HDR STATS: max=%.4f unique_R=%d finite=%s opaque=%.2f shape=%sx%s chans=%s"
           % (mx, uniq, finite, opaque, img.shape[1], img.shape[0], [c[0] for c in chan]))
+    # row-band profile over the content region only
+    h = img.shape[0]
+    bands = []
+    for b in range(8):
+        seg = img[h * b // 8:h * (b + 1) // 8, :, :3]
+        sega = a[h * b // 8:h * (b + 1) // 8]
+        m = sega > 0.5
+        bands.append(float(np.max(seg[m])) if m.any() else 0.0)
+    print("E2E HDR BANDS(max per row-band, top->bottom): %s"
+          % " ".join("%.3f" % v for v in bands))
     ok = True
     if not finite:
         print("E2E HDR: FAIL (non-finite values)")

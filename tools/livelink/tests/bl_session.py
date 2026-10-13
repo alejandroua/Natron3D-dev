@@ -101,25 +101,36 @@ _GRADIENT_SNIPPET = '''
 def _gradient_scene():
     import bpy
     sc = bpy.context.scene
-    w = sc.world or bpy.data.worlds.new("World")
-    sc.world = w
-    w.use_nodes = True
-    nt = w.node_tree
+    # emission gradient plane: raw scene-linear values 0..5, fully controlled
+    # (the Nishita sky's raw radiance is physically dim and nearly flat)
+    me = bpy.data.meshes.new("GradPlane")
+    import bmesh
+    bm = bmesh.new()
+    bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=50)
+    bm.to_mesh(me)
+    bm.free()
+    ob = bpy.data.objects.new("GradPlane", me)
+    sc.collection.objects.link(ob)
+    mat = bpy.data.materials.new("GradMat")
+    mat.use_nodes = True
+    nt = mat.node_tree
     nt.nodes.clear()
-    sky = nt.nodes.new("ShaderNodeTexSky")
-    # Blender 5.x renamed the Nishita type
-    sky.sky_type = "SINGLE_SCATTERING"
-    sky.sun_elevation = 0.35
-    bg = nt.nodes.new("ShaderNodeBackground")
-    out = nt.nodes.new("ShaderNodeOutputWorld")
-    nt.links.new(sky.outputs[0], bg.inputs["Color"])
-    nt.links.new(bg.outputs[0], out.inputs["Surface"])
-    for ob in list(bpy.data.objects):
-        try:
-            for c in list(ob.users_collection):
-                c.objects.unlink(ob)
-        except Exception:
-            pass
+    mapn = nt.nodes.new("ShaderNodeTexCoord")
+    tex = nt.nodes.new("ShaderNodeTexGradient")
+    emis = nt.nodes.new("ShaderNodeEmission")
+    emis.inputs["Strength"].default_value = 5.0
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    nt.links.new(mapn.outputs["Generated"], tex.inputs["Vector"])
+    nt.links.new(tex.outputs["Fac"], emis.inputs["Color"])
+    nt.links.new(emis.outputs[0], out.inputs["Surface"])
+    me.materials.append(mat)
+    for o in list(bpy.data.objects):
+        if o != ob:
+            try:
+                for c in list(o.users_collection):
+                    c.objects.unlink(o)
+            except Exception:
+                pass
     for a in bpy.context.screen.areas:
         if a.type == "VIEW_3D":
             for sp in a.spaces:

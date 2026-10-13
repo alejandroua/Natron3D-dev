@@ -199,6 +199,21 @@ class CaptureEngine:
             return
         arr = np.frombuffer(raw, dtype=src_dt)
         img = arr.reshape(self.shm.h, self.shm.w, channels)
+        self._dbg_n = getattr(self, "_dbg_n", 0) + 1
+        if self._dbg_n % 60 == 1:   # ~2 s at 30 Hz: content probe
+            try:
+                # writer-independent precision evidence: the pristine captured
+                # frame, before any writer touches it
+                r = img[..., 0]
+                self.shm.last_frame_max = float(r.max())
+                self.shm.last_frame_unique = int(np.unique(
+                    np.round(r[::7, ::7], 5)).size)
+                self.log("TierB frame stats: mean=%.4f max=%.3f uniqR=%d fmt=%s dims=%dx%d"
+                         % (float(img[..., :3].mean()), float(r.max()),
+                            self.shm.last_frame_unique,
+                            self.shm.fmt, self.shm.w, self.shm.h))
+            except Exception:
+                pass
         frame_id = self.shm.published + 1
         bf = scene.frame_current
         if self.shm.publish(img, frame_id, bf):

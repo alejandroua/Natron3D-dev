@@ -124,6 +124,14 @@ class ShmWriter:
         val = (cur | 1) if dirty else (cur & ~1)
         struct.pack_into("<I", self.m, O_FLAGS, val & 0xFFFFFFFF)
 
+    def touch_heartbeat(self):
+        """Refresh the writer heartbeat WITHOUT publishing a frame — an
+        idle-but-alive Blender must not be misjudged as dead by the
+        receiver's sender-death detection (M3-3)."""
+        if self.m is not None:
+            self.m[O_HEARTBEAT:O_HEARTBEAT + 8] = struct.pack(
+                "<Q", int(time.time() * 1000))
+
     def publish(self, pixels, frame_id, blender_frame):
         """pixels: contiguous numpy array (h, w, 4) in the ring's dtype.
         Rows are bottom-up (GL convention) — matches Natron images, no flip."""

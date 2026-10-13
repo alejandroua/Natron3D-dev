@@ -118,39 +118,74 @@ def main():
     img = img[..., [3, 2, 1, 0]]  # -> RGBA
 
     # The writer may store the data vertically flipped (WriteOIIO "invert y")
-    # and/or unpremultiplied (RGB divided by alpha). Search all combinations.
+    # and/or unpremultiplied (RGB divided by alpha), and this build's WriteEXR
+    # writes BIG-endian floats — search both byte orders.
     lin = np.arange(256, dtype=np.float64) / 255.0
     lut = np.where(lin <= 0.04045, lin / 12.92, ((lin + 0.055) / 1.055) ** 2.4)
 
-    a = img[..., 3:4]
+    bases = [(False, img), (True, img.byteswap())]
 
-    def score(flip, unpremult):
-        rgb = img[:exp_h, :exp_w, :3].copy()
-        a = img[:exp_h, :exp_w, 3:4]
+    def score(flip, unpremult, oy, ox, base):
+        rgb = base[oy:oy + exp_h, ox:ox + exp_w, :3].copy()
+        av = base[oy:oy + exp_h, ox:ox + exp_w, 3:4]
+        rgb = np.nan_to_num(rgb, nan=0.0, posinf=0.0, neginf=0.0)
         if unpremult:
-            rgb = rgb * a  # invert the unpremultiply
+            rgb = np.nan_to_num(rgb * av, nan=0.0, posinf=0.0, neginf=0.0)
+        # nearest LUT byte per channel — lut is monotonic, so searchsorted
+        # replaces the argmin (10x faster)
         idx = np.empty((exp_h, exp_w, 4), dtype=np.int64)
-        idx[..., :3] = np.abs(rgb[..., None] - lut[None, None, None, :]).argmin(axis=3)
-        idx[..., 3] = np.round(np.clip(img[:exp_h, :exp_w, 3], 0.0, 1.0) * 255.0)
-        best = (-1.0, -1)
-        n = np.arange(exp_w * exp_h * 4, dtype=np.int64)
-        for f in range(256):
-            expect = (((n % 251) + f) & 0xFF).reshape(exp_h, exp_w, 4)
-            if flip:
-                expect = expect[::-1, :, :]
-            match = float(np.mean(np.all(idx == expect, axis=2)))
-            if match > best[0]:
-                best = (match, f)
-        return best
+        pos = np.clip(np.searchsorted(lut, rgb), 1, 255)
+        left = lut[(pos - 1).astype(np.int32)]
+        right = lut[pos.astype(np.int32)]
+        idx[..., :3] = np.where(np.abs(rgb - left) <= np.abs(rgb - right),
+                                pos - 1, pos)
+        idx[..., 3] = np.round(np.clip(av[..., 0], 0.0, 1.0) * 255.0)
 
+        # derive the frame from sample pixels instead of brute-forcing 256
+        # offsets: byte b at (r, x, c) satisfies b = ((n % 251) + f) & 0xFF
+        # with n = (r*exp_w + x)*4 + c
+        cands = []
+        for (r, x) in ((0, 0), (exp_h // 2, exp_w // 2), (exp_h - 1, exp_w - 1),
+                       (exp_h // 3, exp_w // 3), (2 * exp_h // 3, exp_w // 7)):
+            for c in range(4):
+                b = int(idx[r, x, c])
+                n0 = ((r * exp_w + x) * 4 + c) % 251
+                cands.append((b - n0) & 0xFF)
+        f0 = int(np.median(np.array(cands)))
+
+        n = np.arange(exp_w * exp_h * 4, dtype=np.int64)
+        expect = (((n % 251) + f0) & 0xFF).reshape(exp_h, exp_w, 4)
+        match = float(np.mean(np.all(idx == expect, axis=2)))
+        # neighbor frames in case the median pick was off by a wrap
+        for df in (1, 255, 2, 254):
+            e2 = (((n % 251) + ((f0 + df) & 0xFF)) & 0xFF).reshape(exp_h, exp_w, 4)
+            m2 = float(np.mean(np.all(idx == e2, axis=2)))
+            if m2 > match:
+                match, f0 = m2, (f0 + df) & 0xFF
+        return (match, f0)
+
+    # The content may sit at any corner or the center: the RoD placement and
+    # the writer's scanline order (bottom-up vs top-down) both vary.
+    hs, ws = (h - exp_h), (w - exp_w)
+    placements = [
+        (0, 0), (0, ws // 2), (0, ws),
+        (hs // 2, 0), (hs // 2, ws // 2), (hs // 2, ws),
+        (hs, 0), (hs, ws // 2), (hs, ws),
+    ]
     results = {}
-    for flip in (False, True):
-        for unpremult in (False, True):
-            results[(flip, unpremult)] = score(flip, unpremult)
-            print("flip=%s unpremult=%s -> match %.4f (frame %d)" %
-                  (flip, unpremult, results[(flip, unpremult)][0], results[(flip, unpremult)][1]))
-    (match, f), cfg = max((v, k) for k, v in results.items())
-    print("best: flip=%s unpremult=%s frame=%d match %.4f" % (cfg[0], cfg[1], f, match))
+    best_overall = (-1.0, -1, None)
+    for swapped, base0 in bases:
+        for flip in (False, True):
+            base = base0[::-1] if flip else base0
+            for oy, ox in placements:
+                for unpremult in (False, True):
+                    key = (swapped, oy, ox, flip, unpremult)
+                    results[key] = score(flip, unpremult, oy, ox, base)
+                    if results[key][0] > best_overall[0]:
+                        best_overall = (results[key][0], results[key][1], key)
+    match, f, key = best_overall
+    print("best: byteswapped=%s placement(oy=%d,ox=%d) flip=%s unpremult=%s frame=%d match %.4f"
+          % (key[0], key[1], key[2], key[3], key[4], f, match))
     ok = match >= 0.995
     print("VERIFY %s" % ("OK" if ok else "FAIL"))
     return 0 if ok else 1

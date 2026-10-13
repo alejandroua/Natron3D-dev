@@ -28,6 +28,7 @@
 #include "../../TimeLine.h"
 
 #include <QHostAddress>
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -137,26 +138,68 @@ LiveLinkSource::LiveLinkSource(NodePtr node)
     _imp->owner = this;
 
     // sender sessions may appear after the node (the plan's auto-reconnect):
-    // scan every 2 s while unconnected and Auto-connect is on
+    // scan every 2 s while unconnected and Auto-connect is on. While attached,
+    // the SHM heartbeat detects sender death: hold the last decoded frame and
+    // re-attach to a fresh session (a different one first, else our own).
     _imp->reconnectTimer = new QTimer(this);
     _imp->reconnectTimer->setInterval(2000);
     LiveLinkSourcePrivate* p = _imp.get();
     QObject::connect(_imp->reconnectTimer, &QTimer::timeout, this, [p] {
-        if (p->shm.isOpen() || p->workerRunning.load()) {
+        if (!p->shm.isOpen() || !p->workerRunning.load()) {
+            if (p->shm.isOpen() && !p->workerRunning.load()) {
+                return; // shutting down
+            }
+            KnobBoolPtr ac = p->autoConnect.lock();
+            if (!ac || !ac->getValue()) {
+                return;
+            }
+            std::vector<SessionInfo> sessions;
+            readSessionRegistry(&sessions, 5000, nullptr);
+            if (!sessions.empty()) {
+                p->sessions = sessions;
+                // the caller (timer slot) runs on the main thread — attach directly
+                LiveLinkSource* self = p->owner;
+                self->attachSession(sessions.front());
+            }
             return;
         }
-        KnobBoolPtr ac = p->autoConnect.lock();
-        if (!ac || !ac->getValue()) {
+        // attached: is the sender still alive?
+        StreamHeaderInfo info;
+        if (!p->shm.peekHeader(&info) || info.heartbeatMs == 0) {
             return;
+        }
+        const std::uint64_t nowMs = (std::uint64_t)QDateTime::currentMSecsSinceEpoch();
+        if (info.heartbeatMs + 5000 > nowMs) {
+            return; // healthy (idle-but-alive senders refresh via the control tick)
         }
         std::vector<SessionInfo> sessions;
         readSessionRegistry(&sessions, 5000, nullptr);
-        if (!sessions.empty()) {
-            p->sessions = sessions;
-            // the caller (timer slot) runs on the main thread — attach directly
-            LiveLinkSource* self = p->owner;
-            self->attachSession(sessions.front());
+        SessionInfo pick;
+        bool have = false;
+        for (const SessionInfo& s : sessions) {
+            if (s.sessionId != p->sessionId) {
+                pick = s;   // prefer a different (fresh) session
+                have = true;
+                break;
+            }
         }
+        if (!have && !sessions.empty()) {
+            pick = sessions.front();   // otherwise re-attach our own
+            have = true;
+        }
+        if (!have) {
+            // sender gone, no replacement yet — keep holding the last frame
+            // and refresh the Status label (it otherwise only updates per
+            // decode, which stops with the sender)
+            p->owner->updateStatusKnob();
+            return;
+        }
+        llLog("sender heartbeat stale (%llu ms) — re-attaching to %s",
+              (unsigned long long)(nowMs - info.heartbeatMs),
+              pick.sessionId.c_str());
+        LiveLinkSource* self = p->owner;
+        self->detachSession();
+        self->attachSession(pick);
     });
     _imp->reconnectTimer->start();
 }
@@ -358,6 +401,9 @@ LiveLinkSource::scanSessions()
             std::string label = si.senderScene.empty() ? si.sessionId : si.senderScene;
             if (!si.senderEngine.empty()) {
                 label += " [" + si.senderEngine + "]";
+            }
+            if (si.senderPid > 0) {
+                label += " · pid " + std::to_string(si.senderPid);
             }
             std::string tip = "session " + si.sessionId + "  ·  " + si.shmName +
                               "  ·  heartbeat " + std::to_string(si.lastHeartbeatMs) + "ms ago";
@@ -885,6 +931,19 @@ LiveLinkSource::updateStatusKnob()
             }
         } else {
             txt = "Connected, waiting for sender pixels…";
+        }
+        // M3-3: when the sender's heartbeat is stale, say so (the last frame
+        // is still being served — auto-reconnect replaces the session when a
+        // fresh one appears)
+        {
+            StreamHeaderInfo hb;
+            if (_imp->shm.peekHeader(&hb) && hb.heartbeatMs != 0) {
+                const std::uint64_t nowMs =
+                    (std::uint64_t)QDateTime::currentMSecsSinceEpoch();
+                if (hb.heartbeatMs + 5000 <= nowMs) {
+                    txt += " · sender lost, holding last frame";
+                }
+            }
         }
         if (!_imp->sessionId.empty()) {
             txt += " · session " + _imp->sessionId;
