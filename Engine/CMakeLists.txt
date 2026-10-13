@@ -58,6 +58,8 @@ file(GLOB DevColor_HEADERS Dev/Color/*.h)
 file(GLOB DevColor_SOURCES Dev/Color/*.cpp)
 file(GLOB DevPostFX_HEADERS Dev/PostFX/*.h)
 file(GLOB DevPostFX_SOURCES Dev/PostFX/*.cpp)
+file(GLOB DevLiveLink_HEADERS Dev/LiveLink/*.h)
+file(GLOB DevLiveLink_SOURCES Dev/LiveLink/*.cpp)
 if(NATRON_CYCLES)
     file(GLOB DevCycles_HEADERS Dev/Cycles/*.h)
     file(GLOB DevCycles_SOURCES Dev/Cycles/*.cpp)
@@ -66,8 +68,8 @@ if(NATRON_FASTVOLUME)
     file(GLOB DevFastVolume_HEADERS Dev/FastVolume/*.h)
     file(GLOB DevFastVolume_SOURCES Dev/FastVolume/*.cpp)
 endif()
-list(APPEND NatronEngine_HEADERS ${DevDeep_HEADERS} ${DevScene3D_HEADERS} ${DevParticles_HEADERS} ${DevChannel_HEADERS} ${DevTransform_HEADERS} ${DevColor_HEADERS} ${DevPostFX_HEADERS})
-list(APPEND NatronEngine_SOURCES ${DevDeep_SOURCES} ${DevScene3D_SOURCES} ${DevParticles_SOURCES} ${DevChannel_SOURCES} ${DevTransform_SOURCES} ${DevColor_SOURCES} ${DevPostFX_SOURCES})
+list(APPEND NatronEngine_HEADERS ${DevDeep_HEADERS} ${DevScene3D_HEADERS} ${DevParticles_HEADERS} ${DevChannel_HEADERS} ${DevTransform_HEADERS} ${DevColor_HEADERS} ${DevPostFX_HEADERS} ${DevLiveLink_HEADERS})
+list(APPEND NatronEngine_SOURCES ${DevDeep_SOURCES} ${DevScene3D_SOURCES} ${DevParticles_SOURCES} ${DevChannel_SOURCES} ${DevTransform_SOURCES} ${DevColor_SOURCES} ${DevPostFX_SOURCES} ${DevLiveLink_SOURCES})
 if(NATRON_CYCLES)
     list(APPEND NatronEngine_HEADERS ${DevCycles_HEADERS})
     list(APPEND NatronEngine_SOURCES ${DevCycles_SOURCES})
@@ -180,6 +182,7 @@ target_include_directories(NatronEngine
         Dev/Particles
         /c/msys64/mingw64/include/Imath
         Dev/Channel
+        Dev/LiveLink
         ${X11_INCLUDE_DIR}
 )
 if(NATRON_CYCLES)

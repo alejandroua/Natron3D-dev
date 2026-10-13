@@ -234,6 +234,8 @@
 #include "Dev/Scene3D/DevStamp.h"
 #include "Dev/Scene3D/CyclesRenderPass.h"
 
+#include "Dev/LiveLink/LiveLinkSource.h"
+
 #include "sbkversion.h" // shiboken/pyside version
 
 #include "AppManagerPrivate.h" // include breakpad after Engine, because it includes /usr/include/AssertMacros.h on OS X which defines a check(x) macro, which conflicts with boost
@@ -1693,6 +1695,9 @@ AppManager::loadBuiltinNodePlugins(IOPluginsMap* /*readersMap*/,
     if ( !isBackground() ) {
         registerBuiltInPlugin<ViewerInstance>(QString::fromUtf8(NATRON_IMAGES_PATH "viewer_icon.png"), false, false);
     }
+
+    // Dev nodes — LiveLink bridge (Blender viewport live source)
+    registerBuiltInPlugin<LiveLinkSource>(QString::fromUtf8(""), false, false);
 
     // Dev nodes — Deep Compositing
     registerBuiltInPlugin<DeepRead>(QString::fromUtf8(NATRON_IMAGES_PATH "readImage.png"), false, false);

@@ -151,6 +151,14 @@ Updated: 2026-06-24
 
 ---
 
+## Live Link (1 node)
+
+| Node | Plugin ID | Status | Description |
+|------|-----------|--------|-------------|
+| **LiveLinkSource** | `fr.inria.built-in.LiveLinkSource` | Registered | Zero-input live source fed by the Blender LiveLink bridge (`tools/livelink/`): a running Blender instance streams its 3D viewport (any engine — Workbench/EEVEE/Cycles) into this node through a triple-buffered shared-memory ring (`Engine/Dev/LiveLink/LiveLinkIPC.*`, protocol in `tools/livelink/docs/PROTOCOL.md`), ~6–9 ms @1080p RGBA8 end-to-end. Session discovery via `~/.Natron/livelink/sessions.json` + heartbeat; Session dropdown / Refresh Sessions / Connect / Disconnect / **Auto-connect** (pairs with the first available sender at node creation). Outputs display-referred RGBA (Blender's view transform baked in; device encoding decoded to linear so the viewer round-trips what Blender showed); bit-depth ladder RGBA8/16/16F/32F decoded (32F = Natron's internal ceiling). Every frame is cache-fresh (`setIsFrameVarying`), RoD follows the stream. See `tools/livelink/` for the Blender addon, protocol doc and tests. Group `Other`. |
+
+---
+
 ## Summary
 
 | Category | Registered | Not Registered | Total |
@@ -166,4 +174,5 @@ Updated: 2026-06-24
 | Transform | 2 | 0 | 2 |
 | Color | 3 | 0 | 3 |
 | Matchmove / 3D Reconstruction | 2 | 0 | 2 |
-| **Total** | **66** | **19** | **85** |
+| Live Link | 1 | 0 | 1 |
+| **Total** | **67** | **19** | **86** |
