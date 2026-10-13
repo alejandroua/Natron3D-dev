@@ -11,7 +11,13 @@ installed (`bl_session.py` installs it, or enable the zip from M3-4).
 - [x] Natron node auto-connects to a running Blender session within ~2 s
 - [x] Real viewport pixels stream into the node (frameTag tracks Blender's
       timeline under auto-scrub)
+- [x] Tier A streams CONTINUOUSLY (~30 Hz) even when nothing moves: a
+      redraw-driving timer tags the viewport so the draw handler publishes
 - [x] Node holds the last frame with the stream paused (static viewport)
+
+NOTE: the battery assumes no OTHER LiveLink sessions are alive — a
+manually-launched Blender (no startup script, not killed by the cleanup)
+with a connected addon will win the auto-connect race and starve the test.
 
 ## B. Two-way timeline (scripted: e2e_addon.py)
 

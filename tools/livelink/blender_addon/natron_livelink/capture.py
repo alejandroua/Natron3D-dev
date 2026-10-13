@@ -76,11 +76,29 @@ class CaptureEngine:
         if tier == "A":
             self.handler = bpy.types.SpaceView3D.draw_handler_add(
                 self._draw_cb, (), "WINDOW", "POST_PIXEL")
-            self.log("capture: Tier A (viewport framebuffer, 8-bit)")
+            # Tier A publishes from the viewport's draw handler — drive
+            # continuous redraws so a STATIC scene still streams (the draw
+            # handler only fires when the viewport repaints)
+            self._timer_running = True
+            bpy.app.timers.register(self._tier_a_redraw, first_interval=0.05)
+            self.log("capture: Tier A (viewport framebuffer, 8-bit, 30 Hz live)")
         else:
             self._timer_running = True
             bpy.app.timers.register(self._tierb_tick, first_interval=0.1)
             self.log("capture: Tier B (GPUOffScreen %s re-render)" % self.shm.fmt)
+
+    def _tier_a_redraw(self):
+        """Timer: tag the 3D viewport for redraw (~30 Hz) so Tier A streams
+        continuously even when nothing moves in the scene."""
+        try:
+            if self.tier == "A":
+                area, reg = find_v3d()
+                if area is not None:
+                    area.tag_redraw()
+                return 1.0 / 30.0
+        except Exception:
+            pass
+        return None
 
     def stop(self):
         if self.handler:
@@ -90,10 +108,11 @@ class CaptureEngine:
                 pass
             self.handler = None
         if self._timer_running:
-            try:
-                bpy.app.timers.unregister(self._tierb_tick)
-            except Exception:
-                pass
+            for cb in (self._tierb_tick, self._tier_a_redraw):
+                try:
+                    bpy.app.timers.unregister(cb)
+                except Exception:
+                    pass
             self._timer_running = False
         self._release_offscreen()
         self.tier = None

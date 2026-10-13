@@ -103,6 +103,7 @@ instances, .blend reload, engine switch, GUI UX).
 | Node says "waiting for sender pixels…" | no session in the registry yet — connect Blender first, or press *Refresh Sessions*; check `~/.Natron/livelink/sessions.json` has a fresh entry |
 | Status shows "sender lost, holding last frame" | the sender died or its heartbeat is stale; the node holds the last frame and re-attaches automatically when a new session appears |
 | Streaming stops but Blender is alive | the control channel may be mid-reconnect (a known half-open drop self-heals via ping/pong within ~8 s); toggle the addon's Disconnect/Connect to force it |
+| Viewer black + "no stream data" while the addon says connected | an old addon build without the live redraw timer (Tier A only published on viewport redraws) — reinstall the current zip and restart Blender; the panel should read "streaming N frames" |
 | Viewport resize mid-stream | the addon re-creates the session; the node swaps within ~5 s (holds the last frame during the swap) |
 | "⚠ resolution mismatch" | the stream differs from the project format — by design nothing changes implicitly; use the adapt buttons or Resolution Mode |
 | Seeks don't reach Blender | *Send Timeline to Blender* must be on; the sender applies remote seeks only when the frame differs |

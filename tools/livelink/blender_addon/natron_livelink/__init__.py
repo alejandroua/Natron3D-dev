@@ -233,6 +233,18 @@ def _tick():
         if st.tick_count % 200 == 0:   # every ~10 s at 20 Hz
             _log("tick alive (%s publishes)" %
                  (st.writer.published if st.writer else 0))
+        if st.tick_count % 40 == 0 and st.writer is not None:   # ~2 s
+            try:
+                if st.ctl and st.ctl.connected:
+                    msg = "streaming %d frames (%dx%d %s)" % (
+                        st.writer.published, st.writer.w, st.writer.h,
+                        st.writer.fmt)
+                else:
+                    msg = "session up — waiting for Natron…"
+                if bpy.context.scene.natron_link_status != msg:
+                    bpy.context.scene.natron_link_status = msg
+            except Exception:
+                pass
     except Exception:
         import traceback
         _log("addon tick traceback:\n%s" % traceback.format_exc())
