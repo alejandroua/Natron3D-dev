@@ -126,6 +126,7 @@ via `control_port` — the node adds its own entry/update on pair).
 | `frame` | sender→ | `frame, src:"blender"` |
 | `seek` | receiver→sender | `frame, src:"natron", msg_id` |
 | `project` | receiver→sender | `path` — the saved Natron project (.ntp) this session streams into; sent on connect and whenever the project is saved under a new path. The sender stores it (in the .blend) and can relaunch Natron with it. |
+| `resized` | sender→receiver | `reason` — the sender re-created its session (viewport resize / bit-depth change); the receiver detaches and re-scans immediately instead of waiting for heartbeat staleness |
 | `dirty` | sender→ | `what:"scene"\|"engine"\|"res"` |
 | `slot` | sender→ | `seq, slot, frame` (optional publish hint) |
 | `ping` / `pong` | both | `t_client` |

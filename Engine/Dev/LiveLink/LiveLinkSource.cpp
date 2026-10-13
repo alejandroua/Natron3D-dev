@@ -38,6 +38,11 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 
+// Sender liveness: a heartbeat older than this means the sender process is
+// gone OR its main thread has been stalled a very long time (shader compiles
+// etc.) — hold the last frame and look for a replacement session.
+static const std::uint64_t kSenderStaleMs = 20000;
+
 #include <atomic>
 #include <chrono>
 #include <cstdarg>
@@ -165,13 +170,15 @@ LiveLinkSource::LiveLinkSource(NodePtr node)
             }
             return;
         }
-        // attached: is the sender still alive?
+        // attached: is the sender still alive? Tolerate long main-thread
+        // stalls on the sender side (shader compiles, heavy scene ops starve
+        // Blender's timers) — 20 s before declaring death
         StreamHeaderInfo info;
         if (!p->shm.peekHeader(&info) || info.heartbeatMs == 0) {
             return;
         }
         const std::uint64_t nowMs = (std::uint64_t)QDateTime::currentMSecsSinceEpoch();
-        if (info.heartbeatMs + 5000 > nowMs) {
+        if (info.heartbeatMs + kSenderStaleMs > nowMs) {
             return; // healthy (idle-but-alive senders refresh via the control tick)
         }
         std::vector<SessionInfo> sessions;
@@ -931,6 +938,19 @@ LiveLinkSource::handleControlLine(const QByteArray& line)
                 tl->seekFrame(f, false, nullptr, eTimelineChangeReasonOtherSeek);
             }
         }
+    } else if (type == QLatin1String("resized")) {
+        // the sender re-created its session (viewport resize / bit-depth
+        // change): swap immediately instead of waiting for heartbeat
+        // staleness
+        llLog("sender resized — swapping to the new session");
+        detachSession();
+        std::vector<SessionInfo> sessions;
+        readSessionRegistry(&sessions, /*maxAgeMs*/ 5000, nullptr);
+        if (!sessions.empty()) {
+            attachSession(sessions.front());
+        } else {
+            updateStatusKnob();
+        }
     } else if (type == QLatin1String("bye")) {
         llLog("control: bye received (reason=%s)",
               msg.value(QLatin1String("reason")).toString().toUtf8().constData());
@@ -998,7 +1018,7 @@ LiveLinkSource::updateStatusKnob()
             if (_imp->shm.peekHeader(&hb) && hb.heartbeatMs != 0) {
                 const std::uint64_t nowMs =
                     (std::uint64_t)QDateTime::currentMSecsSinceEpoch();
-                if (hb.heartbeatMs + 5000 <= nowMs) {
+                if (hb.heartbeatMs + kSenderStaleMs <= nowMs) {
                     txt += " · sender lost, holding last frame";
                 }
             }

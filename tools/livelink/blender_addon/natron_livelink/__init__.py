@@ -112,44 +112,55 @@ def _do_connect():
     if st.writer is not None:
         _set_status("already connected")
         return True
-    import uuid
-    session_id = str(uuid.uuid4())
-    shm_name = "Local\\natron-livelink-" + session_id
+    try:
+        import uuid
+        session_id = str(uuid.uuid4())
+        shm_name = "Local\\natron-livelink-" + session_id
 
-    # ring size = the 3D viewport we will capture (fixed for the session;
-    # resizing the viewport mid-stream is handled by reconnect, M3-3)
-    area, reg = capture_mod.find_v3d()
-    w = reg.width if reg else 1280
-    h = reg.height if reg else 720
+        # ring size = the 3D viewport we will capture (fixed for the session;
+        # a viewport resize re-creates the session via the resized swap)
+        area, reg = capture_mod.find_v3d()
+        w = reg.width if reg else 1280
+        h = reg.height if reg else 720
 
-    bd = getattr(bpy.context.scene, "natron_link_bit_depth", "RGBA8")
-    tier = "A" if bd == "RGBA8" else "B"
-    _log("connect: scene=%r bit_depth=%r tier=%s viewport=%dx%d"
-         % (bpy.context.scene.name, bd, tier, w, h))
-    st.writer = shm_mod.ShmWriter(shm_name, w, h, bd)
-    st.writer.session_id = session_id
-    st.writer.blender_version = bpy.app.version_string
-    st.writer.scene_name = _scene_label()
-    st.writer.engine = _engine_name()
-    st.writer.last_blender_frame = bpy.context.scene.frame_current
-    sd = _status_dict()
-    st.writer.open(fps_num=sd["fps_num"], fps_den=sd["fps_den"],
-                   frame_start=sd["frame_start"], frame_end=sd["frame_end"],
-                   view_transform=sd["view_transform"], color_space="sRGB",
-                   session_id=session_id, pid=os.getpid())
-    st.writer.write_registry(status="waiting for Natron receiver…")
+        bd = getattr(bpy.context.scene, "natron_link_bit_depth", "RGBA8")
+        tier = "A" if bd == "RGBA8" else "B"
+        _log("connect: scene=%r bit_depth=%r tier=%s viewport=%dx%d"
+             % (bpy.context.scene.name, bd, tier, w, h))
+        st.writer = shm_mod.ShmWriter(shm_name, w, h, bd)
+        st.writer.session_id = session_id
+        st.writer.blender_version = bpy.app.version_string
+        st.writer.scene_name = _scene_label()
+        st.writer.engine = _engine_name()
+        st.writer.last_blender_frame = bpy.context.scene.frame_current
+        sd = _status_dict()
+        st.writer.open(fps_num=sd["fps_num"], fps_den=sd["fps_den"],
+                       frame_start=sd["frame_start"], frame_end=sd["frame_end"],
+                       view_transform=sd["view_transform"], color_space="sRGB",
+                       session_id=session_id, pid=os.getpid())
+        st.writer.write_registry(status="waiting for Natron receiver…")
 
-    st.ctl = control_mod.ControlClient(st.writer, _status_dict, _log)
-    st.ctl.on_seek = _apply_seek
-    st.ctl.on_bye = _on_bye
-    st.ctl.on_heartbeat = _write_results
-    st.ctl.on_project = _on_project
-    st.cap = capture_mod.CaptureEngine(st.writer, st.ctl, _log)
-    st.cap.set_min_interval(int(getattr(bpy.context.scene, "natron_link_min_interval_ms", 8)))
-    st.cap.start(tier)
-    _start_tick()
-    _set_status("session %s — waiting for Natron…" % session_id[:8])
-    return True
+        st.ctl = control_mod.ControlClient(st.writer, _status_dict, _log)
+        st.ctl.on_seek = _apply_seek
+        st.ctl.on_bye = _on_bye
+        st.ctl.on_heartbeat = _write_results
+        st.ctl.on_project = _on_project
+        st.cap = capture_mod.CaptureEngine(st.writer, st.ctl, _log)
+        st.cap.set_min_interval(int(getattr(bpy.context.scene,
+                                            "natron_link_min_interval_ms", 8)))
+        st.cap.start(tier)
+        _start_tick()
+        _set_status("session %s — waiting for Natron…" % session_id[:8])
+        return True
+    except Exception:
+        import traceback
+        _log("connect failed:\n%s" % traceback.format_exc())
+        # leave a clean state so the next attempt can succeed
+        try:
+            _do_disconnect()
+        except Exception:
+            pass
+        return False
 
 
 def _do_disconnect():
@@ -243,6 +254,7 @@ def _tick():
             st.writer.touch_heartbeat()
             _check_resize()
             _check_engine_change()
+        _maybe_resession()
         # liveness breadcrumb: proves the timer loop is running
         st.tick_count = getattr(st, "tick_count", 0) + 1
         if st.tick_count % 200 == 0:   # every ~10 s at 20 Hz
@@ -266,30 +278,58 @@ def _tick():
     return 0.05
 
 
-_resize_pending = [0.0]
+_resize_pending = [0.0]       # debounce timestamp
+_pending_resession = [None]   # (retry_at, reason) or None
 
 
 def _check_resize():
-    """Viewport resize → re-create the session (the shm ring is fixed-size;
-    the node's sender-death detection swaps to the new session, holding the
-    last frame during the swap)."""
+    """Detect a viewport resize / bit-depth change and request a re-session
+    (the SHM ring is fixed-size; the node swaps sessions on the 'resized'
+    control message — no staleness wait)."""
     st = STATE
+    if st.writer is None or st.writer.m is None:
+        return
     area, reg = capture_mod.find_v3d()
     if area is None or reg is None:
-        return
-    if (reg.width, reg.height) == (st.writer.w, st.writer.h):
+        return   # e.g. mid-fullscreen-transition: retry on a later tick
+    bd = getattr(bpy.context.scene, "natron_link_bit_depth", "RGBA8")
+    size_ok = (reg.width, reg.height) == (st.writer.w, st.writer.h)
+    fmt_ok = bd == st.writer.fmt
+    if size_ok and fmt_ok:
         _resize_pending[0] = 0.0
         return
+    reason = ("viewport %dx%d" % (reg.width, reg.height)
+              if not size_ok else "bit depth %s" % bd)
     now = time.time()
     if not _resize_pending[0]:
         _resize_pending[0] = now
         return
-    if now - _resize_pending[0] > 0.5:
-        _log("viewport resized %dx%d -> %dx%d — re-creating the session"
-             % (st.writer.w, st.writer.h, reg.width, reg.height))
+    if now - _resize_pending[0] > 0.5 and _pending_resession[0] is None:
+        _log("re-creating the session: %s (ring %dx%d %s)"
+             % (reason, st.writer.w, st.writer.h, st.writer.fmt))
         _resize_pending[0] = 0.0
-        _do_disconnect()
-        _do_connect()
+        _pending_resession[0] = (now, reason)
+
+
+def _maybe_resession():
+    """Execute a pending re-session (resize / bit-depth change), with retry."""
+    if _pending_resession[0] is None:
+        return
+    when, reason = _pending_resession[0]
+    if time.time() < when:
+        return
+    _pending_resession[0] = None
+    st = STATE
+    if st.writer is None:
+        return   # not connected — nothing to swap
+    # tell the node to swap immediately (it detaches and re-scans instead of
+    # waiting for heartbeat staleness)
+    if st.ctl and st.ctl.connected:
+        st.ctl.send({"type": "resized", "reason": reason})
+    _do_disconnect()
+    if not _do_connect():
+        _log("re-session failed — retrying in 1 s")
+        _pending_resession[0] = (time.time() + 1.0, reason)
 
 
 def _check_engine_change():

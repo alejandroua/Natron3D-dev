@@ -137,7 +137,7 @@ class ControlClient:
             self.last_ping_sent = now
             if not self.send({"type": "ping", "t_client": now}):
                 return 0.5
-            if self.last_pong and (now - self.last_pong) > 6.0:
+            if self.last_pong and (now - self.last_pong) > 15.0:
                 self.log("control: pong timeout — connection is half-open, reconnecting")
                 self._drop("pong timeout")
                 return 0.5
