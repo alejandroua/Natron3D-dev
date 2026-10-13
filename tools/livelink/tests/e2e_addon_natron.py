@@ -8,6 +8,7 @@
 #
 # Env: E2E_DURATION (default 30 s). Prints E2E lines for the harness.
 
+import json
 import os
 import sys
 import time
@@ -45,14 +46,15 @@ def main():
     duration = float(os.environ.get("E2E_DURATION", "30"))
     samples = []
     t0 = time.time()
-    # wait for connect (the addon may still be starting up)
+    # wait for connect + first decoded frame (Blender may boot slowly)
     connected = False
-    while time.time() - t0 < min(20.0, duration):
+    while time.time() - t0 < min(35.0, duration):
         try:
             status = ll.getParam("status").getValue()
+            tag = int(ll.getParam("frameTag").getValue())
         except Exception:
-            status = ""
-        if "Connected" in status and "waiting" not in status:
+            status, tag = "", 0
+        if "Connected" in status and "waiting" not in status and tag != 0:
             connected = True
             break
         pump(0.5)
@@ -61,11 +63,13 @@ def main():
         _log("E2E RESULT: FAIL (no connection)")
         return 1
 
-    # sample while Blender scrubs
+    # sample while Blender scrubs (capped at 25 s so the seek test below runs
+    # well before the observed ~40 s half-open drop window — M3-3 hardening)
     last_tag = None
     tag_changes = 0
     last_synced = 0
-    while time.time() - t0 < duration:
+    sample_secs = min(25.0, max(10.0, duration - 20.0))
+    while time.time() - t0 < sample_secs:
         pump(1.0)
         try:
             tag = int(ll.getParam("frameTag").getValue())
@@ -85,8 +89,69 @@ def main():
     ok_sync = last_synced >= 1
     _log("E2E STREAM: %s" % ("OK" if ok_stream else "FAIL"))
     _log("E2E TIMELINE: %s" % ("OK" if ok_sync else "FAIL"))
-    _log("E2E RESULT: %s" % ("OK" if (ok_stream and ok_sync) else "FAIL"))
-    return 0 if (ok_stream and ok_sync) else 1
+
+    # ---- M3-1: Natron -> Blender seek ----
+    # Attach as a second control client and drive Natron's timeline; the node
+    # must forward the seeks to the addon (sendTimeline knob), the addon must
+    # apply them (auto-scrub stops, announcement suppressed), and the matching
+    # pixels must come back (frameTag).
+    ok_seek = False
+    seek_detail = ""
+    try:
+        ll.getParam("sendTimeline").setValue(True)
+        reg_path = os.path.join(os.path.expanduser("~"), ".Natron", "livelink",
+                                "sessions.json")
+        port = 0
+        t0r = time.time()
+        while time.time() - t0r < 10 and not port:
+            with open(reg_path) as f:
+                for sess in json.load(f).get("sessions", []):
+                    cp = int(sess.get("control_port") or 0)
+                    if cp:
+                        port = cp
+            if not port:
+                pump(0.5)
+        if not port:
+            seek_detail = "no control port in registry"
+        else:
+            import socket
+            c = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+            c.settimeout(0.05)
+            c.sendall(b'{"type":"seek","frame":13,"src":"test"}\n')
+            pump(1.5)
+            c.sendall(b'{"type":"seek","frame":42,"src":"test"}\n')
+            pump(1.5)
+            c.close()
+
+            # Blender's state dump (written by the addon's heartbeat)
+            bl_path = os.path.join("Natron", "tools", "livelink", "tests",
+                                   "results", "blender_last.json")
+            bl = {}
+            t0f = time.time()
+            while time.time() - t0f < 4:
+                try:
+                    with open(bl_path) as f:
+                        bl = json.load(f)
+                    if bl.get("scene_frame") == 42:
+                        break
+                except Exception:
+                    pass
+                pump(0.2)
+            applied = bl.get("applied_seek")
+            scene_frame = bl.get("scene_frame")
+            try:
+                tag = int(ll.getParam("frameTag").getValue())
+            except Exception:
+                tag = -1
+            ok_seek = (applied == 42 and scene_frame == 42 and tag == 42)
+            seek_detail = ("applied=%s scene_frame=%s frameTag=%d"
+                           % (applied, scene_frame, tag))
+    except Exception as e:
+        seek_detail = "exception: %s" % e
+    _log("E2E SEEK: %s (%s)" % ("OK" if ok_seek else "FAIL", seek_detail))
+
+    _log("E2E RESULT: %s" % ("OK" if (ok_stream and ok_sync and ok_seek) else "FAIL"))
+    return 0 if (ok_stream and ok_sync and ok_seek) else 1
 
 
 rc = 1

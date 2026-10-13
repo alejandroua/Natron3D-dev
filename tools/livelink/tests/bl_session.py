@@ -82,6 +82,7 @@ def write_startup_script(path, args):
     if args.results_dir:
         lines.append("import os as _os")
         lines.append("_os.makedirs(r'%s', exist_ok=True)" % args.results_dir)
+        lines.append("sc.natron_link_results_dir = r'%s'" % args.results_dir)
     with open(path, "w") as f:
         f.write("\n".join(lines) + "\n")
 
@@ -117,8 +118,19 @@ def main():
     write_startup_script(script, args)
     print("[bl-session] startup script: %s" % script)
 
-    proc = subprocess.Popen([blender, "--python", script])
-    print("[bl-session] blender pid %d — running for %.0fs" % (proc.pid, args.duration))
+    log_path = os.path.join(tempfile.gettempdir(), "natron_livelink_blender.log")
+    bl_log = open(log_path, "wb")
+    proc = subprocess.Popen([blender, "--python", script],
+                            stdout=bl_log, stderr=subprocess.STDOUT)
+    print("[bl-session] blender pid %d — running for %.0fs (console: %s)"
+          % (proc.pid, args.duration, log_path))
+    # the harness kills Blender by PID (killing this wrapper would orphan it)
+    if args.results_dir:
+        try:
+            with open(os.path.join(args.results_dir, "blender.pid"), "w") as f:
+                f.write(str(proc.pid))
+        except OSError:
+            pass
     t0 = time.time()
     try:
         while time.time() - t0 < args.duration:

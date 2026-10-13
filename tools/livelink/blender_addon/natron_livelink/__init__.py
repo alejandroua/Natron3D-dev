@@ -28,6 +28,15 @@ from . import capture as capture_mod
 
 def _log(msg):
     print("[natron-livelink] %s" % msg)
+    # GUI-mode Blender on Windows doesn't route prints to a capturable
+    # stdout — mirror to the harness results dir when set (autonomous e2e)
+    try:
+        rd = getattr(bpy.context.scene, "natron_link_results_dir", "")
+        if rd:
+            with open(os.path.join(rd, "natron_livelink_addon.log"), "a") as f:
+                f.write("[livelink] %s\n" % msg)
+    except Exception:
+        pass
 
 
 class _State:
@@ -124,6 +133,7 @@ def _do_connect():
     st.ctl = control_mod.ControlClient(st.writer, _status_dict, _log)
     st.ctl.on_seek = _apply_seek
     st.ctl.on_bye = _on_bye
+    st.ctl.on_heartbeat = _write_results
     st.cap = capture_mod.CaptureEngine(st.writer, st.ctl, _log)
     st.cap.set_min_interval(int(getattr(bpy.context.scene, "natron_link_min_interval_ms", 8)))
     st.cap.start(tier)
@@ -149,12 +159,13 @@ def _do_disconnect():
 
 
 def _apply_seek(frame):
-    """Natron asked Blender to change frame (M3 receiver side — wired now so
-    the protocol path is complete). Echo suppression: the frame_change_post
-    handler must not re-announce a seek we applied."""
+    """Natron asked Blender to change frame. Natron's timeline wins over the
+    local playback loop (auto-scrub stops). Echo suppression: the
+    frame_change_post handler must not re-announce a seek we applied."""
     sc = bpy.context.scene
     if int(frame) == int(sc.frame_current):
         return
+    _set_auto_scrub(False)
     if STATE.ctl:
         STATE.ctl.suppress_until = time.time() + 0.5
         STATE.ctl.last_applied_seek = int(frame)
@@ -168,12 +179,41 @@ def _on_bye():
         bpy.ops.wm.quit_blender()
 
 
+def _write_results():
+    """Periodic state dump for the autonomous test harness (bl_session/e2e)."""
+    import json
+    rd = getattr(bpy.context.scene, "natron_link_results_dir", "")
+    if not rd:
+        return
+    try:
+        ctl = STATE.ctl
+        data = {
+            "announced": ctl.shm.last_blender_frame if ctl else None,
+            "applied_seek": ctl.last_applied_seek if ctl else None,
+            "seeks_received": getattr(ctl, "seeks_received", 0) if ctl else 0,
+            "scene_frame": int(bpy.context.scene.frame_current),
+            "connected": bool(ctl and ctl.connected),
+            "published": STATE.writer.published if STATE.writer else 0,
+        }
+        path = os.path.join(rd, "blender_last.json")
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+    except Exception as e:
+        _log("results write error: %s" % e)
+
+
 # ---- main tick (timers drive everything) ----
 
 def _tick():
     st = STATE
-    if st.ctl:
-        st.ctl.tick()
+    try:
+        if st.ctl:
+            st.ctl.tick()
+    except Exception:
+        import traceback
+        _log("addon tick traceback:\n%s" % traceback.format_exc())
     return 0.05
 
 
@@ -195,14 +235,19 @@ def _stop_tick():
 # ---- auto-scrub (hands-free testing) ----
 
 def _auto_scrub_tick():
-    if not STATE.scrub_running:
+    try:
+        if not STATE.scrub_running:
+            return None
+        sc = bpy.context.scene
+        nxt = sc.frame_current + 1
+        if nxt > sc.frame_end:
+            nxt = sc.frame_start
+        sc.frame_set(nxt)
+        return 1.0 / max(1.0, float(sc.render.fps or 24))
+    except Exception:
+        import traceback
+        _log("auto-scrub traceback:\n%s" % traceback.format_exc())
         return None
-    sc = bpy.context.scene
-    nxt = sc.frame_current + 1
-    if nxt > sc.frame_end:
-        nxt = sc.frame_start
-    sc.frame_set(nxt)
-    return 1.0 / max(1.0, float(sc.render.fps or 24))
 
 
 def _set_auto_scrub(on):
@@ -368,6 +413,10 @@ _PROP_DEFS = {
         name="Status",
         description="LiveLink connection status",
         default="idle"),
+    "natron_link_results_dir": lambda: bpy.props.StringProperty(
+        name="Results dir",
+        description="Directory for the test harness state dump (blender_last.json)",
+        default=""),
 }
 
 

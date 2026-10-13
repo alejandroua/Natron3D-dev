@@ -49,7 +49,8 @@ def main():
     print("[e2e-addon] launching Blender via bl_session.py...")
     bl_args = [sys.executable, os.path.join(HERE, "bl_session.py"),
                "--duration", str(args.duration + 15),
-               "--auto-scrub", "--bit-depth", args.bit_depth]
+               "--auto-scrub", "--bit-depth", args.bit_depth,
+               "--results-dir", os.path.join(HERE, "results")]
     if args.blender_path:
         bl_args += ["--blender-path", args.blender_path]
     if args.no_install:
@@ -61,7 +62,18 @@ def main():
     while natron.poll() is None and time.time() - t0 < args.duration + 90:
         time.sleep(1.0)
 
-    # teardown
+    # teardown: kill the REAL Blender (by PID tree — killing the bl_session
+    # wrapper would orphan blender.exe, whose addon keeps heartbeating and
+    # pollutes the next run's session registry with zombie sessions)
+    pid_file = os.path.join(HERE, "results", "blender.pid")
+    if os.path.isfile(pid_file):
+        try:
+            with open(pid_file) as f:
+                subprocess.run(["taskkill", "/PID", f.read().strip(), "/T", "/F"],
+                               capture_output=True, timeout=15)
+            os.remove(pid_file)
+        except Exception:
+            pass
     try:
         blender.terminate()
     except Exception:
@@ -78,7 +90,8 @@ def main():
     # NOTE: NatronRenderer has a pre-existing exit-time teardown crash
     # (0xC0000005 after the script finishes — observed since M1), so the
     # verdict comes from the log's E2E lines, not the exit code.
-    ok = "E2E RESULT: OK" in out and "E2E STREAM: OK" in out and "E2E TIMELINE: OK" in out
+    ok = ("E2E RESULT: OK" in out and "E2E STREAM: OK" in out
+          and "E2E TIMELINE: OK" in out and "E2E SEEK: OK" in out)
     print("[e2e-addon] %s (renderer rc=%s, log: %s)" % ("PASS" if ok else "FAIL", rc, log_path))
     return 0 if ok else 1
 

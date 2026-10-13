@@ -114,12 +114,14 @@ struct LiveLinkSourcePrivate
 
     // control channel (JSON-lines TCP; node = server, lives on the main thread)
     QTcpServer* controlServer = nullptr;
-    QTcpSocket* controlClient = nullptr;
+    QList<QTcpSocket*> ctlClients;
+    QHash<QTcpSocket*, QByteArray> ctlBuffers;
     int controlPort = 0;
-    QByteArray ctlBuffer;
     std::string senderScene;
     std::string senderEngine;
     std::string senderViewTransform;
+    QMetaObject::Connection frameConn;
+    std::int64_t seekMsgId = 0;
 
     QTimer* reconnectTimer = nullptr;
 
@@ -281,7 +283,8 @@ LiveLinkSource::initializeKnobs()
         k->setName("sendTimeline");
         k->setDefaultValue(false);
         k->setHintToolTip(tr("Seeking Natron's timeline requests the matching frame in Blender "
-                             "(implemented in M3)."));
+                             "(echo-suppressed: frames applied from Blender announcements are "
+                             "not sent back)."));
         page->addKnob(k);
         _imp->sendTimeline = k;
     }
@@ -633,36 +636,72 @@ LiveLinkSource::startControlServer()
     // auto-connect pairing wrote this session's receiver already)
     updateSessionRegistryReceiver(_imp->sessionId, _imp->controlPort,
                                   getNode()->getScriptName_mt_safe());
+
+    // M3-1: forward Natron timeline changes to connected senders.
+    // Echo guard: when WE applied a sender frame announcement, inFlightSeek
+    // holds that frame; frameChanged fires synchronously inside seekFrame and
+    // consumes the guard via exchange() — the echo is not re-sent to the
+    // sender. A genuine user scrub (inFlightSeek == -1 or different frame)
+    // is forwarded, gated by the sendTimeline knob.
+    if (!_imp->frameConn) {
+        AppInstancePtr app = getApp();
+        if (app) {
+            TimeLinePtr tl = app->getTimeLine();
+            if (tl) {
+                LiveLinkSourcePrivate* p = _imp.get();
+                _imp->frameConn = QObject::connect(
+                    tl.get(), &TimeLine::frameChanged, this,
+                    [p](SequenceTime f, int) {
+                        int expected = p->inFlightSeek.exchange(-1, std::memory_order_relaxed);
+                        if (expected == (int)f) {
+                            return;
+                        }
+                        KnobBoolPtr st = p->sendTimeline.lock();
+                        if (!st || !st->getValue()) {
+                            return;
+                        }
+                        if (p->ctlClients.isEmpty()) {
+                            return;
+                        }
+                        p->owner->sendSeekToClients((int)f);
+                    });
+            }
+        }
+    }
 }
 
 void
 LiveLinkSource::stopControlServer()
 {
-    if (_imp->controlClient) {
-        _imp->controlClient->disconnectFromHost();
-        _imp->controlClient->deleteLater();
-        _imp->controlClient = nullptr;
+    if (_imp->frameConn) {
+        QObject::disconnect(_imp->frameConn);
+        _imp->frameConn = QMetaObject::Connection();
     }
+    for (QTcpSocket* c : _imp->ctlClients) {
+        if (c) {
+            c->disconnectFromHost();
+            c->deleteLater();
+        }
+    }
+    _imp->ctlClients.clear();
+    _imp->ctlBuffers.clear();
     if (_imp->controlServer) {
         _imp->controlServer->close();
         _imp->controlServer->deleteLater();
         _imp->controlServer = nullptr;
     }
     _imp->controlPort = 0;
-    _imp->ctlBuffer.clear();
 }
 
 void
 LiveLinkSource::onNewControlConnection()
 {
     while (QTcpSocket* s = _imp->controlServer->nextPendingConnection()) {
-        if (_imp->controlClient) {
-            // MVP pairs 1:1 — replace a stale client
-            _imp->controlClient->abort();
-            _imp->controlClient->deleteLater();
-        }
-        _imp->controlClient = s;
-        _imp->ctlBuffer.clear();
+        // Multiple clients are allowed: the sender addon is the primary one,
+        // but automation (tests, future tooling) may attach as extra clients.
+        // Seeks are broadcast to all of them.
+        _imp->ctlClients.append(s);
+        _imp->ctlBuffers[s].clear();
         QObject::connect(s, &QTcpSocket::readyRead, this, &LiveLinkSource::onControlSocketReadyRead);
         QObject::connect(s, &QTcpSocket::disconnected, this, &LiveLinkSource::onControlClientDisconnected);
         llLog("control client connected (%s:%u)",
@@ -673,24 +712,26 @@ LiveLinkSource::onNewControlConnection()
 void
 LiveLinkSource::onControlSocketReadyRead()
 {
-    if (!_imp->controlClient) {
+    QTcpSocket* s = qobject_cast<QTcpSocket*>(sender());
+    if (!s || !_imp->ctlBuffers.contains(s)) {
         return;
     }
-    _imp->ctlBuffer.append(_imp->controlClient->readAll());
+    QByteArray& buf = _imp->ctlBuffers[s];
+    buf.append(s->readAll());
     for (;;) {
-        int idx = _imp->ctlBuffer.indexOf('\n');
+        int idx = buf.indexOf('\n');
         if (idx < 0) {
             break;
         }
-        QByteArray line = _imp->ctlBuffer.left(idx);
-        _imp->ctlBuffer.remove(0, idx + 1);
+        QByteArray line = buf.left(idx);
+        buf.remove(0, idx + 1);
         if (!line.isEmpty()) {
             handleControlLine(line);
         }
     }
     // guard against a hostile peer flooding without newlines
-    if (_imp->ctlBuffer.size() > 1 << 20) {
-        _imp->ctlBuffer.clear();
+    if (buf.size() > 1 << 20) {
+        buf.clear();
     }
 }
 
@@ -698,11 +739,11 @@ void
 LiveLinkSource::onControlClientDisconnected()
 {
     QTcpSocket* s = qobject_cast<QTcpSocket*>(sender());
-    if (s && s == _imp->controlClient) {
-        llLog("control client disconnected");
-        _imp->controlClient = nullptr;
-    }
     if (s) {
+        llLog("control client disconnected (state=%d, err=%s)",
+              (int)s->state(), s->errorString().toUtf8().constData());
+        _imp->ctlClients.removeAll(s);
+        _imp->ctlBuffers.remove(s);
         s->deleteLater();
     }
 }
@@ -710,12 +751,27 @@ LiveLinkSource::onControlClientDisconnected()
 void
 LiveLinkSource::sendControlMessage(const QJsonObject& msg)
 {
-    if (!_imp->controlClient) {
+    if (_imp->ctlClients.isEmpty()) {
         return;
     }
     QByteArray data = QJsonDocument(msg).toJson(QJsonDocument::Compact);
     data.append('\n');
-    _imp->controlClient->write(data);
+    for (QTcpSocket* c : _imp->ctlClients) {
+        if (c && c->state() == QAbstractSocket::ConnectedState) {
+            c->write(data);
+        }
+    }
+}
+
+void
+LiveLinkSource::sendSeekToClients(int frame)
+{
+    QJsonObject msg;
+    msg.insert(QLatin1String("type"), QLatin1String("seek"));
+    msg.insert(QLatin1String("frame"), frame);
+    msg.insert(QLatin1String("src"), QLatin1String("natron"));
+    msg.insert(QLatin1String("msg_id"), (qint64)(++_imp->seekMsgId));
+    sendControlMessage(msg);
 }
 
 void
@@ -755,12 +811,31 @@ LiveLinkSource::handleControlLine(const QByteArray& line)
         pong.insert(QLatin1String("type"), QLatin1String("pong"));
         pong.insert(QLatin1String("t_client"), msg.value(QLatin1String("t_client")));
         sendControlMessage(pong);
+    } else if (type == QLatin1String("seek")) {
+        // M3-1 automation hook: an external control client (test harness or a
+        // future tool) drives Natron's timeline. inFlightSeek is NOT set, so
+        // the frameChanged path forwards the seek to the sender exactly like
+        // a user scrub.
+        int f = msg.value(QLatin1String("frame")).toInt();
+        KnobBoolPtr st = _imp->sendTimeline.lock();
+        llLog("control: external seek %d (sendTimeline=%s, clients=%d)", f,
+              (st && st->getValue()) ? "on" : "off", (int)_imp->ctlClients.size());
+        AppInstancePtr app = getApp();
+        if (app) {
+            TimeLinePtr tl = app->getTimeLine();
+            if (tl) {
+                tl->seekFrame(f, false, nullptr, eTimelineChangeReasonOtherSeek);
+            }
+        }
     } else if (type == QLatin1String("bye")) {
-        if (_imp->controlClient) {
-            _imp->controlClient->disconnectFromHost();
+        llLog("control: bye received (reason=%s)",
+              msg.value(QLatin1String("reason")).toString().toUtf8().constData());
+        QTcpSocket* s = qobject_cast<QTcpSocket*>(sender());
+        if (s) {
+            s->disconnectFromHost();
         }
     }
-    // "seek" (Natron->Blender, M3) and "slot" (optional publish hint) ignored
+    // "slot" (optional publish hint) ignored
 }
 
 void
@@ -776,6 +851,12 @@ LiveLinkSource::applyIncomingFrame(int frame)
     }
     _imp->inFlightSeek.store(frame, std::memory_order_relaxed);
     tl->seekFrame(frame, false, nullptr, eTimelineChangeReasonOtherSeek);
+    // If the timeline was already at this frame, no frameChanged echo fired
+    // (seekFrame only emits on actual change) — clear the guard so a later
+    // user scrub landing on the same frame is still forwarded to the sender.
+    if (_imp->inFlightSeek.load(std::memory_order_relaxed) == frame) {
+        _imp->inFlightSeek.store(-1, std::memory_order_relaxed);
+    }
     KnobIntPtr sf = _imp->syncedFrame.lock();
     if (sf && sf->getValue() != frame) {
         sf->setValue(frame);

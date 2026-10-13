@@ -36,6 +36,11 @@ class ControlClient:
         self.suppress_until = 0.0        # after applying a seek (echo guard)
         self.last_applied_seek = None
         self.connect_attempts = 0
+        self.on_heartbeat = None         # fn() -> None (assigned by the addon)
+        # liveness: a half-open connection (peer gone, our stack unaware) is
+        # detected by ping/pong — reconnects automatically after the drop
+        self.last_ping_sent = 0.0
+        self.last_pong = 0.0
 
     # ---- helpers ----
 
@@ -57,9 +62,14 @@ class ControlClient:
     def send(self, obj):
         if not self.sock:
             return False
+        data = (json.dumps(obj) + "\n").encode()
         try:
-            self.sock.sendall((json.dumps(obj) + "\n").encode())
+            self.sock.sendall(data)
             return True
+        except socket.timeout:
+            # receiver briefly busy (Natron's main thread rendering) — the
+            # connection is fine; retry on the next tick instead of dropping
+            return False
         except OSError:
             self._drop("send failed")
             return False
@@ -108,6 +118,9 @@ class ControlClient:
             self.sock.settimeout(0.02)
             self.buf = b""
             self.connected = True
+            self.connect_attempts = 0
+            self.last_ping_sent = 0.0
+            self.last_pong = time.time()
             st = self.get_status()
             self.send({"type": "hello", "proto": 1, "role": "sender",
                        "session": self.shm.session_id, "app": "blender",
@@ -120,6 +133,14 @@ class ControlClient:
 
         # connected: receive (short timeout), heartbeat, meta refresh
         now = time.time()
+        if now - self.last_ping_sent > 2.0:
+            self.last_ping_sent = now
+            if not self.send({"type": "ping", "t_client": now}):
+                return 0.5
+            if self.last_pong and (now - self.last_pong) > 6.0:
+                self.log("control: pong timeout — connection is half-open, reconnecting")
+                self._drop("pong timeout")
+                return 0.5
         try:
             chunk = self.sock.recv(4096)
             if not chunk:
@@ -139,6 +160,11 @@ class ControlClient:
         if now - self.last_heartbeat > 1.0:
             self.last_heartbeat = now
             self.shm.write_registry(status=self._status_text())
+            if self.on_heartbeat:
+                try:
+                    self.on_heartbeat()
+                except Exception as e:
+                    self.log("heartbeat error: %s" % e)
         return 0.05
 
     def _status_text(self):
@@ -171,9 +197,16 @@ class ControlClient:
 
     def _handle(self, msg):
         t = msg.get("type")
+        self.msg_count = getattr(self, "msg_count", 0) + 1
+        if self.msg_count <= 5 or self.msg_count % 200 == 0:
+            self.log("msg #%d: %s" % (self.msg_count, t))
         if t == "ping":
             self.send({"type": "pong", "t_client": msg.get("t_client")})
+        elif t == "pong":
+            self.last_pong = time.time()
         elif t == "seek":
+            self.seeks_received = getattr(self, "seeks_received", 0) + 1
+            self.log("seek received: %s" % msg.get("frame"))
             self.on_seek(msg.get("frame", 0))
         elif t == "bye":
             reason = msg.get("reason", "")

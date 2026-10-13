@@ -156,6 +156,7 @@ private:
     void onControlClientDisconnected();
     void handleControlLine(const QByteArray& line);
     void sendControlMessage(const QJsonObject& msg);
+    void sendSeekToClients(int frame);
     void applyIncomingFrame(int frame);
 
     std::unique_ptr<LiveLinkSourcePrivate> _imp;

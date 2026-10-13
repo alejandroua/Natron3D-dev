@@ -126,3 +126,21 @@ via `control_port` — the node adds its own entry/update on pair).
 
 Timeline semantics: two-way, last-writer-wins, echo suppression on both sides
 (a seek applied from remote does not bounce back).
+
+Details (M3-1):
+- The node forwards Natron timeline changes (`TimeLine::frameChanged`) as
+  `seek` to **all** connected clients, gated by the `sendTimeline` knob. The
+  echo guard: when the node itself seeks because a sender `frame` was applied,
+  `inFlightSeek` holds that frame and is consumed (exchange) by the
+  synchronous `frameChanged` handler — that echo is not re-sent.
+- A `seek` received **by the node** from any control client is an automation
+  hook: it seeks Natron's timeline like a user scrub (no echo guard set), so
+  it propagates to the sender when `sendTimeline` is on. This is how the test
+  harness drives the two-way loop headlessly.
+- The sender applies a remote seek with `frame_set` and suppresses its own
+  `frame` announcements for 0.5 s (pixels still publish — the receiver shows
+  the seeked frame). A sender-side playback loop (auto-scrub) stops when a
+  remote seek arrives: the remote timeline wins.
+- Multiple control clients are supported on one node's server (the addon is
+  the primary; automation may attach as extra clients). Seeks/pings are
+  broadcast; only the `bye` sender's socket is closed.
