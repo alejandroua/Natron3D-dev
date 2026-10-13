@@ -71,6 +71,15 @@ def main():
     sample_secs = min(25.0, max(10.0, duration - 20.0))
     while time.time() - t0 < sample_secs:
         pump(1.0)
+        # cross-process telemetry: the addon's state dump shows what its
+        # main thread is actually doing (scene frame, tier, publishes)
+        try:
+            bl_path = os.path.join("Natron", "tools", "livelink", "tests",
+                                   "results", "blender_last.json")
+            with open(bl_path) as f:
+                _log("E2E BL: %s" % f.read().strip())
+        except Exception:
+            pass
         try:
             tag = int(ll.getParam("frameTag").getValue())
             synced = int(ll.getParam("syncedFrame").getValue())
@@ -150,8 +159,59 @@ def main():
         seek_detail = "exception: %s" % e
     _log("E2E SEEK: %s (%s)" % ("OK" if ok_seek else "FAIL", seek_detail))
 
-    _log("E2E RESULT: %s" % ("OK" if (ok_stream and ok_sync and ok_seek) else "FAIL"))
-    return 0 if (ok_stream and ok_sync and ok_seek) else 1
+    # ---- M3-2: float round-trip (RGBA16F/RGBA32F runs only) ----
+    # Switch the node to Stream 1:1 (no rescale), write one frame through
+    # WriteEXR (uncompressed, frame 777 so NatronRenderer's post-render pass
+    # cannot clobber it), and let the host-side verify_hdr.py check HDR +
+    # sub-8-bit precision.
+    ok_wrote = True
+    bit_depth = os.environ.get("E2E_BIT_DEPTH", "RGBA8")
+    out_path = os.environ.get("E2E_OUT")
+    if bit_depth != "RGBA8" and out_path:
+        ok_wrote = False
+        try:
+            ll.getParam("resolutionMode").setValue(1)  # Stream 1:1
+        except Exception as e:
+            _log("E2E resolutionMode set failed: %s" % e)
+        wr_id = [p for p in n.getPluginIDs() if "WriteEXR" in p] or \
+                [p for p in n.getPluginIDs() if "WriteOIIO" in p]
+        if not wr_id:
+            _log("E2E HDR WRITER: FAIL (no EXR writer)")
+        else:
+            wr = app.createNode(wr_id[0])
+            wr.connectInput(0, ll)
+            os.makedirs(os.path.dirname(out_path), exist_ok=True)
+            for param_name in ("file", "filename", "outputFilename"):
+                try:
+                    wr.getParam(param_name).setValue(out_path)
+                    break
+                except Exception:
+                    continue
+            for param_name in ("overwrite", "forceOverwrite"):
+                try:
+                    wr.getParam(param_name).setValue(True)
+                    break
+                except Exception:
+                    continue
+            try:
+                wr.getParam("compression").setValue(0)  # 0 = uncompressed
+            except Exception:
+                pass
+            try:
+                app.render(wr, 777, 777, 1)
+                _log("E2E HDR render submitted (frame 777)")
+            except Exception as e:
+                _log("E2E HDR render error: %s" % e)
+            first_file = out_path.replace("####", "%04d" % 777)
+            for _ in range(120):
+                if os.path.exists(first_file) and os.path.getsize(first_file) > 0:
+                    ok_wrote = True
+                    break
+                pump(0.5)
+            _log("E2E HDR WROTE: %s" % ("OK" if ok_wrote else "FAIL"))
+
+    _log("E2E RESULT: %s" % ("OK" if (ok_stream and ok_sync and ok_seek and ok_wrote) else "FAIL"))
+    return 0 if (ok_stream and ok_sync and ok_seek and ok_wrote) else 1
 
 
 rc = 1

@@ -27,14 +27,20 @@ from . import capture as capture_mod
 
 
 def _log(msg):
+    import tempfile
     print("[natron-livelink] %s" % msg)
     # GUI-mode Blender on Windows doesn't route prints to a capturable
-    # stdout — mirror to the harness results dir when set (autonomous e2e)
+    # stdout — mirror to a file. Preferred: the harness results dir; the
+    # temp dir is the always-available fallback.
     try:
         rd = getattr(bpy.context.scene, "natron_link_results_dir", "")
-        if rd:
-            with open(os.path.join(rd, "natron_livelink_addon.log"), "a") as f:
-                f.write("[livelink] %s\n" % msg)
+    except Exception:
+        rd = ""
+    path = os.path.join(rd, "natron_livelink_addon.log") if rd else \
+        os.path.join(tempfile.gettempdir(), "natron_livelink_addon.log")
+    try:
+        with open(path, "a") as f:
+            f.write("[%s] %s\n" % (time.strftime("%H:%M:%S"), msg))
     except Exception:
         pass
 
@@ -115,9 +121,11 @@ def _do_connect():
     w = reg.width if reg else 1280
     h = reg.height if reg else 720
 
-    tier = "A" if getattr(bpy.context.scene, "natron_link_bit_depth", "RGBA8") == "RGBA8" else "B"
-    st.writer = shm_mod.ShmWriter(shm_name, w, h,
-                                  getattr(bpy.context.scene, "natron_link_bit_depth", "RGBA8"))
+    bd = getattr(bpy.context.scene, "natron_link_bit_depth", "RGBA8")
+    tier = "A" if bd == "RGBA8" else "B"
+    _log("connect: scene=%r bit_depth=%r tier=%s viewport=%dx%d"
+         % (bpy.context.scene.name, bd, tier, w, h))
+    st.writer = shm_mod.ShmWriter(shm_name, w, h, bd)
     st.writer.session_id = session_id
     st.writer.blender_version = bpy.app.version_string
     st.writer.scene_name = _scene_label()
@@ -368,14 +376,29 @@ _classes = (NATRON_OT_livelink_connect, NATRON_OT_livelink_disconnect,
 
 
 def _autostart():
-    """Agent mode: auto_connect set by a startup script connects immediately."""
+    """Agent mode: auto_connect set by a startup script connects immediately.
+
+    A startup script can YIELD mid-way (viewport/world ops let timers fire),
+    so autostart waits for the natron_link_config_ready sentinel before
+    connecting — otherwise bit_depth/auto_scrub/results_dir may not be set
+    yet."""
     try:
-        if getattr(bpy.context.scene, "natron_link_auto_connect", False):
+        sc = bpy.context.scene
+        if not getattr(sc, "natron_link_config_ready", False):
+            if getattr(sc, "natron_link_auto_connect", False):
+                return 0.25   # script still running — retry shortly
+            return None
+        _log("autostart: auto_connect=%r bit_depth=%r scrub=%r scene=%r"
+             % (getattr(sc, "natron_link_auto_connect", False),
+                getattr(sc, "natron_link_bit_depth", "<missing>"),
+                getattr(sc, "natron_link_auto_scrub", False), sc.name))
+        if getattr(sc, "natron_link_auto_connect", False):
             _do_connect()
-            if getattr(bpy.context.scene, "natron_link_auto_scrub", False):
+            if getattr(sc, "natron_link_auto_scrub", False):
                 _set_auto_scrub(True)
     except Exception as e:
         _log("autostart error: %s" % e)
+    return None
 
 
 _PROP_DEFS = {
@@ -417,6 +440,12 @@ _PROP_DEFS = {
         name="Results dir",
         description="Directory for the test harness state dump (blender_last.json)",
         default=""),
+    "natron_link_config_ready": lambda: bpy.props.BoolProperty(
+        name="Config ready",
+        description="Set to True as the LAST step of an agent-mode startup "
+                    "script; autostart waits for it (the script may yield "
+                    "mid-way, letting timers fire early)",
+        default=False),
 }
 
 

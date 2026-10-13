@@ -187,10 +187,17 @@ class CaptureEngine:
                                        space, reg, vm, wm)
             buf = self.offscreen.texture_color.read()
         channels = 4
-        itemsize = np.dtype(NPDT[self.shm.fmt]).itemsize
-        arr = np.frombuffer(memoryview(buf), dtype=NPDT[self.shm.fmt])
-        if arr.size != self.shm.w * self.shm.h * channels:
+        raw = memoryview(buf)
+        npx = self.shm.w * self.shm.h * channels
+        # the read-back dtype depends on the driver/API (half vs float) —
+        # decide by byte length, then normalize to the ring's format
+        if raw.nbytes == npx * 2:
+            src_dt = np.float16
+        elif raw.nbytes == npx * 4:
+            src_dt = np.float32
+        else:
             return
+        arr = np.frombuffer(raw, dtype=src_dt)
         img = arr.reshape(self.shm.h, self.shm.w, channels)
         frame_id = self.shm.published + 1
         bf = scene.frame_current

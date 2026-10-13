@@ -81,10 +81,16 @@ Slot layout:
    (torn read under a hot writer; the *newer* frame wins, this one is dropped).
 
 Pixel content: rows **bottom-up** (row 0 = image bottom — GL convention, same as
-bpy images and Natron `Image` rows). Values are **display-referred**: Blender's
-view transform (e.g. AgX) is already applied, then the device encoding (sRGB).
-The receiver undoes the device encoding only (sRGB → linear); the view-transform
-"look" stays baked in, so Natron's viewer round-trips to what Blender showed.
+bpy images and Natron `Image` rows). Color convention depends on the format:
+
+- **RGBA8 / RGBA16 (integer)**: display-referred — Blender's view transform
+  (e.g. AgX) is already applied, then the device encoding (sRGB). The receiver
+  undoes the device encoding only (sRGB → linear); the view-transform "look"
+  stays baked in, so Natron's viewer round-trips to what Blender showed.
+- **RGBA16F / RGBA32F (float)**: scene-linear, no device encoding and no view
+  transform applied (the sender's offscreen path renders with
+  `do_color_management=False`). The receiver passes the values through
+  unchanged — HDR (>1.0) values survive the round trip.
 
 ## Sessions registry
 

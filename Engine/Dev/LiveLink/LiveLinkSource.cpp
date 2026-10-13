@@ -1048,10 +1048,12 @@ LiveLinkSource::getRegionOfDefinition(U64 /*hash*/, double /*time*/, const Rende
 
 // ---- pixel conversion helpers ----
 
-// The stream is display-referred with the sRGB device encoding baked in
-// (Blender applied its view transform, then encoded for the display). We undo
-// only the device encoding so the viewer re-encodes to the identical display
-// result (the view-transform "look" stays in the data).
+// RGBA8/RGBA16 streams are display-referred with the sRGB device encoding
+// baked in (Blender applied its view transform, then encoded for the display).
+// We undo only the device encoding so the viewer re-encodes to the identical
+// display result (the view-transform "look" stays in the data).
+// RGBA16F/RGBA32F carry scene-linear values directly (the sender's offscreen
+// path skips color management) — decoded as-is, preserving HDR.
 static float
 srgbToLinearU8(std::uint8_t v)
 {
@@ -1205,11 +1207,14 @@ LiveLinkSource::render(const RenderActionArgs& args)
             break;
         }
         case kFormatRGBA16F: {
+            // float formats carry scene-linear values from the sender (Tier B
+            // offscreen renders with do_color_management=False); no device
+            // encoding to undo — passthrough preserves HDR (>1.0) values
             writeFrameToImage(*frame, outImg, [](const unsigned char* p, float* dst) {
                 const std::uint16_t* q = reinterpret_cast<const std::uint16_t*>(p);
-                dst[0] = srgbToLinearFloat(halfToFloat(q[0]));
-                dst[1] = srgbToLinearFloat(halfToFloat(q[1]));
-                dst[2] = srgbToLinearFloat(halfToFloat(q[2]));
+                dst[0] = halfToFloat(q[0]);
+                dst[1] = halfToFloat(q[1]);
+                dst[2] = halfToFloat(q[2]);
                 dst[3] = halfToFloat(q[3]);
             }, "[RGBA16F]");
             break;
@@ -1217,9 +1222,9 @@ LiveLinkSource::render(const RenderActionArgs& args)
         case kFormatRGBA32F: {
             writeFrameToImage(*frame, outImg, [](const unsigned char* p, float* dst) {
                 const float* q = reinterpret_cast<const float*>(p);
-                dst[0] = srgbToLinearFloat(q[0]);
-                dst[1] = srgbToLinearFloat(q[1]);
-                dst[2] = srgbToLinearFloat(q[2]);
+                dst[0] = q[0];
+                dst[1] = q[1];
+                dst[2] = q[2];
                 dst[3] = q[3];
             }, "[RGBA32F]");
             break;

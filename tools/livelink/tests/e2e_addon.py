@@ -35,6 +35,10 @@ def main():
 
     env = dict(os.environ)
     env["E2E_DURATION"] = str(args.duration)
+    env["E2E_BIT_DEPTH"] = args.bit_depth
+    out_exr = os.path.join(HERE, "results", "e2e_addon.777.exr")
+    if args.bit_depth != "RGBA8":
+        env["E2E_OUT"] = out_exr
 
     print("[e2e-addon] launching NatronRenderer (headless node)...")
     natron = subprocess.Popen(
@@ -51,6 +55,8 @@ def main():
                "--duration", str(args.duration + 15),
                "--auto-scrub", "--bit-depth", args.bit_depth,
                "--results-dir", os.path.join(HERE, "results")]
+    if args.bit_depth != "RGBA8":
+        bl_args += ["--gradient"]
     if args.blender_path:
         bl_args += ["--blender-path", args.blender_path]
     if args.no_install:
@@ -92,6 +98,17 @@ def main():
     # verdict comes from the log's E2E lines, not the exit code.
     ok = ("E2E RESULT: OK" in out and "E2E STREAM: OK" in out
           and "E2E TIMELINE: OK" in out and "E2E SEEK: OK" in out)
+
+    # M3-2: for float depths, verify the rendered EXR round-trips HDR +
+    # sub-8-bit precision (8-bit display path clamps at 1.0 and <=256 steps)
+    if ok and args.bit_depth != "RGBA8":
+        vh = subprocess.run(
+            [sys.executable, os.path.join(HERE, "verify_hdr.py"), out_exr],
+            capture_output=True, timeout=120)
+        vh_out = (vh.stdout or b"").decode(errors="replace")
+        print(vh_out.strip())
+        ok = vh.returncode == 0 and "E2E HDR: OK" in vh_out
+
     print("[e2e-addon] %s (renderer rc=%s, log: %s)" % ("PASS" if ok else "FAIL", rc, log_path))
     return 0 if ok else 1
 

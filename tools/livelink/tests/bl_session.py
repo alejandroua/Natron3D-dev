@@ -75,6 +75,8 @@ def write_startup_script(path, args):
         "sc.frame_start = %d" % args.frame_start,
         "sc.frame_end = %d" % args.frame_end,
     ]
+    if args.gradient:
+        lines.append(_GRADIENT_SNIPPET)
     if args.auto_scrub:
         lines.append("sc.natron_link_auto_scrub = True")
     if args.engine:
@@ -83,8 +85,57 @@ def write_startup_script(path, args):
         lines.append("import os as _os")
         lines.append("_os.makedirs(r'%s', exist_ok=True)" % args.results_dir)
         lines.append("sc.natron_link_results_dir = r'%s'" % args.results_dir)
+    # sentinel LAST: the addon's autostart waits for it (the script may
+    # yield mid-way, letting the autostart timer fire early)
+    lines.append("sc.natron_link_config_ready = True")
     with open(path, "w") as f:
         f.write("\n".join(lines) + "\n")
+
+
+# M3-2 float round-trip test scene: a Nishita sky (smooth HDR gradient with
+# values > 1.0) filling the whole view. An 8-bit display path clamps at 1.0
+# and quantizes to <=256 values per channel — the float round-trip must
+# preserve both the HDR range and sub-8-bit precision.
+_GRADIENT_SNIPPET = '''
+
+def _gradient_scene():
+    import bpy
+    sc = bpy.context.scene
+    w = sc.world or bpy.data.worlds.new("World")
+    sc.world = w
+    w.use_nodes = True
+    nt = w.node_tree
+    nt.nodes.clear()
+    sky = nt.nodes.new("ShaderNodeTexSky")
+    # Blender 5.x renamed the Nishita type
+    sky.sky_type = "SINGLE_SCATTERING"
+    sky.sun_elevation = 0.35
+    bg = nt.nodes.new("ShaderNodeBackground")
+    out = nt.nodes.new("ShaderNodeOutputWorld")
+    nt.links.new(sky.outputs[0], bg.inputs["Color"])
+    nt.links.new(bg.outputs[0], out.inputs["Surface"])
+    for ob in list(bpy.data.objects):
+        try:
+            for c in list(ob.users_collection):
+                c.objects.unlink(ob)
+        except Exception:
+            pass
+    for a in bpy.context.screen.areas:
+        if a.type == "VIEW_3D":
+            for sp in a.spaces:
+                if sp.type == "VIEW_3D":
+                    sp.shading.type = "MATERIAL"
+                    sp.overlay.show_overlays = False
+
+
+try:
+    _gradient_scene()
+except Exception:
+    import os, traceback, tempfile
+    with open(os.path.join(tempfile.gettempdir(),
+                           "natron_livelink_startup_err.txt"), "w") as _f:
+        _f.write(traceback.format_exc())
+'''
 
 
 def main():
@@ -96,6 +147,8 @@ def main():
     ap.add_argument("--auto-quit", action="store_true")
     ap.add_argument("--bit-depth", default="RGBA8",
                     choices=["RGBA8", "RGBA16F", "RGBA32F"])
+    ap.add_argument("--gradient", action="store_true",
+                    help="build the HDR sky-gradient test scene (M3-2)")
     ap.add_argument("--engine", default="")
     ap.add_argument("--scene", default="")
     ap.add_argument("--frame-start", type=int, default=1)
