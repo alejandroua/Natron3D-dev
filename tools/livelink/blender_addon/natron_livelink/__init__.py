@@ -512,7 +512,10 @@ def register():
 
 
 def unregister():
-    _do_disconnect()
+    try:
+        _do_disconnect()   # bpy.context may already be tearing down at quit
+    except Exception:
+        pass
     _stop_tick()
     _unregister_handlers()
     for c in reversed(_classes):

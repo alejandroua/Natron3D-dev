@@ -316,3 +316,4 @@ Engine/Dev/Research_*.md
 # Dev-only tools (local)
 tools/particle_testbed/
 tools/abc_dump.cpp
+tools/livelink/blender_addon/dist/
