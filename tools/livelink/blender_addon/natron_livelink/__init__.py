@@ -1,0 +1,401 @@
+# Natron LiveLink — stream the Blender 3D viewport into a Natron node.
+#
+# The addon is a pure CLIENT: it captures the viewport and writes frames into
+# the session's shared-memory ring; Natron's LiveLinkSource node owns the
+# control-channel server. Discovery runs through ~/.Natron/livelink/sessions.json.
+# All bpy work stays on the main thread (timers + handlers).
+
+bl_info = {
+    "name": "Natron LiveLink",
+    "author": "Niik-l fork LiveLink project",
+    "version": (0, 3, 0),
+    "blender": (4, 0, 0),
+    "location": "3D Viewport sidebar (N) > Natron Link",
+    "description": "Stream the 3D viewport into Natron's LiveLinkSource node "
+                   "(shared memory + control channel, two-way timeline)",
+    "category": "System",
+}
+
+import os
+import time
+
+import bpy
+
+from . import shm as shm_mod
+from . import control as control_mod
+from . import capture as capture_mod
+
+
+def _log(msg):
+    print("[natron-livelink] %s" % msg)
+
+
+class _State:
+    """Addon-wide runtime state (one active session per .blend/Blender)."""
+
+    writer = None          # shm.ShmWriter
+    ctl = None             # control.ControlClient
+    cap = None             # capture.CaptureEngine
+    timer_running = False
+    handlers = []          # (handler_list, function) tuples
+    scrub_running = False
+
+
+STATE = _State()
+
+
+# ---- connect / disconnect ----
+
+def _scene_label():
+    sc = bpy.context.scene
+    label = getattr(sc, "natron_link_scene_name", "")
+    return label or sc.name
+
+
+def _engine_name():
+    try:
+        eng = bpy.context.scene.render.engine
+        return {"BLENDER_EEVEE": "EEVEE", "BLENDER_WORKBENCH": "WORKBENCH",
+                "CYCLES": "CYCLES"}.get(eng, str(eng).replace("BLENDER_", ""))
+    except Exception:
+        return ""
+
+
+def _view_transform():
+    try:
+        return bpy.context.scene.view_settings.view_transform
+    except Exception:
+        return ""
+
+
+def _status_dict():
+    sc = bpy.context.scene
+    fps = float(sc.render.fps or 24) * float(sc.render.fps_base or 1.0)
+    return {
+        "fps_num": int(round(fps * 1000)),
+        "fps_den": 1000,
+        "frame_start": int(sc.frame_start),
+        "frame_end": int(sc.frame_end),
+        "engine": _engine_name(),
+        "scene": _scene_label(),
+        "view_transform": _view_transform(),
+        "color_space": "sRGB",
+    }
+
+
+def _set_status(msg):
+    _log(msg)
+    try:
+        bpy.context.scene.natron_link_status = msg
+    except Exception:
+        pass
+
+
+def _do_connect():
+    st = STATE
+    if st.writer is not None:
+        _set_status("already connected")
+        return True
+    import uuid
+    session_id = str(uuid.uuid4())
+    shm_name = "Local\\natron-livelink-" + session_id
+
+    # ring size = the 3D viewport we will capture (fixed for the session;
+    # resizing the viewport mid-stream is handled by reconnect, M3-3)
+    area, reg = capture_mod.find_v3d()
+    w = reg.width if reg else 1280
+    h = reg.height if reg else 720
+
+    tier = "A" if getattr(bpy.context.scene, "natron_link_bit_depth", "RGBA8") == "RGBA8" else "B"
+    st.writer = shm_mod.ShmWriter(shm_name, w, h,
+                                  getattr(bpy.context.scene, "natron_link_bit_depth", "RGBA8"))
+    st.writer.session_id = session_id
+    st.writer.blender_version = bpy.app.version_string
+    st.writer.scene_name = _scene_label()
+    st.writer.engine = _engine_name()
+    st.writer.last_blender_frame = bpy.context.scene.frame_current
+    sd = _status_dict()
+    st.writer.open(fps_num=sd["fps_num"], fps_den=sd["fps_den"],
+                   frame_start=sd["frame_start"], frame_end=sd["frame_end"],
+                   view_transform=sd["view_transform"], color_space="sRGB",
+                   session_id=session_id, pid=os.getpid())
+    st.writer.write_registry(status="waiting for Natron receiver…")
+
+    st.ctl = control_mod.ControlClient(st.writer, _status_dict, _log)
+    st.ctl.on_seek = _apply_seek
+    st.ctl.on_bye = _on_bye
+    st.cap = capture_mod.CaptureEngine(st.writer, st.ctl, _log)
+    st.cap.set_min_interval(int(getattr(bpy.context.scene, "natron_link_min_interval_ms", 8)))
+    st.cap.start(tier)
+    _start_tick()
+    _set_status("session %s — waiting for Natron…" % session_id[:8])
+    return True
+
+
+def _do_disconnect():
+    st = STATE
+    _stop_tick()
+    if st.cap:
+        st.cap.stop()
+        st.cap = None
+    if st.ctl:
+        st.ctl.close()
+        st.ctl = None
+    if st.writer:
+        st.writer.write_registry(status="disconnected")
+        st.writer.close()
+        st.writer = None
+    _set_status("disconnected")
+
+
+def _apply_seek(frame):
+    """Natron asked Blender to change frame (M3 receiver side — wired now so
+    the protocol path is complete). Echo suppression: the frame_change_post
+    handler must not re-announce a seek we applied."""
+    sc = bpy.context.scene
+    if int(frame) == int(sc.frame_current):
+        return
+    if STATE.ctl:
+        STATE.ctl.suppress_until = time.time() + 0.5
+        STATE.ctl.last_applied_seek = int(frame)
+    sc.frame_set(int(frame))
+
+
+def _on_bye():
+    _do_disconnect()
+    if getattr(bpy.context.scene, "natron_link_auto_quit", True):
+        _log("bye reason=shutdown — quitting Blender")
+        bpy.ops.wm.quit_blender()
+
+
+# ---- main tick (timers drive everything) ----
+
+def _tick():
+    st = STATE
+    if st.ctl:
+        st.ctl.tick()
+    return 0.05
+
+
+def _start_tick():
+    if not STATE.timer_running:
+        STATE.timer_running = True
+        bpy.app.timers.register(_tick, first_interval=0.1)
+
+
+def _stop_tick():
+    if STATE.timer_running:
+        STATE.timer_running = False
+        try:
+            bpy.app.timers.unregister(_tick)
+        except Exception:
+            pass
+
+
+# ---- auto-scrub (hands-free testing) ----
+
+def _auto_scrub_tick():
+    if not STATE.scrub_running:
+        return None
+    sc = bpy.context.scene
+    nxt = sc.frame_current + 1
+    if nxt > sc.frame_end:
+        nxt = sc.frame_start
+    sc.frame_set(nxt)
+    return 1.0 / max(1.0, float(sc.render.fps or 24))
+
+
+def _set_auto_scrub(on):
+    st = STATE
+    if on and not st.scrub_running:
+        st.scrub_running = True
+        bpy.app.timers.register(_auto_scrub_tick, first_interval=0.5)
+        _set_status("auto-scrub running")
+    elif not on and st.scrub_running:
+        st.scrub_running = False
+        try:
+            bpy.app.timers.unregister(_auto_scrub_tick)
+        except Exception:
+            pass
+
+
+# ---- handlers ----
+
+def _on_frame_change(scene):
+    st = STATE
+    if st.writer and st.writer.m is not None:
+        sd = _status_dict()
+        st.writer.update_meta(sd["fps_num"], sd["fps_den"], sd["frame_start"],
+                              sd["frame_end"], 0, sd["view_transform"], "sRGB")
+
+
+def _on_depsgraph_update(scene, depsgraph):
+    st = STATE
+    if st.cap:
+        st.cap.scene_dirty = True
+    if st.writer:
+        st.writer.set_scene_dirty(True)
+
+
+def _on_load_post(dummy):
+    if STATE.ctl and STATE.ctl.connected:
+        STATE.ctl.send_meta()
+
+
+def _add_handler(fn, callback):
+    STATE.handlers.append((fn, callback))
+    fn.append(callback)
+
+
+def _register_handlers():
+    if STATE.handlers:
+        return
+    _add_handler(bpy.app.handlers.frame_change_post, _on_frame_change)
+    _add_handler(bpy.app.handlers.depsgraph_update_post, _on_depsgraph_update)
+    _add_handler(bpy.app.handlers.load_post, _on_load_post)
+
+
+def _unregister_handlers():
+    for fn, cb in list(STATE.handlers):
+        try:
+            fn.remove(cb)
+        except Exception:
+            pass
+    STATE.handlers = []
+
+
+# ---- operators ----
+
+class NATRON_OT_livelink_connect(bpy.types.Operator):
+    bl_idname = "natron.livelink_connect"
+    bl_label = "Connect to Natron"
+    bl_description = "Create the LiveLink session and stream this viewport to Natron"
+
+    def execute(self, context):
+        _do_connect()
+        return {"FINISHED"}
+
+
+class NATRON_OT_livelink_disconnect(bpy.types.Operator):
+    bl_idname = "natron.livelink_disconnect"
+    bl_label = "Disconnect"
+    bl_description = "Stop streaming and remove the session"
+
+    def execute(self, context):
+        _do_disconnect()
+        return {"FINISHED"}
+
+
+class NATRON_OT_livelink_auto_scrub(bpy.types.Operator):
+    bl_idname = "natron.livelink_auto_scrub"
+    bl_label = "Toggle Auto-Scrub"
+    bl_description = "Play the timeline over the scene range (hands-free testing)"
+
+    def execute(self, context):
+        _set_auto_scrub(not STATE.scrub_running)
+        return {"FINISHED"}
+
+
+class NATRON_PT_livelink_panel(bpy.types.Panel):
+    bl_label = "Natron Link"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Natron Link"
+
+    def draw(self, context):
+        layout = self.layout
+        p = context.scene
+        col = layout.column()
+        col.label(text=p.natron_link_status or "idle")
+        row = col.row(align=True)
+        row.operator("natron.livelink_connect", icon="LINKED", text="Connect")
+        row.operator("natron.livelink_disconnect", icon="UNLINKED", text="Stop")
+        col.prop(p, "natron_link_auto_connect")
+        col.prop(p, "natron_link_bit_depth")
+        col.prop(p, "natron_link_min_interval_ms")
+        col.operator("natron.livelink_auto_scrub",
+                     text="Stop Auto-Scrub" if STATE.scrub_running else "Auto-Scrub")
+        col.prop(p, "natron_link_auto_quit")
+
+
+_classes = (NATRON_OT_livelink_connect, NATRON_OT_livelink_disconnect,
+            NATRON_OT_livelink_auto_scrub, NATRON_PT_livelink_panel)
+
+
+def _autostart():
+    """Agent mode: auto_connect set by a startup script connects immediately."""
+    try:
+        if getattr(bpy.context.scene, "natron_link_auto_connect", False):
+            _do_connect()
+            if getattr(bpy.context.scene, "natron_link_auto_scrub", False):
+                _set_auto_scrub(True)
+    except Exception as e:
+        _log("autostart error: %s" % e)
+
+
+_PROP_DEFS = {
+    "natron_link_auto_connect": lambda: bpy.props.BoolProperty(
+        name="Auto-connect",
+        description="Pair with the first available Natron receiver automatically",
+        default=False),
+    "natron_link_bit_depth": lambda: bpy.props.EnumProperty(
+        name="Bit depth",
+        description="RGBA8 uses the live viewport framebuffer (Tier A, "
+                    "display-referred 8-bit). RGBA16F/RGBA32F re-render the "
+                    "viewport offscreen for real float depth (Tier B, ~5-49 ms "
+                    "per frame depending on engine).",
+        items=[("RGBA8", "RGBA 8-bit (live fb)", "Tier A"),
+               ("RGBA16F", "RGBA 16-bit float (offscreen)", "Tier B"),
+               ("RGBA32F", "RGBA 32-bit float (offscreen)", "Tier B")],
+        default="RGBA8"),
+    "natron_link_auto_quit": lambda: bpy.props.BoolProperty(
+        name="Auto-quit on bye",
+        description="Quit Blender when Natron sends bye reason=shutdown",
+        default=True),
+    "natron_link_auto_scrub": lambda: bpy.props.BoolProperty(
+        name="Auto-scrub",
+        description="Play the timeline over the scene range for hands-free testing",
+        default=False),
+    "natron_link_scene_name": lambda: bpy.props.StringProperty(
+        name="Scene label",
+        description="Scene name shown in Natron's session browser",
+        default=""),
+    "natron_link_min_interval_ms": lambda: bpy.props.IntProperty(
+        name="Min publish interval (ms)",
+        description="Throttle between viewport captures",
+        default=8, min=1, max=1000),
+    "natron_link_status": lambda: bpy.props.StringProperty(
+        name="Status",
+        description="LiveLink connection status",
+        default="idle"),
+}
+
+
+def register():
+    for c in _classes:
+        bpy.utils.register_class(c)
+    for name, mk in _PROP_DEFS.items():
+        setattr(bpy.types.Scene, name, mk())
+    _register_handlers()
+    # autostart after a tick so the scene/viewport are ready
+    bpy.app.timers.register(_autostart, first_interval=0.5)
+
+
+def unregister():
+    _do_disconnect()
+    _stop_tick()
+    _unregister_handlers()
+    for c in reversed(_classes):
+        try:
+            bpy.utils.unregister_class(c)
+        except Exception:
+            pass
+    for name in _PROP_DEFS:
+        try:
+            delattr(bpy.types.Scene, name)
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    register()

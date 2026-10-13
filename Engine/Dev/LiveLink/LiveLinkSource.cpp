@@ -33,6 +33,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QSaveFile>
+#include <QTimer>
 #include <QTcpServer>
 #include <QTcpSocket>
 
@@ -120,6 +121,8 @@ struct LiveLinkSourcePrivate
     std::string senderEngine;
     std::string senderViewTransform;
 
+    QTimer* reconnectTimer = nullptr;
+
     // session cache for the choice knob
     std::vector<SessionInfo> sessions;
 };
@@ -130,6 +133,30 @@ LiveLinkSource::LiveLinkSource(NodePtr node)
 {
     setSupportsRenderScaleMaybe(eSupportsNo);
     _imp->owner = this;
+
+    // sender sessions may appear after the node (the plan's auto-reconnect):
+    // scan every 2 s while unconnected and Auto-connect is on
+    _imp->reconnectTimer = new QTimer(this);
+    _imp->reconnectTimer->setInterval(2000);
+    LiveLinkSourcePrivate* p = _imp.get();
+    QObject::connect(_imp->reconnectTimer, &QTimer::timeout, this, [p] {
+        if (p->shm.isOpen() || p->workerRunning.load()) {
+            return;
+        }
+        KnobBoolPtr ac = p->autoConnect.lock();
+        if (!ac || !ac->getValue()) {
+            return;
+        }
+        std::vector<SessionInfo> sessions;
+        readSessionRegistry(&sessions, 5000, nullptr);
+        if (!sessions.empty()) {
+            p->sessions = sessions;
+            // the caller (timer slot) runs on the main thread — attach directly
+            LiveLinkSource* self = p->owner;
+            self->attachSession(sessions.front());
+        }
+    });
+    _imp->reconnectTimer->start();
 }
 
 LiveLinkSource::~LiveLinkSource()
