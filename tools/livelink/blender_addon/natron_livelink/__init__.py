@@ -8,7 +8,7 @@
 bl_info = {
     "name": "Natron LiveLink",
     "author": "Niik-l fork LiveLink project",
-    "version": (0, 3, 0),
+    "version": (0, 4, 0),
     "blender": (4, 0, 0),
     "location": "3D Viewport sidebar (N) > Natron Link",
     "description": "Stream the 3D viewport into Natron's LiveLinkSource node "
@@ -581,6 +581,8 @@ class NATRON_PT_livelink_panel(bpy.types.Panel):
         layout = self.layout
         p = context.scene
         col = layout.column()
+        col.label(text="v%d.%d.%d" % bl_info["version"],
+                  icon="LINK")
         col.label(text=p.natron_link_status or "idle")
         row = col.row(align=True)
         row.operator("natron.livelink_connect", icon="LINKED", text="Connect")
