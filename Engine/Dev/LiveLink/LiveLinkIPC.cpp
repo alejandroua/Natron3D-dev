@@ -27,6 +27,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QCoreApplication>
+#include <QSaveFile>
 #include <QStandardPaths>
 
 NATRON_NAMESPACE_ENTER
@@ -216,6 +218,50 @@ readSessionRegistry(std::vector<SessionInfo>* sessions, std::uint64_t maxAgeMs, 
         sessions->push_back(si);
     }
     return true;
+}
+
+bool
+updateSessionRegistryReceiver(const std::string& sessionId, int controlPort, const std::string& nodeName)
+{
+    QFile f(registryPath());
+    if (!f.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    QJsonParseError perr;
+    QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &perr);
+    f.close();
+    if (!doc.isObject()) {
+        return false;
+    }
+    QJsonObject root = doc.object();
+    QJsonArray arr = root.value(QStringLiteral("sessions")).toArray();
+    bool found = false;
+    for (int i = 0; i < arr.size(); ++i) {
+        QJsonObject e = arr.at(i).toObject();
+        if (e.value(QStringLiteral("session_id")).toString().toStdString() == sessionId) {
+            e.insert(QStringLiteral("control_port"), controlPort);
+            QJsonObject recv;
+            recv.insert(QStringLiteral("app"), QStringLiteral("natron"));
+            recv.insert(QStringLiteral("pid"), (int)QCoreApplication::applicationPid());
+            recv.insert(QStringLiteral("node"), QString::fromStdString(nodeName));
+            e.insert(QStringLiteral("receiver"), recv);
+            arr[i] = e;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        return false;
+    }
+    root.insert(QStringLiteral("sessions"), arr);
+
+    // atomic replace (temp file + commit), same convention as the Python side
+    QSaveFile out(registryPath());
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return false;
+    }
+    out.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    return out.commit();
 }
 
 } // namespace NatronLiveLink

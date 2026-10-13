@@ -15,6 +15,7 @@ import argparse
 import json
 import mmap
 import os
+import socket
 import struct
 import sys
 import time
@@ -93,23 +94,137 @@ class Sender:
             except Exception:
                 data = {"sessions": []}
         now = int(time.time() * 1000)
-        mine = {
+        # Read-modify-write OUR entry only, preserving fields owned by the
+        # receiver (control_port + receiver) — Natron publishes its TCP port
+        # there and the addon needs it to survive our heartbeats.
+        existing = next((s for s in data.get("sessions", [])
+                         if isinstance(s, dict) and s.get("session_id") == self.session_id), None)
+        mine = dict(existing) if isinstance(existing, dict) else {}
+        mine.update({
             "session_id": self.session_id,
-            "created_ms": now,
+            "created_ms": mine.get("created_ms", now),
             "last_heartbeat_ms": now,
             "shm_name": self.shm_name,
-            "control_port": 0,
             "sender": {"app": "blender", "version": "5.2.0-fake-sender",
                        "pid": os.getpid(), "scene": self.args.scene,
                        "engine": "FAKE"},
-        }
+        })
+        mine.setdefault("control_port", 0)
         data["sessions"] = [s for s in data.get("sessions", [])
-                            if s.get("session_id") != self.session_id]
+                            if not (isinstance(s, dict) and s.get("session_id") == self.session_id)]
         data["sessions"].append(mine)
         tmp = path + ".tmp"
         with open(tmp, "w") as f:
             json.dump(data, f, indent=1)
-        os.replace(tmp, path)
+        for _ in range(5):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                time.sleep(0.2)  # a reader (Natron/another sender) held the file
+        # periodic results file for the e2e assertion (next to this script)
+        try:
+            res_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results")
+            os.makedirs(res_dir, exist_ok=True)
+            with open(os.path.join(res_dir, "last_announced.json"), "w") as f2:
+                json.dump({"frame": getattr(self, "ctl_announced", None),
+                           "session": self.session_id}, f2)
+        except Exception:
+            pass
+
+    # ---- control channel client (Natron is the server; see PROTOCOL.md 4.2) ----
+
+    def _registry_port(self):
+        path = os.path.join(os.path.expanduser("~"), ".Natron", "livelink", "sessions.json")
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except Exception:
+            return 0
+        for s in data.get("sessions", []):
+            if isinstance(s, dict) and s.get("session_id") == self.session_id:
+                try:
+                    return int(s.get("control_port") or 0)
+                except (TypeError, ValueError):
+                    return 0
+        return 0
+
+    def ctl_send(self, obj):
+        with self.ctl_lock:
+            sock = self.ctl_sock
+        if not sock:
+            return False
+        try:
+            with self.ctl_lock:
+                sock.sendall((json.dumps(obj) + "\n").encode())
+            return True
+        except OSError:
+            return False
+
+    def ctl_send_frame(self, frame):
+        if self.ctl_send({"type": "frame", "frame": int(frame), "src": "blender"}):
+            self.ctl_announced = int(frame)
+
+    def ctl_loop(self):
+        # wait for the Natron receiver to publish its control port
+        while not self.ctl_stop.is_set():
+            port = self._registry_port()
+            if port:
+                break
+            self.ctl_stop.wait(0.5)
+        if self.ctl_stop.is_set():
+            return
+        try:
+            sock = socket.create_connection(("127.0.0.1", port), timeout=3)
+        except OSError as e:
+            print(f"[fake-sender] control connect failed: {e}")
+            return
+        sock.settimeout(2.0)
+        with self.ctl_lock:
+            self.ctl_sock = sock
+        print(f"[fake-sender] control connected to port {port}")
+        self.ctl_send({"type": "hello", "proto": 1, "role": "sender",
+                       "session": self.session_id, "app": "blender",
+                       "version": "5.2.0-fake-sender", "pid": os.getpid(),
+                       "caps": ["frame", "meta", "pong"]})
+        self.ctl_send({"type": "meta", "w": self.w, "h": self.h,
+                       "format": FORMATS[self.fmt],
+                       "fps": [int(self.args.fps * 1000), 1000],
+                       "frame_start": self.args.frame_start,
+                       "frame_end": self.args.frame_end,
+                       "engine": "FAKE", "scene": self.args.scene,
+                       "view_transform": "AgX", "color_space": "sRGB",
+                       "scale_pct": 100})
+        buf = b""
+        while not self.ctl_stop.is_set():
+            try:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    if not line.strip():
+                        continue
+                    try:
+                        msg = json.loads(line.decode())
+                    except Exception:
+                        continue
+                    t = msg.get("type")
+                    if t == "ping":
+                        if not self.ctl_send({"type": "pong", "t_client": msg.get("t_client")}):
+                            return
+                    elif t == "seek":
+                        pass  # M3: Natron->Blender seeks
+                    elif t == "bye":
+                        print("[fake-sender] bye received")
+                        self.ctl_stop.set()
+                        return
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+        print("[fake-sender] control loop ended")
 
     def publish(self, frame_id):
         t1 = time.perf_counter_ns()
@@ -164,6 +279,13 @@ class Sender:
         next_t = time.perf_counter()
         last_hb = 0.0
         f = self.args.frame_start
+        # control-channel state (Natron = TCP server, we are the client)
+        import threading
+        self.ctl_stop = threading.Event()
+        self.ctl_sock = None
+        self.ctl_lock = threading.Lock()
+        self.ctl_announced = None
+        threading.Thread(target=self.ctl_loop, daemon=True).start()
         print(f"[fake-sender] session {self.session_id}")
         print(f"[fake-sender] shm {self.shm_name}  {self.w}x{self.h} {self.fmt} @ {self.args.fps}fps")
         try:
@@ -178,6 +300,7 @@ class Sender:
                         next_t = time.perf_counter()
                     next_t += interval
                 self.publish(f)
+                self.ctl_send_frame(f)
                 f += 1
                 if f > self.args.frame_end:
                     f = self.args.frame_start
@@ -190,6 +313,23 @@ class Sender:
         if self.pub_ms:
             print(f"[fake-sender] published={self.published} dropped={self.dropped} "
                   f"pub_ms_mean={statistics.mean(self.pub_ms):.2f}")
+        if self.ctl_announced is not None:
+            print(f"[fake-sender] announced_last_frame={self.ctl_announced}")
+        self.ctl_stop.set()
+        with self.ctl_lock:
+            if self.ctl_sock:
+                try:
+                    self.ctl_sock.close()
+                except OSError:
+                    pass
+                self.ctl_sock = None
+        # results file for the e2e assertion (announced frame at exit)
+        try:
+            out_dir = os.path.dirname(os.path.abspath(__file__))
+            with open(os.path.join(out_dir, "results", "last_announced.json"), "w") as f2:
+                json.dump({"frame": self.ctl_announced, "session": self.session_id}, f2)
+        except Exception:
+            pass
         self.write_registry()
         # leave the last frame on the ring for the node to keep showing
         print("[fake-sender] done")

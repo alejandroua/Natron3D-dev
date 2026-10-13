@@ -199,6 +199,13 @@ struct SessionInfo
  */
 bool readSessionRegistry(std::vector<SessionInfo>* sessions, std::uint64_t maxAgeMs, std::string* lastError);
 
+/**
+ * @brief Publish the receiver side of a session: set control_port + the
+ * receiver object on the entry with the given session_id (read-modify-write,
+ * preserving every other field — the sender heartbeats the same file).
+ */
+bool updateSessionRegistryReceiver(const std::string& sessionId, int controlPort, const std::string& nodeName);
+
 } // namespace NatronLiveLink
 
 NATRON_NAMESPACE_EXIT

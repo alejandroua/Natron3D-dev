@@ -24,8 +24,22 @@
 #include "../../KnobTypes.h"
 #include "../../Node.h"
 #include "../../NodeMetadata.h"
+#include "../../Project.h"
+#include "../../TimeLine.h"
 
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QSaveFile>
+#include <QTcpServer>
+#include <QTcpSocket>
+
+#include <atomic>
+#include <chrono>
 #include <cstdarg>
+#include <cmath>
 #include <cstdio>
 
 NATRON_NAMESPACE_ENTER
@@ -59,18 +73,52 @@ struct LiveLinkSourcePrivate
     KnobButtonWPtr refreshNowBtn;
     KnobStringWPtr statusStr;
 
+    // M2 knobs
+    KnobChoiceWPtr resolutionMode;      // Project format | Stream
+    KnobIntWPtr maxRefreshRate;         // Hz, 0 disables auto-refresh
+    KnobBoolWPtr followTimeline;        // apply incoming Blender frame changes
+    KnobBoolWPtr sendTimeline;          // Natron->Blender seeks (M3)
+    KnobButtonWPtr adaptFormatBtn;      // "Set project format to stream"
+    KnobButtonWPtr adaptFpsBtn;         // "Set project FPS"
+    KnobIntWPtr frameTag;               // hidden: blender frame of last decoded frame
+    KnobIntWPtr syncedFrame;            // hidden: last frame applied to the timeline
+
     // stream state
     ShmRing shm;
     std::shared_ptr<const StreamFrame> latest;      // published snapshot (mutex-guarded)
-    std::mutex frameMutex;                          // guards latest / streamDims
+    std::mutex frameMutex;                          // guards latest / streamDims / rod dims
     std::uint64_t lastSeq = 0;
     StreamHeaderInfo streamDims;                    // last known header (for RoD/metadata)
     bool haveDims = false;
     std::string sessionId;
+    int rodW = 0;                                   // effective output dims (mode-aware)
+    int rodH = 0;
+    int projW = 0;                                  // live project format cache (main thread)
+    int projH = 0;
+    double projFps = 0;
+    LiveLinkSource* owner = nullptr;                // QObject context for queued posts
 
     // worker thread
     std::thread worker;
     std::atomic<bool> workerRunning{false};
+
+    // auto-refresh (queued posts -> main thread)
+    std::atomic<bool> refreshPending{false};
+    std::mutex refreshMutex;
+    std::chrono::steady_clock::time_point lastRefreshTime;
+    int lastRegistryCheckMs = 0;                    // monotonic-ish ms stamp (main thread)
+
+    std::atomic<int> lastCapturedFrame{-1};         // blender frame of the last decoded frame
+    std::atomic<int> inFlightSeek{-1};              // M3 loop-guard foundation
+
+    // control channel (JSON-lines TCP; node = server, lives on the main thread)
+    QTcpServer* controlServer = nullptr;
+    QTcpSocket* controlClient = nullptr;
+    int controlPort = 0;
+    QByteArray ctlBuffer;
+    std::string senderScene;
+    std::string senderEngine;
+    std::string senderViewTransform;
 
     // session cache for the choice knob
     std::vector<SessionInfo> sessions;
@@ -81,6 +129,7 @@ LiveLinkSource::LiveLinkSource(NodePtr node)
     , _imp(new LiveLinkSourcePrivate())
 {
     setSupportsRenderScaleMaybe(eSupportsNo);
+    _imp->owner = this;
 }
 
 LiveLinkSource::~LiveLinkSource()
@@ -168,6 +217,82 @@ LiveLinkSource::initializeKnobs()
         _imp->refreshNowBtn = k;
     }
     {
+        KnobChoicePtr k = AppManager::createKnob<KnobChoice>(this, tr("Resolution Mode"));
+        k->setName("resolutionMode");
+        std::vector<ChoiceOption> opts;
+        opts.push_back(ChoiceOption("project", "Project format", "Output the project format; the stream is scaled to fit (aspect preserved, centered)."));
+        opts.push_back(ChoiceOption("stream", "Stream", "Output the stream's own resolution 1:1."));
+        k->populateChoices(opts);
+        k->setDefaultValue(0);
+        k->setHintToolTip(tr("Project format (default) keeps the node's output canvas identical to the "
+                             "project — use the adapt buttons when the stream differs. Stream mode follows "
+                             "the incoming resolution exactly."));
+        page->addKnob(k);
+        _imp->resolutionMode = k;
+    }
+    {
+        KnobIntPtr k = AppManager::createKnob<KnobInt>(this, tr("Max Refresh Rate"));
+        k->setName("maxRefreshRate");
+        k->setDefaultValue(30);
+        k->setMinimum(0);
+        k->setMaximum(60);
+        k->setHintToolTip(tr("Maximum auto-refresh rate in Hz while frames are streaming. "
+                             "0 disables auto-refresh (use Refresh Now manually)."));
+        page->addKnob(k);
+        _imp->maxRefreshRate = k;
+    }
+    {
+        KnobBoolPtr k = AppManager::createKnob<KnobBool>(this, tr("Follow Timeline"));
+        k->setName("followTimeline");
+        k->setDefaultValue(true);
+        k->setHintToolTip(tr("Apply frame changes announced by Blender to Natron's timeline."));
+        page->addKnob(k);
+        _imp->followTimeline = k;
+    }
+    {
+        KnobBoolPtr k = AppManager::createKnob<KnobBool>(this, tr("Send Timeline to Blender"));
+        k->setName("sendTimeline");
+        k->setDefaultValue(false);
+        k->setHintToolTip(tr("Seeking Natron's timeline requests the matching frame in Blender "
+                             "(implemented in M3)."));
+        page->addKnob(k);
+        _imp->sendTimeline = k;
+    }
+    {
+        KnobButtonPtr k = AppManager::createKnob<KnobButton>(this, tr("Set Project Format to Stream"));
+        k->setName("adaptProjectFormat");
+        k->setHintToolTip(tr("Change the project format to the incoming stream resolution "
+                             "(explicit user action; nothing is ever changed automatically)."));
+        page->addKnob(k);
+        _imp->adaptFormatBtn = k;
+    }
+    {
+        KnobButtonPtr k = AppManager::createKnob<KnobButton>(this, tr("Set Project FPS"));
+        k->setName("adaptProjectFps");
+        k->setHintToolTip(tr("Change the project frame rate to the incoming stream frame rate "
+                             "(explicit user action; nothing is ever changed automatically)."));
+        page->addKnob(k);
+        _imp->adaptFpsBtn = k;
+    }
+    {
+        // Hidden probe: the Blender frame of the last decoded stream frame.
+        KnobIntPtr k = AppManager::createKnob<KnobInt>(this, tr("frameTag"));
+        k->setName("frameTag");
+        k->setSecret(true);
+        k->setAnimationEnabled(false);
+        page->addKnob(k);
+        _imp->frameTag = k;
+    }
+    {
+        // Hidden probe: the last frame applied to Natron's timeline from the stream.
+        KnobIntPtr k = AppManager::createKnob<KnobInt>(this, tr("syncedFrame"));
+        k->setName("syncedFrame");
+        k->setSecret(true);
+        k->setAnimationEnabled(false);
+        page->addKnob(k);
+        _imp->syncedFrame = k;
+    }
+    {
         KnobStringPtr k = AppManager::createKnob<KnobString>(this, tr("Status"));
         k->setName("status");
         k->setAsLabel();
@@ -176,6 +301,7 @@ LiveLinkSource::initializeKnobs()
         _imp->statusStr = k;
     }
 
+    updateEffectiveRod(); // prime the project-format cache + RoD
     scanSessions();
 
     // auto-connect at creation time
@@ -225,6 +351,8 @@ LiveLinkSource::attachSession(const SessionInfo& session)
     _imp->sessionId = session.sessionId;
     _imp->lastSeq = _imp->shm.seq(); // don't replay history; only stream new frames
     _imp->workerRunning = true;
+    startControlServer();
+    updateEffectiveRod(); // Stream mode RoD may differ from the project format
     LiveLinkSourcePrivate* p = _imp.get();
     _imp->worker = std::thread([p] {
         llLog("worker thread started");
@@ -240,11 +368,16 @@ LiveLinkSource::attachSession(const SessionInfo& session)
                     p->streamDims = frame->info;
                     p->haveDims = true;
                 }
+                p->lastCapturedFrame.store((int)frame->info.blenderFrame, std::memory_order_relaxed);
                 ++frames;
-                if (frames == 1 || (frames % 48 == 0)) {
+                if (frames == 1 || (frames % 128 == 0)) {
                     llLog("frames: %llu seq: %llu", (unsigned long long)frames, (unsigned long long)newSeq);
                 }
-                // M2: post a throttled main-thread refresh here
+                // M2-1: coalesced main-thread refresh — at most one queued
+                // post at a time (the event loop drains it at its own pace)
+                if (!p->refreshPending.exchange(true, std::memory_order_acq_rel)) {
+                    QMetaObject::invokeMethod(p->owner, [p] { p->owner->refreshFromStream(); }, Qt::QueuedConnection);
+                }
             } else {
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
@@ -265,10 +398,12 @@ LiveLinkSource::detachSession()
             _imp->worker.join();
         }
     }
+    stopControlServer();
     _imp->shm.detach();
     {
         std::lock_guard<std::mutex> l(_imp->frameMutex);
         _imp->latest.reset();
+        _imp->rodW = _imp->rodH = 0;
     }
     _imp->haveDims = false;
     _imp->sessionId.clear();
@@ -278,15 +413,346 @@ LiveLinkSource::detachSession()
 void
 LiveLinkSource::refreshNow()
 {
-    // same recipe as CyclesRender's Refresh Passes: re-publish metadata and
-    // force every viewer to re-pull at the current frame
+    // manual button: always run the full recipe
+    refreshNowInternal();
+    updateStatusKnob();
+}
+
+void
+LiveLinkSource::refreshFromStream()
+{
+    // main thread only (queued post from the IPC worker)
+    _imp->refreshPending.store(false, std::memory_order_release);
+
+    KnobIntPtr rr = _imp->maxRefreshRate.lock();
+    int rate = rr ? rr->getValue() : 30;
+    if (rate <= 0) {
+        return; // auto-refresh disabled; the button still works
+    }
+    std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> l(_imp->refreshMutex);
+        double minIntervalMs = 1000.0 / std::max(1, rate);
+        double elapsedMs = std::chrono::duration<double, std::milli>(now - _imp->lastRefreshTime).count();
+        if (elapsedMs < minIntervalMs) {
+            return; // dropped; the next arriving frame triggers a fresh post
+        }
+        _imp->lastRefreshTime = now;
+    }
+    refreshNowInternal();
+}
+
+void
+LiveLinkSource::refreshNowInternal()
+{
+    updateEffectiveRod();
     refreshMetadata_public(true);
     clearPersistentMessage(false);
     AppInstancePtr app = getApp();
     if (app) {
         app->renderAllViewers(true);
     }
+
+    // record the Blender frame of the last decoded frame (hidden probe; also
+    // bumps the node hash so downstream caches re-evaluate on content change)
+    int f = _imp->lastCapturedFrame.load(std::memory_order_relaxed);
+    if (f >= 0) {
+        KnobIntPtr k = _imp->frameTag.lock();
+        if (k && k->getValue() != f) {
+            k->setValue(f);
+        }
+    }
+
+    // keep the session registry's receiver entry alive (the sender heartbeats
+    // the same file; if it lost our control_port, re-publish it)
+    if (_imp->controlServer && !_imp->sessionId.empty()) {
+        std::int64_t nowMs = (std::int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (nowMs - _imp->lastRegistryCheckMs > 2000) {
+            _imp->lastRegistryCheckMs = (int)nowMs;
+            std::vector<SessionInfo> sessions;
+            readSessionRegistry(&sessions, 0, nullptr);
+            for (const SessionInfo& si : sessions) {
+                if (si.sessionId == _imp->sessionId && si.controlPort != _imp->controlPort) {
+                    updateSessionRegistryReceiver(_imp->sessionId, _imp->controlPort,
+                                                  getNode()->getScriptName_mt_safe());
+                    break;
+                }
+            }
+        }
+    }
+}
+
+void
+LiveLinkSource::updateEffectiveRod()
+{
+    // main thread: refresh the live project-format cache, then pick the
+    // effective output dims per the resolution-mode policy
+    {
+        int pw = 0;
+        int ph = 0;
+        double pfps = 0;
+        AppInstancePtr app = getApp();
+        if (app) {
+            ProjectPtr proj = app->getProject();
+            if (proj) {
+                std::vector<ChoiceOption> formats;
+                int cur = 0;
+                Format pf;
+                proj->getProjectFormatEntries(&formats, &cur);
+                if (proj->getProjectFormatAtIndex(cur, &pf)) {
+                    pw = (int)pf.width();
+                    ph = (int)pf.height();
+                }
+                pfps = proj->getProjectFrameRate();
+            }
+        }
+        std::lock_guard<std::mutex> l(_imp->frameMutex);
+        _imp->projW = pw;
+        _imp->projH = ph;
+        _imp->projFps = pfps;
+    }
+
+    int w = 0;
+    int h = 0;
+    KnobChoicePtr rm = _imp->resolutionMode.lock();
+    int mode = rm ? rm->getValue() : 0;
+    {
+        std::lock_guard<std::mutex> l(_imp->frameMutex);
+        if (mode == 1 && _imp->haveDims && _imp->streamDims.width > 0) {
+            w = (int)_imp->streamDims.width;   // Stream mode
+            h = (int)_imp->streamDims.height;
+        } else if (_imp->projW > 0 && _imp->projH > 0) {
+            w = _imp->projW;                   // Project mode (default)
+            h = _imp->projH;
+        }
+    }
+    bool changed = false;
+    if (w > 0 && h > 0) {
+        std::lock_guard<std::mutex> l(_imp->frameMutex);
+        if (w != _imp->rodW || h != _imp->rodH) {
+            _imp->rodW = w;
+            _imp->rodH = h;
+            changed = true;
+        }
+    }
+    if (changed) {
+        refreshMetadata_public(true);
+    }
+}
+
+void
+LiveLinkSource::adaptProjectToStream(bool formatOnly)
+{
+    StreamHeaderInfo info;
+    bool have = false;
+    {
+        std::lock_guard<std::mutex> l(_imp->frameMutex);
+        if (_imp->haveDims) {
+            info = _imp->streamDims;
+            have = true;
+        }
+    }
+    if (!have || info.width == 0) {
+        return;
+    }
+    AppInstancePtr app = getApp();
+    if (!app) {
+        return;
+    }
+    ProjectPtr proj = app->getProject();
+    if (!proj) {
+        return;
+    }
+    if (formatOnly) {
+        Format f;
+        f.x1 = 0;
+        f.y1 = 0;
+        f.x2 = (double)info.width;
+        f.y2 = (double)info.height;
+        proj->setOrAddProjectFormat(f, false);
+    } else if (info.fpsDen > 0) {
+        KnobIPtr k = proj->getKnobByName("frameRate");
+        KnobDoublePtr dk = std::dynamic_pointer_cast<KnobDouble>(k);
+        if (dk) {
+            dk->setValue((double)info.fpsNum / (double)info.fpsDen);
+        }
+    }
+    updateEffectiveRod();
+    refreshNowInternal();
     updateStatusKnob();
+}
+
+void
+LiveLinkSource::startControlServer()
+{
+    if (_imp->controlServer) {
+        return;
+    }
+    _imp->controlServer = new QTcpServer(this);
+    QObject::connect(_imp->controlServer, &QTcpServer::newConnection,
+                     this, &LiveLinkSource::onNewControlConnection);
+    if (!_imp->controlServer->listen(QHostAddress::LocalHost, 0)) {
+        llLog("control server listen FAILED: %s",
+              _imp->controlServer->errorString().toUtf8().constData());
+        _imp->controlServer->deleteLater();
+        _imp->controlServer = nullptr;
+        return;
+    }
+    _imp->controlPort = _imp->controlServer->serverPort();
+    llLog("control server on port %d", _imp->controlPort);
+    // publish the port + receiver identity into the discovery registry so the
+    // Blender addon can connect (explicit receiver click is not required:
+    // auto-connect pairing wrote this session's receiver already)
+    updateSessionRegistryReceiver(_imp->sessionId, _imp->controlPort,
+                                  getNode()->getScriptName_mt_safe());
+}
+
+void
+LiveLinkSource::stopControlServer()
+{
+    if (_imp->controlClient) {
+        _imp->controlClient->disconnectFromHost();
+        _imp->controlClient->deleteLater();
+        _imp->controlClient = nullptr;
+    }
+    if (_imp->controlServer) {
+        _imp->controlServer->close();
+        _imp->controlServer->deleteLater();
+        _imp->controlServer = nullptr;
+    }
+    _imp->controlPort = 0;
+    _imp->ctlBuffer.clear();
+}
+
+void
+LiveLinkSource::onNewControlConnection()
+{
+    while (QTcpSocket* s = _imp->controlServer->nextPendingConnection()) {
+        if (_imp->controlClient) {
+            // MVP pairs 1:1 — replace a stale client
+            _imp->controlClient->abort();
+            _imp->controlClient->deleteLater();
+        }
+        _imp->controlClient = s;
+        _imp->ctlBuffer.clear();
+        QObject::connect(s, &QTcpSocket::readyRead, this, &LiveLinkSource::onControlSocketReadyRead);
+        QObject::connect(s, &QTcpSocket::disconnected, this, &LiveLinkSource::onControlClientDisconnected);
+        llLog("control client connected (%s:%u)",
+              s->peerAddress().toString().toUtf8().constData(), (unsigned)s->peerPort());
+    }
+}
+
+void
+LiveLinkSource::onControlSocketReadyRead()
+{
+    if (!_imp->controlClient) {
+        return;
+    }
+    _imp->ctlBuffer.append(_imp->controlClient->readAll());
+    for (;;) {
+        int idx = _imp->ctlBuffer.indexOf('\n');
+        if (idx < 0) {
+            break;
+        }
+        QByteArray line = _imp->ctlBuffer.left(idx);
+        _imp->ctlBuffer.remove(0, idx + 1);
+        if (!line.isEmpty()) {
+            handleControlLine(line);
+        }
+    }
+    // guard against a hostile peer flooding without newlines
+    if (_imp->ctlBuffer.size() > 1 << 20) {
+        _imp->ctlBuffer.clear();
+    }
+}
+
+void
+LiveLinkSource::onControlClientDisconnected()
+{
+    QTcpSocket* s = qobject_cast<QTcpSocket*>(sender());
+    if (s && s == _imp->controlClient) {
+        llLog("control client disconnected");
+        _imp->controlClient = nullptr;
+    }
+    if (s) {
+        s->deleteLater();
+    }
+}
+
+void
+LiveLinkSource::sendControlMessage(const QJsonObject& msg)
+{
+    if (!_imp->controlClient) {
+        return;
+    }
+    QByteArray data = QJsonDocument(msg).toJson(QJsonDocument::Compact);
+    data.append('\n');
+    _imp->controlClient->write(data);
+}
+
+void
+LiveLinkSource::handleControlLine(const QByteArray& line)
+{
+    QJsonParseError perr;
+    QJsonDocument doc = QJsonDocument::fromJson(line, &perr);
+    if (!doc.isObject()) {
+        return;
+    }
+    QJsonObject msg = doc.object();
+    QString type = msg.value(QLatin1String("type")).toString();
+
+    if (type == QLatin1String("hello")) {
+        QJsonObject ack;
+        ack.insert(QLatin1String("type"), QLatin1String("hello_ack"));
+        ack.insert(QLatin1String("accepted"), true);
+        ack.insert(QLatin1String("node_name"), QString::fromStdString(getNode()->getScriptName_mt_safe()));
+        sendControlMessage(ack);
+    } else if (type == QLatin1String("meta")) {
+        _imp->senderScene = msg.value(QLatin1String("scene")).toString().toStdString();
+        _imp->senderEngine = msg.value(QLatin1String("engine")).toString().toStdString();
+        _imp->senderViewTransform = msg.value(QLatin1String("view_transform")).toString().toStdString();
+        updateStatusKnob();
+    } else if (type == QLatin1String("frame")) {
+        // Blender->Natron timeline (M2-3): apply with last-writer-wins
+        int f = msg.value(QLatin1String("frame")).toInt();
+        KnobBoolPtr ft = _imp->followTimeline.lock();
+        if (ft && ft->getValue() && f != _imp->inFlightSeek.load()) {
+            applyIncomingFrame(f);
+        }
+    } else if (type == QLatin1String("dirty")) {
+        // scene/engine/res changed on the sender side: refresh + re-handshake meta
+        refreshNowInternal();
+    } else if (type == QLatin1String("ping")) {
+        QJsonObject pong;
+        pong.insert(QLatin1String("type"), QLatin1String("pong"));
+        pong.insert(QLatin1String("t_client"), msg.value(QLatin1String("t_client")));
+        sendControlMessage(pong);
+    } else if (type == QLatin1String("bye")) {
+        if (_imp->controlClient) {
+            _imp->controlClient->disconnectFromHost();
+        }
+    }
+    // "seek" (Natron->Blender, M3) and "slot" (optional publish hint) ignored
+}
+
+void
+LiveLinkSource::applyIncomingFrame(int frame)
+{
+    AppInstancePtr app = getApp();
+    if (!app) {
+        return;
+    }
+    TimeLinePtr tl = app->getTimeLine();
+    if (!tl) {
+        return;
+    }
+    _imp->inFlightSeek.store(frame, std::memory_order_relaxed);
+    tl->seekFrame(frame, false, nullptr, eTimelineChangeReasonOtherSeek);
+    KnobIntPtr sf = _imp->syncedFrame.lock();
+    if (sf && sf->getValue() != frame) {
+        sf->setValue(frame);
+    }
 }
 
 void
@@ -306,11 +772,55 @@ LiveLinkSource::updateStatusKnob()
                           info.fpsNum, info.fpsDen, info.blenderFrame,
                           (unsigned long long)info.seq);
             txt = buf;
+            if (!_imp->senderEngine.empty()) {
+                txt += " · " + _imp->senderEngine;
+            }
         } else {
             txt = "Connected, waiting for sender pixels…";
         }
         if (!_imp->sessionId.empty()) {
             txt += " · session " + _imp->sessionId;
+        }
+
+        // M2-2: resolution/fps mismatch warning (Project mode default; the
+        // adapt buttons are the only way anything is ever changed)
+        KnobChoicePtr rm = _imp->resolutionMode.lock();
+        int mode = rm ? rm->getValue() : 0;
+        AppInstancePtr app = getApp();
+        if (mode == 0 && app && info.width > 0) {
+            ProjectPtr proj = app->getProject();
+            if (proj) {
+                std::vector<ChoiceOption> formats;
+                int cur = 0;
+                Format pf;
+                bool haveFormat = false;
+                proj->getProjectFormatEntries(&formats, &cur);
+                if (proj->getProjectFormatAtIndex(cur, &pf)) {
+                    haveFormat = true;
+                }
+                double projFps = proj->getProjectFrameRate();
+                double streamFps = info.fpsDen > 0 ? (double)info.fpsNum / (double)info.fpsDen : 0.0;
+                bool resMismatch = haveFormat &&
+                                   ((int)info.width != (int)pf.x2 - (int)pf.x1 ||
+                                    (int)info.height != (int)pf.y2 - (int)pf.y1);
+                bool fpsMismatch = haveFormat && projFps > 0 && std::fabs(streamFps - projFps) > 0.01;
+                if (resMismatch || fpsMismatch) {
+                    std::string what;
+                    if (resMismatch) {
+                        what += "resolution";
+                    }
+                    if (fpsMismatch) {
+                        what += what.empty() ? std::string("frame rate") : std::string(" + frame rate");
+                    }
+                    char buf[256];
+                    std::snprintf(buf, sizeof(buf),
+                                  "\n⚠ Stream %ux%u @ %.3f fps vs project %dx%d @ %.2f fps — %s mismatch (adapt?)",
+                                  info.width, info.height, streamFps,
+                                  (int)pf.width(), (int)pf.height(), projFps,
+                                  what.c_str());
+                    txt += buf;
+                }
+            }
         }
     } else {
         txt = _imp->sessions.empty() ? std::string("Not connected — no sender sessions found")
@@ -344,6 +854,19 @@ LiveLinkSource::knobChanged(KnobI* k, ValueChangedReasonEnum /*reason*/, ViewSpe
         refreshNow();
         return true;
     }
+    if (_imp->adaptFormatBtn.lock().get() == k) {
+        adaptProjectToStream(true);
+        return true;
+    }
+    if (_imp->adaptFpsBtn.lock().get() == k) {
+        adaptProjectToStream(false);
+        return false;
+    }
+    if (_imp->resolutionMode.lock().get() == k) {
+        // RoD policy changed: recompute the output extent and re-render
+        updateEffectiveRod();
+        return true;
+    }
     return false;
 }
 
@@ -360,13 +883,24 @@ LiveLinkSource::getPreferredMetadata(NodeMetadata& metadata)
     metadata.setNComps(-1, 4);                      // RGBA
     metadata.setBitDepth(-1, eImageBitDepthFloat);
 
-    int w = 1920, h = 1080;
+    // Output extent follows the resolution-mode policy (project format by
+    // default; stream dims in Stream mode). rodW/rodH are kept in sync on the
+    // main thread by updateEffectiveRod(); fall back to the project-format
+    // cache, then 1920x1080, before the first sync.
+    int w = 0;
+    int h = 0;
     {
         std::lock_guard<std::mutex> l(_imp->frameMutex);
-        if (_imp->haveDims && _imp->streamDims.width > 0) {
-            w = (int)_imp->streamDims.width;
-            h = (int)_imp->streamDims.height;
+        w = _imp->rodW;
+        h = _imp->rodH;
+        if (w <= 0 || h <= 0) {
+            w = _imp->projW;
+            h = _imp->projH;
         }
+    }
+    if (w <= 0 || h <= 0) {
+        w = 1920;
+        h = 1080;
     }
     RectI fmt;
     fmt.x1 = 0;
@@ -382,13 +916,20 @@ StatusEnum
 LiveLinkSource::getRegionOfDefinition(U64 /*hash*/, double /*time*/, const RenderScale& /*scale*/,
                                       ViewIdx /*view*/, RectD* rod)
 {
-    int w = 1920, h = 1080;
+    int w = 0;
+    int h = 0;
     {
         std::lock_guard<std::mutex> l(_imp->frameMutex);
-        if (_imp->haveDims && _imp->streamDims.width > 0) {
-            w = (int)_imp->streamDims.width;
-            h = (int)_imp->streamDims.height;
+        w = _imp->rodW;
+        h = _imp->rodH;
+        if (w <= 0 || h <= 0) {
+            w = _imp->projW;
+            h = _imp->projH;
         }
+    }
+    if (w <= 0 || h <= 0) {
+        w = 1920;
+        h = 1080;
     }
     rod->x1 = 0;
     rod->y1 = 0;
@@ -463,19 +1004,36 @@ writeFrameToImage(const StreamFrame& frame, const ImagePtr& img, CONVERT convert
     const std::uint32_t sh = frame.info.height;
     const std::uint32_t bpp = frame.info.bytesPerPixel;
     const unsigned char* src = frame.pixels.data();
+
+    // Destination rect: aspect-preserving fit, centered inside the output
+    // bounds. In Stream mode bounds == stream dims, so this is the identity
+    // mapping; in Project mode the stream is scaled to fit the canvas.
+    const int bw = bounds.width();
+    const int bh = bounds.height();
+    const double fitScale = std::min((double)bw / (double)sw, (double)bh / (double)sh);
+    const int fitW = std::max(1, (int)std::lround((double)sw * fitScale));
+    const int fitH = std::max(1, (int)std::lround((double)sh * fitScale));
+    const int x0 = bounds.x1 + (bw - fitW) / 2;
+    const int y0 = bounds.y1 + (bh - fitH) / 2;
+
     for (int y = bounds.y1; y < bounds.y2; ++y) {
-        // stream rows are bottom-up like Natron images: row index rises upward
-        double fy = (double)(y - bounds.y1) * (double)sh / (double)(bounds.y2 - bounds.y1);
-        std::uint32_t sy = (std::uint32_t)std::min((double)sh - 1.0, std::max(0.0, fy));
-        const unsigned char* srcRow = src + (std::size_t)sy * sw * bpp;
         for (int x = bounds.x1; x < bounds.x2; ++x) {
-            double fx = (double)(x - bounds.x1) * (double)sw / (double)(bounds.x2 - bounds.x1);
-            std::uint32_t sx = (std::uint32_t)std::min((double)sw - 1.0, std::max(0.0, fx));
             float* dst = (float*)wa.pixelAt(x, y);
             if (!dst) {
                 llLog("%s: pixelAt(%d,%d) returned NULL!", tag, x, y);
                 return;
             }
+            if (x < x0 || x >= x0 + fitW || y < y0 || y >= y0 + fitH) {
+                // letterbox region: transparent black
+                dst[0] = dst[1] = dst[2] = dst[3] = 0.f;
+                continue;
+            }
+            // stream rows are bottom-up like Natron images: row index rises upward
+            double fy = (double)(y - y0) * (double)sh / (double)fitH;
+            std::uint32_t sy = (std::uint32_t)std::min((double)sh - 1.0, std::max(0.0, fy));
+            const unsigned char* srcRow = src + (std::size_t)sy * sw * bpp;
+            double fx = (double)(x - x0) * (double)sw / (double)fitW;
+            std::uint32_t sx = (std::uint32_t)std::min((double)sw - 1.0, std::max(0.0, fx));
             convert(srcRow + (std::size_t)sx * bpp, dst);
         }
     }

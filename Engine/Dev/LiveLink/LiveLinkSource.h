@@ -39,6 +39,8 @@
 
 #include "../../EngineFwd.h"
 
+class QJsonObject;   // QtCore (control-channel message type), defined in the .cpp
+
 NATRON_NAMESPACE_ENTER
 
 #define PLUGINID_NATRON_LIVELINKSOURCE "fr.inria.built-in.LiveLinkSource"
@@ -136,6 +138,25 @@ private:
     void detachSession();
     void refreshNow();
     void updateStatusKnob();
+
+    // M2: auto-refresh pipeline (runs on the main thread via queued posts)
+    void refreshFromStream();
+    void refreshNowInternal();
+    void updateEffectiveRod();
+
+    // M2: project adaptation (explicit user clicks only)
+    void adaptProjectToStream(bool formatOnly);
+
+    // M2: control channel (JSON-lines over localhost TCP; the node is the
+    // server, the Blender addon is the client)
+    void startControlServer();
+    void stopControlServer();
+    void onNewControlConnection();
+    void onControlSocketReadyRead();
+    void onControlClientDisconnected();
+    void handleControlLine(const QByteArray& line);
+    void sendControlMessage(const QJsonObject& msg);
+    void applyIncomingFrame(int frame);
 
     std::unique_ptr<LiveLinkSourcePrivate> _imp;
 };

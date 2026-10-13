@@ -6,13 +6,37 @@
 # Configuration via env: E2E_OUT (output EXR path, use #### padding),
 # E2E_W/E2E_H (expected dims).
 
+import json
 import os
 import sys
 import time
 
 
 def _log(msg):
-    print(msg, flush=True)
+    # NatronRenderer's stdout may use a legacy codepage (cp1252): the status
+    # text carries the "⚠" mismatch glyph — degrade gracefully instead of dying
+    try:
+        print(msg, flush=True)
+    except UnicodeEncodeError:
+        print(msg.encode("ascii", "backslashreplace").decode(), flush=True)
+
+
+def pump(seconds):
+    """Run NatronRenderer's Qt event loop for ~seconds instead of blocking it.
+
+    The one-shot script normally blocks the main thread, which starves every
+    main-thread callback: the LiveLink auto-refresh posts, the control-channel
+    socket signals, and the timeline seeks. Pumping keeps the app alive while
+    we wait — exactly what the real GUI event loop would do.
+    """
+    try:
+        from PySide6 import QtCore
+        end = time.time() + seconds
+        while time.time() < end:
+            QtCore.QCoreApplication.processEvents()
+            time.sleep(0.02)
+    except Exception:
+        time.sleep(seconds)
 
 
 import NatronEngine
@@ -49,7 +73,7 @@ def main():
         if "Connected" in status and "waiting" not in status:
             connected = True
             break
-        time.sleep(0.25)
+        pump(0.25)
     _log("E2E STATUS: %s" % status)
     _log("E2E CONNECTED: %s" % connected)
 
@@ -57,9 +81,9 @@ def main():
         _log("E2E RESULT: FAIL (no connection)")
         return 1
 
-    # give the worker thread time to fetch its first frames (the sender runs at
-    # a few fps; the status knob reflects the shm header, not worker progress)
-    time.sleep(3.0)
+    # give the worker thread time to fetch its first frames + let the queued
+    # auto-refresh posts, the control channel and timeline seeks run
+    pump(3.0)
 
     # writer node: use the internal WriteEXR (direct OpenEXR path, no OIIO
     # packing); fall back to WriteOIIO if absent
@@ -121,15 +145,36 @@ def main():
             _log("E2E RESULT: FAIL (render error: %s)" % e2)
             return 1
 
-    # wait for the file to appear
+    # wait for the file to appear (pump: the writer encode + the stream keep
+    # feeding the event loop)
     for _ in range(120):
         if os.path.exists(first_file) and os.path.getsize(first_file) > 0:
             break
-        time.sleep(0.5)
+        pump(0.5)
+    # let the queued control-channel traffic settle before the assertions
+    pump(2.0)
     ok = os.path.exists(first_file) and os.path.getsize(first_file) > 0
     _log("E2E output: %s %s" % (first_file, os.path.getsize(first_file) if os.path.exists(first_file) else 0))
     _log("E2E RESULT: %s" % ("OK" if ok else "FAIL (no output file)"))
     _log("E2E EXPECT: %s %s" % (expect_w, expect_h))
+
+    # M2 assertions: timeline sync (Blender->Natron) via the control channel
+    try:
+        tag = ll.getParam("frameTag").getValue()
+        synced = ll.getParam("syncedFrame").getValue()
+        ann = None
+        ann_path = os.environ.get("E2E_ANN")
+        if ann_path and os.path.exists(ann_path):
+            with open(ann_path) as f:
+                ann = json.load(f).get("frame")
+        ok_sync = False
+        if ann is not None and synced is not None:
+            ok_sync = abs(int(synced) - int(ann)) <= 6  # <=1s at 6fps
+        _log("E2E TIMELINE: %s (synced=%s frameTag=%s announced=%s)" %
+             ("OK" if ok_sync else "FAIL", synced, tag, ann))
+    except Exception as e:
+        _log("E2E TIMELINE: error (%s)" % e)
+
     # Redirect the writer's output so NatronRenderer's own post-script render
     # (which re-renders the write node's frame range at the full project
     # format) cannot overwrite the verified file.

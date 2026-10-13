@@ -38,6 +38,10 @@ cp "$MINGW/share/qt6/plugins/platforms/qwindows.dll" "$I/App/platforms/"
 # Their extra DLLs (libmng-2, Qt6Svg) come with the bin/*.dll sweep above.
 mkdir -p "$I/App/imageformats"
 cp "$MINGW"/share/qt6/plugins/imageformats/*.dll "$I/App/imageformats/"
+# Qt TLS backend (qopenssl/qschannel): without it Qt network access fails with
+# "No functional TLS backend was found" and the update check crashes the GUI.
+mkdir -p "$I/App/tls"
+cp "$MINGW"/share/qt6/plugins/tls/*.dll "$I/App/tls/"
 
 # --- Headless renderer (optional) ---
 if [ "${STAGE_RENDERER:-1}" = "1" ]; then
@@ -49,6 +53,8 @@ if [ "${STAGE_RENDERER:-1}" = "1" ]; then
   cp "$MINGW/share/qt6/plugins/platforms/qwindows.dll" "$I/Renderer/platforms/"
   mkdir -p "$I/Renderer/imageformats"
   cp "$MINGW"/share/qt6/plugins/imageformats/*.dll "$I/Renderer/imageformats/"
+  mkdir -p "$I/Renderer/tls"
+  cp "$MINGW"/share/qt6/plugins/tls/*.dll "$I/Renderer/tls/"
 fi
 
 # FastVolumeRender runtime: wgpu-native isn't an MSYS2 package, so the DLL

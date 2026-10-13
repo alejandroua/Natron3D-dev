@@ -66,27 +66,37 @@ format in M2) is informational in M1.
 ## G. Automated headless e2e (Windows, staged install)
 
 Verifies the full pipeline fake-sender → SHM → LiveLinkSource decode → engine
-render → WriteEXR file, with a pixel-level pattern check.
+render → WriteEXR file, plus the M2 control channel and timeline sync.
 
 ```
 # terminal 1 (leave running):
-python Natron\tools\livelink\tests\fake_sender.py --w 1280 --h 720 --format RGBA8 --fps 6 --duration 300
+python Natron\tools\livelink\tests\fake_sender.py --w 1280 --h 720 --format RGBA8 --fps 6 --duration 300 --frame-start 1 --frame-end 60
 
 # terminal 2:
-cmd /c "set E2E_OUT=Natron\tools\livelink\tests\results\e2e_m1.####.exr&& Natron-install\Renderer\NatronRenderer.exe Natron\tools\livelink\tests\e2e_m1_headless.py > Natron\tools\livelink\tests\results\e2e_run.log 2>&1"
+cmd /c "set E2E_OUT=Natron\tools\livelink\tests\results\e2e_m1.####.exr&& set E2E_ANN=Natron\tools\livelink\tests\results\last_announced.json&& Natron-install\Renderer\NatronRenderer.exe Natron\tools\livelink\tests\e2e_m1_headless.py > Natron\tools\livelink\tests\results\e2e_run.log 2>&1"
 python Natron\tools\livelink\tests\verify_exr.py "Natron\tools\livelink\tests\results\e2e_m1.0777.exr" 1280 720
 ```
 
-Expected: `E2E RESULT: OK` and `VERIFY OK` (pattern matched byte-for-byte after
-the sRGB→linear→sRGB round-trip). Frame 777 is used so NatronRenderer's own
-post-script render (frames 1..250) cannot overwrite the output file; the writer
-output is also redirected before the script exits.
+Expected: `E2E RESULT: OK`, `E2E TIMELINE: OK (synced=N frameTag=N announced=M)`
+(within ~1 s of the sender's announcements), and the decode probe lines
+(`[RGBA8]: decoded ... -> first px ...`) matching the sender's sRGB→linear math.
 
-**Current status:** the pipeline is proven up to the node output with in-engine
-probes (SHM fetch bytes exact, decoded floats exact, engine render state
-correct, OFX handoff floats correct). The final EXR write through WriteOIIO /
-WriteEXR currently scrambles pixel data inside the writer's encode path (the
-fetched image is labeled "Alpha" while the buffer is RGBA — see
-`docs/M1-FINDINGS.md`), so `verify_exr.py` may report FAIL on the file even
-though every probed stage is byte-exact. This is an openfx-io issue to resolve
-with the fork author, not a LiveLink data-path issue.
+Note: the e2e pumps NatronRenderer's Qt event loop (`PySide6 QCoreApplication
+processEvents`) — a one-shot script otherwise starves every main-thread
+callback (auto-refresh posts, control-channel sockets, timeline seeks).
+
+## H. M2 additions visible in the GUI
+
+- **Auto-refresh** (M2-1): with a sender connected, the viewer follows the
+  stream without pressing Refresh Now. Max Refresh Rate knob (default 30 Hz,
+  0 = off). frameTag (hidden knob) records the Blender frame of the last
+  decoded frame and bumps the node hash on content change.
+- **Resolution mode** (M2-2): "Project format" (default — stream scaled to fit,
+  aspect preserved, centered) | "Stream" (1:1). Resolution/FPS mismatch shows a
+  warning line in Status; **Set Project Format to Stream** / **Set Project FPS**
+  buttons apply it on explicit click only (never automatic).
+- **Follow Timeline** (M2-3): the fake sender (and the real addon) announces
+  `frame` messages over the control channel; Natron's playhead follows
+  (last-writer-wins). The fake sender connects to the node's TCP server
+  automatically via the registry (`control_port` + `receiver` fields).
+- **Send Timeline to Blender** is present but inert until M3.

@@ -14,6 +14,13 @@ try:
                 "cimg", "cycles", "grade", "shuffle", "roto"]:
         print("RESULT CHECK %-10s -> %s" % (key, find(key)))
 
+    # Dedicated OIIO line: the category lists above are truncated to 5 and
+    # alphabetical drift can push WriteOIIO past the cut (bit us 2026-10-13).
+    print("RESULT CHECK oiio ->", sorted(i for i in ids if "OIIO" in i))
+    # Same for Arena.ofx: the gate greps ReadSVG, which sorts past the
+    # 'read' category's cut.
+    print("RESULT CHECK arena ->", sorted(i for i in ids if "fxarena" in i.lower()))
+
     # Qt image-format plugins (imageformats/): PySide6 scripts write JPEG/TIFF/WebP
     # through these; PNG alone means the folder is missing from the install.
     from PySide6.QtGui import QImageWriter
