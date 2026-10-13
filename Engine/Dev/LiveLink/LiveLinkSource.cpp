@@ -83,6 +83,7 @@ struct LiveLinkSourcePrivate
     KnobButtonWPtr adaptFormatBtn;      // "Set project format to stream"
     KnobButtonWPtr adaptFpsBtn;         // "Set project FPS"
     KnobIntWPtr frameTag;               // hidden: blender frame of last decoded frame
+    KnobIntWPtr decodeSeq;              // hidden: bumps the hash on EVERY decode
     KnobIntWPtr syncedFrame;            // hidden: last frame applied to the timeline
 
     // stream state
@@ -121,6 +122,7 @@ struct LiveLinkSourcePrivate
     std::string senderScene;
     std::string senderEngine;
     std::string senderViewTransform;
+    std::string lastSentProjectPath;
     QMetaObject::Connection frameConn;
     std::int64_t seekMsgId = 0;
 
@@ -357,6 +359,18 @@ LiveLinkSource::initializeKnobs()
         _imp->frameTag = k;
     }
     {
+        // Hidden: a monotonically increasing counter bumped on EVERY decode.
+        // The viewer's cache keys on the node hash — orbit/pan/edit changes
+        // alter pixels but not frameTag, so without this the viewer serves a
+        // stale image until the frame changes.
+        KnobIntPtr k = AppManager::createKnob<KnobInt>(this, tr("decodeSeq"));
+        k->setName("decodeSeq");
+        k->setSecret(true);
+        k->setAnimationEnabled(false);
+        page->addKnob(k);
+        _imp->decodeSeq = k;
+    }
+    {
         // Hidden probe: the last frame applied to Natron's timeline from the stream.
         KnobIntPtr k = AppManager::createKnob<KnobInt>(this, tr("syncedFrame"));
         k->setName("syncedFrame");
@@ -538,6 +552,15 @@ LiveLinkSource::refreshNowInternal()
             k->setValue(f);
         }
     }
+    // bump the hash on EVERY decode: orbit/pan/edit changes alter the pixels
+    // without changing the frame — without this the viewer serves a stale
+    // image until the frame changes
+    {
+        KnobIntPtr k = _imp->decodeSeq.lock();
+        if (k) {
+            k->setValue(k->getValue() + 1);
+        }
+    }
 
     // keep the session registry's receiver entry alive (the sender heartbeats
     // the same file; if it lost our control_port, re-publish it)
@@ -553,6 +576,27 @@ LiveLinkSource::refreshNowInternal()
                     updateSessionRegistryReceiver(_imp->sessionId, _imp->controlPort,
                                                   getNode()->getScriptName_mt_safe());
                     break;
+                }
+            }
+        }
+        // keep the sender informed of the saved project path (the addon
+        // stores it in the .blend so a Natron relaunch from Blender can
+        // reopen it)
+        {
+            AppInstancePtr app = getApp();
+            if (app) {
+                ProjectPtr proj = app->getProject();
+                if (proj && proj->hasProjectBeenSavedByUser()) {
+                    std::string path = proj->getProjectPath().toUtf8().constData();
+                    if (path != _imp->lastSentProjectPath) {
+                        _imp->lastSentProjectPath = path;
+                        QJsonObject msg;
+                        msg.insert(QLatin1String("type"), QLatin1String("project"));
+                        msg.insert(QLatin1String("path"),
+                                   QString::fromStdString(path));
+                        sendControlMessage(msg);
+                        llLog("project path sent to sender: %s", path.c_str());
+                    }
                 }
             }
         }
@@ -837,6 +881,20 @@ LiveLinkSource::handleControlLine(const QByteArray& line)
         ack.insert(QLatin1String("accepted"), true);
         ack.insert(QLatin1String("node_name"), QString::fromStdString(getNode()->getScriptName_mt_safe()));
         sendControlMessage(ack);
+        // tell the sender where the project lives (it stores it in the
+        // .blend so a Natron relaunch from Blender can reopen it)
+        {
+            AppInstancePtr app = getApp();
+            if (app) {
+                ProjectPtr proj = app->getProject();
+                if (proj && proj->hasProjectBeenSavedByUser()) {
+                    QJsonObject pj;
+                    pj.insert(QLatin1String("type"), QLatin1String("project"));
+                    pj.insert(QLatin1String("path"), proj->getProjectPath());
+                    sendControlMessage(pj);
+                }
+            }
+        }
     } else if (type == QLatin1String("meta")) {
         _imp->senderScene = msg.value(QLatin1String("scene")).toString().toStdString();
         _imp->senderEngine = msg.value(QLatin1String("engine")).toString().toStdString();

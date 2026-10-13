@@ -155,6 +155,17 @@ class CaptureEngine:
         if arr.size != self.shm.w * self.shm.h * 4:
             return
         img = np.frombuffer(arr, dtype=np.uint8).reshape(self.shm.h, self.shm.w, 4)
+        self._dbg_n = getattr(self, "_dbg_n", 0) + 1
+        if self._dbg_n % 60 == 1:   # ~2 s at 30 Hz: content probe
+            try:
+                self.shm.last_frame_max = float(img[..., 0].max())
+                self.shm.last_frame_unique = int(np.unique(
+                    img[::7, ::7, 0]).size)
+                self.log("TierA frame stats: mean=%.1f max=%d alpha_mean=%.1f (8-bit)"
+                         % (float(img[..., :3].mean()), int(img[..., 0].max()),
+                            float(img[..., 3].mean())))
+            except Exception:
+                pass
         frame_id = self.shm.published + 1
         bf = bpy.context.scene.frame_current
         if self.shm.publish(img, frame_id, bf):

@@ -204,6 +204,9 @@ class ControlClient:
             self.send({"type": "pong", "t_client": msg.get("t_client")})
         elif t == "pong":
             self.last_pong = time.time()
+        elif t == "project":
+            if self.on_project:
+                self.on_project(msg.get("path", ""))
         elif t == "seek":
             self.seeks_received = getattr(self, "seeks_received", 0) + 1
             self.log("seek received: %s" % msg.get("frame"))
@@ -220,6 +223,7 @@ class ControlClient:
     # hooks assigned by the addon
     on_seek = None          # fn(frame:int) -> None  (scene.frame_set + suppression)
     on_bye = None           # fn() -> None           (auto-quit)
+    on_project = None       # fn(path:str) -> None   (store the linked project)
 
     def close(self):
         self.stop = True

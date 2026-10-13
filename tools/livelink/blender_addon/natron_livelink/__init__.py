@@ -17,6 +17,7 @@ bl_info = {
 }
 
 import os
+import subprocess
 import time
 
 import bpy
@@ -142,6 +143,7 @@ def _do_connect():
     st.ctl.on_seek = _apply_seek
     st.ctl.on_bye = _on_bye
     st.ctl.on_heartbeat = _write_results
+    st.ctl.on_project = _on_project
     st.cap = capture_mod.CaptureEngine(st.writer, st.ctl, _log)
     st.cap.set_min_interval(int(getattr(bpy.context.scene, "natron_link_min_interval_ms", 8)))
     st.cap.start(tier)
@@ -188,6 +190,19 @@ def _on_bye():
     if getattr(bpy.context.scene, "natron_link_auto_quit", True):
         _log("bye reason=shutdown — quitting Blender")
         bpy.ops.wm.quit_blender()
+
+
+def _on_project(path):
+    """The node told us which Natron project this session streams into
+    (sent on connect and whenever the project is saved under a new path)."""
+    if not path:
+        return
+    try:
+        bpy.context.scene.natron_link_project_path = path
+        _log("linked Natron project: %s" % path)
+        _set_status("linked project: %s" % os.path.basename(path))
+    except Exception as e:
+        _log("project store error: %s" % e)
 
 
 def _write_results():
@@ -383,6 +398,109 @@ def _unregister_handlers():
 
 # ---- operators ----
 
+def _detect_natron_exe():
+    """Best-effort Natron executable discovery for the Launch button."""
+    env = os.environ.get("NATRON_LIVELINK_NATRON")
+    if env and os.path.isfile(env):
+        return env
+    import glob
+    home = os.path.expanduser("~")
+    candidates = []
+    candidates += glob.glob(os.path.join(home, "Documents", "*", "App",
+                                         "Natron.exe"))
+    candidates += glob.glob("C:/Program Files/Natron*/bin/Natron.exe")
+    candidates += glob.glob("C:/Program Files/Natron*/Natron.exe")
+    candidates += glob.glob(os.path.join(home, "Documents", "Natron*",
+                                         "App", "Natron.exe"))
+    for c in candidates:
+        if os.path.isfile(c):
+            return c
+    return ""
+
+
+def get_prefs():
+    try:
+        return bpy.context.preferences.addons[__package__].preferences
+    except Exception:
+        return None
+
+
+def _natron_exe():
+    prefs = get_prefs()
+    p = getattr(prefs, "natron_exe_path", "") if prefs else ""
+    if p and os.path.isfile(p):
+        return p
+    return _detect_natron_exe()
+
+
+def _launch_natron():
+    exe = _natron_exe()
+    if not exe:
+        _log("launch: Natron executable not found — set it in the addon "
+             "preferences or the NATRON_LIVELINK_NATRON env var")
+        _set_status("launch failed: Natron exe not found")
+        return False
+    proj = getattr(bpy.context.scene, "natron_link_project_path", "")
+    args = [exe]
+    if proj and os.path.isfile(proj):
+        args.append(proj)
+    try:
+        subprocess.Popen(args, cwd=os.path.dirname(exe) or None)
+        _log("launched Natron: %s" % " ".join(args))
+        _set_status("launching Natron…")
+        return True
+    except OSError as e:
+        _log("launch failed: %s" % e)
+        _set_status("launch failed: %s" % e)
+        return False
+
+
+class NATRON_OT_livelink_launch_natron(bpy.types.Operator):
+    bl_idname = "natron.livelink_launch_natron"
+    bl_label = "Launch Natron"
+    bl_description = "Start a new Natron instance; it auto-connects to this " \
+                     "session and reopens the linked project (if saved)"
+
+    def execute(self, context):
+        _launch_natron()
+        return {"FINISHED"}
+
+
+class NATRON_OT_livelink_detect_exe(bpy.types.Operator):
+    bl_idname = "natron.livelink_detect_exe"
+    bl_label = "Auto-detect"
+    bl_description = "Search common locations for the Natron executable"
+
+    def execute(self, context):
+        exe = _detect_natron_exe()
+        if exe:
+            prefs = get_prefs()
+            if prefs:
+                prefs.natron_exe_path = exe
+            self.report({"INFO"}, "Found: %s" % exe)
+        else:
+            self.report({"WARNING"}, "Natron executable not found")
+        return {"FINISHED"}
+
+
+class NatronLinkPreferences(bpy.types.AddonPreferences):
+    bl_idname = __package__
+
+    natron_exe_path: bpy.props.StringProperty(
+        name="Natron executable",
+        description="Path to Natron.exe launched by the Launch Natron button "
+                    "(empty = auto-detect; the NATRON_LIVELINK_NATRON env "
+                    "var also works)",
+        subtype="FILE_PATH",
+        default="")
+
+    def draw(self, context):
+        layout = self.layout
+        col = layout.column()
+        col.prop(self, "natron_exe_path")
+        col.operator("natron.livelink_detect_exe", text="Auto-detect")
+
+
 class NATRON_OT_livelink_connect(bpy.types.Operator):
     bl_idname = "natron.livelink_connect"
     bl_label = "Connect to Natron"
@@ -430,13 +548,16 @@ class NATRON_PT_livelink_panel(bpy.types.Panel):
         col.prop(p, "natron_link_auto_connect")
         col.prop(p, "natron_link_bit_depth")
         col.prop(p, "natron_link_min_interval_ms")
-        col.operator("natron.livelink_auto_scrub",
-                     text="Stop Auto-Scrub" if STATE.scrub_running else "Auto-Scrub")
+        col.operator("natron.livelink_launch_natron", icon="RENDER_ANIM")
+        if p.natron_link_project_path:
+            col.label(text="project: %s" % p.natron_link_project_path)
         col.prop(p, "natron_link_auto_quit")
 
 
 _classes = (NATRON_OT_livelink_connect, NATRON_OT_livelink_disconnect,
-            NATRON_OT_livelink_auto_scrub, NATRON_PT_livelink_panel)
+            NATRON_OT_livelink_auto_scrub, NATRON_PT_livelink_panel,
+            NATRON_OT_livelink_launch_natron, NATRON_OT_livelink_detect_exe,
+            NatronLinkPreferences)
 
 
 def _autostart():
@@ -510,6 +631,14 @@ _PROP_DEFS = {
                     "script; autostart waits for it (the script may yield "
                     "mid-way, letting timers fire early)",
         default=False),
+    # saved in the .blend: the Natron project this scene streams into
+    # (pushed by the node over the control channel)
+    "natron_link_project_path": lambda: bpy.props.StringProperty(
+        name="Natron project",
+        description="The Natron project (.ntp) this scene streams into, "
+                    "reported by the node; a Natron launched from here "
+                    "reopens it",
+        default=""),
 }
 
 

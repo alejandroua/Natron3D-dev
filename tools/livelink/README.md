@@ -104,6 +104,7 @@ instances, .blend reload, engine switch, GUI UX).
 | Status shows "sender lost, holding last frame" | the sender died or its heartbeat is stale; the node holds the last frame and re-attaches automatically when a new session appears |
 | Streaming stops but Blender is alive | the control channel may be mid-reconnect (a known half-open drop self-heals via ping/pong within ~8 s); toggle the addon's Disconnect/Connect to force it |
 | Viewer black + "no stream data" while the addon says connected | an old addon build without the live redraw timer (Tier A only published on viewport redraws) — reinstall the current zip and restart Blender; the panel should read "streaming N frames" |
+| Colors don't match Blender (dark/tonemapped) | Tier A sends display-referred pixels; Natron's viewer re-displays them through the project's OCIO view transform — with a custom config that isn't plain sRGB the result differs. Switch the addon's **Bit depth** to RGBA16F: Tier B sends scene-linear values and the OCIO pipeline renders them correctly |
 | Viewport resize mid-stream | the addon re-creates the session; the node swaps within ~5 s (holds the last frame during the swap) |
 | "⚠ resolution mismatch" | the stream differs from the project format — by design nothing changes implicitly; use the adapt buttons or Resolution Mode |
 | Seeks don't reach Blender | *Send Timeline to Blender* must be on; the sender applies remote seeks only when the frame differs |
