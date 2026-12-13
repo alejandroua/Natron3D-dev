@@ -1,4 +1,4 @@
-# GeomSubset multi-material split test (native helper archive).
+﻿# GeomSubset multi-material split test (native helper archive).
 #
 # Run inside Natron's headless interpreter:
 #   Natron-install\Renderer\NatronRenderer.exe \
@@ -124,8 +124,8 @@ def main():
     archive, manifest, base, _ = found
     gen = manifest.get("generator") or {}
     version = str(gen.get("version", "")) if isinstance(gen, dict) else ""
-    if not version.startswith("0.5"):
-        fail("generator %r (expected 0.5.x)" % version)
+    if not (version.startswith("0.5") or version.startswith("0.6")):
+        fail("generator %r (expected >= 0.5)" % version)
 
     nodes = manifest.get("nodes") or []
     meshes = manifest.get("meshes") or []
@@ -234,3 +234,4 @@ def main():
 
 
 main()
+

@@ -328,7 +328,7 @@ coverage and loading, cleanup last. Phase 1 shipped 2026-12-13 (§11.1).
 |---|---|---|---|
 | 1 | UsdSkel skinning + blend shapes | L (8–12 d) | **DONE 2026-12-13** (helper-baked, native 0.4.1) |
 | 2 | GeomSubset multi-material splits | M (3–5 d) | **DONE 2026-12-13** (helper, native 0.5.0) |
-| 3 | Deeper UsdShade (UV sets/transforms, channel routing, primvars) | M (4–6 d) | helper + `GeoImportMaterial` |
+| 3 | Deeper UsdShade (UV sets/transforms, channel routing, primvars) | M (4–6 d) | **PARTIAL 2026-12-13** (primvar base color + UV set/transform baked; native 0.6.0) |
 | 4 | Subdivision surfaces + NURBS/curve fidelity | M/L (5–10 d, spike-gated) | helper |
 | 5 | Native-helper coverage + load perf | M (5–8 d) | 1–4 (so the native path is not behind) |
 | 6 | Remove the frozen tinyusdz USD fallback | S (1–2 d) | bundle ships everywhere |
@@ -407,17 +407,35 @@ Status 2026-12-13: **DONE in the native helper** (`usdhelper_native 0.5.0`).
 
 ### 11.3 Deeper UsdShade
 
-- **Helper**: resolve `UsdUVTexture.inputs:st` through `UsdPrimvarReader_float2` (UV set
-  name) and `UsdTransform2d` (rotation/scale/translation), `wrapS`/`wrapT`, texture
-  scale/bias; route `Separate`/`Combine`/`UsdUVTexture.outputs:{r,g,b,a}` channel chains
-  (already partially handled) to the right scalar inputs; support primvars beyond
-  `displayColor` (float/float2/float3 factors and constant primvars) where a
-  `UsdPrimvarReader` feeds a `UsdPreviewSurface` input.
-- **Engine**: extend `GeoImportMaterial` + `MaterialProvider` with UV-set name and UV
-  transform; Cycles / ScanlineRender / viewport apply the transform (Sampler/Texture
-  mapping equivalents).
-- **Acceptance**: new fixture with a second UV set + `UsdTransform2d` matches Blender;
-  kitchen/classroom/humanfemale parity unchanged; normal-map filename filter retained.
+Status 2026-12-13: **increment 1 DONE in the native helper** (`usdhelper_native
+0.6.0`); engine-side UV sampling is unchanged because the helper bakes the
+material's UV choice into the mesh entry.
+
+- **Base color from any float3 primvar**: `diffuseColor` connected to
+  `UsdPrimvarReader_float3` now records the primvar name
+  (`baseColorPrimvar`) instead of special-casing `displayColor`; the mesh
+  entry emits that primvar as vertex colors (`Col` is used by 6 classroom
+  materials / 136 meshes). Falls back to `displayColor` when the named primvar
+  is absent.
+- **UV set + `UsdTransform2d`**: `UsdUVTexture.inputs:st` is followed through
+  an optional `UsdTransform2d` (scale -> rotation -> translation) to a
+  `UsdPrimvarReader_float2`; the UV set name and 2x3 affine transform are
+  recorded per texture input (`diffuse`/`metallicRoughness`/`opacity`/`normal`).
+  The **diffuse** set/transform is baked into each mesh entry's UVs, which is
+  exact because a `materialBind` subset already owns its own entry (and the
+  classroom corpus shares one transform across all maps of a material).
+- **Acceptance**: new fixture `usd_shade_cube.usda` +
+  `tools/usd-samples/usd_shade_test.py` PASS - the `Col` primvar becomes vertex
+  colors, `st2` is selected, and `scale=(2,3)/translate=(0.1,0.2)` shows up in
+  the baked UVs (`{(0.1,0.2),(0.1,0.95),(1.1,0.2),(1.1,0.95)}`). Classroom
+  draft parity unchanged within noise (authored IoU 1.0, EV -0.286 -> -0.288,
+  PSNR 41.07 -> 41.02; the `Col` meshes contribute little at this camera and
+  Blender also honours them). `usd_read_test` 22/22, subset and skinning
+  numeric acceptance green.
+- **Remaining**: `UsdUVTexture.inputs:scale`/`bias`, wrap modes, and arbitrary
+  `Separate`/`Combine` node routing (channel selection via `outputs:r/g/b`
+  already works); per-map UV transforms that differ from the diffuse map would
+  need an engine-side second UV channel.
 
 ### 11.4 Subdivision surfaces + NURBS/curve fidelity
 

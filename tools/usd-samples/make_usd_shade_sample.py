@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Generate the deeper-UsdShade fixture (primvar base color + UV transform).
+
+Run with any Python that has usd-core (e.g. the staged helper interpreter):
+  Natron-install/bin/usdhelper/python/python.exe \
+      Natron/tools/usd-samples/make_usd_shade_sample.py
+
+Writes `usd_shade_cube.usda` and `textures/shade_tex.png` into the local asset
+directory:
+
+* ColorCube - diffuseColor <- UsdPrimvarReader_float3(varname="Col"), with a
+  per-vertex `Col` primvar. Exercises primvar-driven base color beyond
+  `displayColor`.
+* UVCube    - diffuseColor <- UsdUVTexture whose `st` comes from
+  UsdTransform2d(scale=(2,3), translate=(0.1,0.2)) <- PrimvarReader_float2(
+  varname="st2"). Exercises UV-set selection + affine texture transform.
+"""
+
+import os
+import struct
+import sys
+import zlib
+
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, Vt
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ASSETS = os.path.abspath(os.path.join(HERE, "..", "geoio-tests", "assets"))
+
+
+def write_png(path, w, h, pixels):
+    raw = b""
+    for y in range(h):
+        raw += b"\x00"
+        for x in range(w):
+            raw += bytes(pixels[y * w + x])
+
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data +
+                struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n")
+        f.write(chunk(b"IHDR", ihdr))
+        f.write(chunk(b"IDAT", zlib.compress(raw)))
+        f.write(chunk(b"IEND", b""))
+
+
+def cube(stage, path, cx, color_primvar=None, uv_sets=None):
+    mesh = UsdGeom.Mesh.Define(stage, path)
+    mesh.CreateSubdivisionSchemeAttr().Set(UsdGeom.Tokens.none)
+    pts = [(-1, -1, -1), (1, -1, -1), (1, 1, -1), (-1, 1, -1),
+           (-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1)]
+    mesh.CreatePointsAttr().Set(
+        Vt.Vec3fArray([Gf.Vec3f(p[0] + cx, p[1], p[2]) for p in pts]))
+    faces = [[0, 1, 2, 3], [4, 7, 6, 5], [0, 4, 5, 1],
+             [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]]
+    mesh.CreateFaceVertexCountsAttr().Set(Vt.IntArray([4] * 6))
+    mesh.CreateFaceVertexIndicesAttr().Set(
+        Vt.IntArray([i for f in faces for i in f]))
+
+    api = UsdGeom.PrimvarsAPI(mesh.GetPrim())
+    if uv_sets:
+        for name, comps in uv_sets.items():
+            pv = api.CreatePrimvar(name, Sdf.ValueTypeNames.TexCoord2fArray,
+                                   UsdGeom.Tokens.vertex)
+            pv.Set(Vt.Vec2fArray([Gf.Vec2f(*c) for c in comps]))
+    if color_primvar:
+        pv = api.CreatePrimvar("Col", Sdf.ValueTypeNames.Color3fArray,
+                               UsdGeom.Tokens.vertex)
+        pv.Set(Vt.Vec3fArray([Gf.Vec3f(*c) for c in color_primvar]))
+    return mesh
+
+
+def surface_material(stage, path, roughness=0.5):
+    mat = UsdShade.Material.Define(stage, path)
+    sh = UsdShade.Shader.Define(stage, Sdf.Path(path).AppendChild("Surface"))
+    sh.CreateIdAttr("UsdPreviewSurface")
+    sh.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(roughness)
+    mat.CreateSurfaceOutput().ConnectToSource(sh.ConnectableAPI(), "surface")
+    return mat, sh
+
+
+def build(path, tex_rel):
+    if os.path.isfile(path):
+        os.remove(path)
+    stage = Usd.Stage.CreateNew(path)
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+    root = UsdGeom.Xform.Define(stage, "/ShadeScene")
+    stage.SetDefaultPrim(root.GetPrim())
+
+    # --- ColorCube: base color from the "Col" primvar -----------------------
+    cols = [(i / 8.0, 0.25, 1.0 - i / 8.0) for i in range(8)]
+    uv_a = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] * 2
+    cube(stage, "/ShadeScene/ColorCube", -2.5, color_primvar=cols,
+         uv_sets={"st": uv_a})
+    mat_c, sh_c = surface_material(stage, "/ShadeScene/Materials/MatCol")
+    reader = UsdShade.Shader.Define(
+        stage, "/ShadeScene/Materials/MatCol/ColReader")
+    reader.CreateIdAttr("UsdPrimvarReader_float3")
+    reader.CreateInput("varname", Sdf.ValueTypeNames.String).Set("Col")
+    reader.CreateOutput("result", Sdf.ValueTypeNames.Float3)
+    sh_c.CreateInput("diffuseColor",
+                     Sdf.ValueTypeNames.Color3f).ConnectToSource(
+        reader.ConnectableAPI(), "result")
+    UsdShade.MaterialBindingAPI.Apply(
+        stage.GetPrimAtPath("/ShadeScene/ColorCube")).Bind(mat_c)
+
+    # --- UVCube: UV set "st2" + UsdTransform2d(scale 2,3 / translate .1,.2) --
+    st2 = [(0.0, 0.0), (0.5, 0.0), (0.5, 0.25), (0.0, 0.25)] * 2
+    cube(stage, "/ShadeScene/UVCube", 2.5, uv_sets={"st": uv_a, "st2": st2})
+    mat_u, sh_u = surface_material(stage, "/ShadeScene/Materials/MatUV", 0.6)
+    uvtex = UsdShade.Shader.Define(
+        stage, "/ShadeScene/Materials/MatUV/Tex")
+    uvtex.CreateIdAttr("UsdUVTexture")
+    uvtex.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(
+        Sdf.AssetPath(tex_rel))
+    uvtex.CreateInput("wrapS", Sdf.ValueTypeNames.Token).Set("repeat")
+    uvtex.CreateInput("wrapT", Sdf.ValueTypeNames.Token).Set("repeat")
+    uvtex.CreateOutput("rgb", Sdf.ValueTypeNames.Float3)
+    xf = UsdShade.Shader.Define(stage, "/ShadeScene/Materials/MatUV/Xform")
+    xf.CreateIdAttr("UsdTransform2d")
+    xf.CreateInput("scale", Sdf.ValueTypeNames.Float2).Set(Gf.Vec2f(2.0, 3.0))
+    xf.CreateInput("translation", Sdf.ValueTypeNames.Float2).Set(
+        Gf.Vec2f(0.1, 0.2))
+    xf.CreateInput("in", Sdf.ValueTypeNames.Float2).ConnectToSource(
+        _reader2(stage, "/ShadeScene/Materials/MatUV/ST2").ConnectableAPI(),
+        "result")
+    uvtex.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(
+        xf.ConnectableAPI(), "result")
+    sh_u.CreateInput("diffuseColor",
+                     Sdf.ValueTypeNames.Color3f).ConnectToSource(
+        uvtex.ConnectableAPI(), "rgb")
+    UsdShade.MaterialBindingAPI.Apply(
+        stage.GetPrimAtPath("/ShadeScene/UVCube")).Bind(mat_u)
+
+    stage.GetRootLayer().Save()
+    print("wrote", path)
+
+
+def _reader2(stage, path):
+    r = UsdShade.Shader.Define(stage, path)
+    r.CreateIdAttr("UsdPrimvarReader_float2")
+    r.CreateInput("varname", Sdf.ValueTypeNames.String).Set("st2")
+    r.CreateOutput("result", Sdf.ValueTypeNames.Float2)
+    return r
+
+
+def main():
+    tex_dir = os.path.join(ASSETS, "textures")
+    os.makedirs(tex_dir, exist_ok=True)
+    tex = os.path.join(tex_dir, "shade_tex.png")
+    write_png(tex, 2, 2, [
+        (255, 0, 0, 255), (0, 255, 0, 255),
+        (0, 0, 255, 255), (255, 255, 0, 255)])
+    build(os.path.join(ASSETS, "usd_shade_cube.usda"),
+          "textures/shade_tex.png")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

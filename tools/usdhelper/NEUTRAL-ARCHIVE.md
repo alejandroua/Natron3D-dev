@@ -128,6 +128,20 @@ Mirrors `GeoImportMaterial` (see `ReadGeoImport.h`): `present`, `name`,
 `roughnessMapChannel`, `metallicMapChannel`, `normalMapPath`,
 `baseColorFromVertexColor`, `ormMetallicEnabled`.
 
+Deeper-UsdShade fields (native helper 0.6.0, optional):
+
+- `baseColorPrimvar` - name of the float3 primvar feeding `diffuseColor`
+  (`displayColor`, `Col`, ...). When non-empty the mesh entry's `vertexColors`
+  carry that primvar's values and `baseColorFromVertexColor` is true.
+- `<map>UVSet` / `<map>UVTransform` for `diffuse`, `metallicRoughness`,
+  `opacity`, `normal` - the texture-coordinate set name (omitted for `st`) and
+  the 2x3 affine `[a,b,c,d,e,f]` (`u' = a*u + b*v + c`, `v' = d*u + e*v + f`),
+  resolved from `UsdPrimvarReader_float2.varname` and `UsdTransform2d`
+  (scale, then rotation, then translation). The helper **bakes** the diffuse
+  set/transform into the mesh entry's UVs, since the archive carries one UV
+  channel per mesh entry; the fields are informational for engine-side support
+  and future per-map transforms.
+
 ### instancers[]  (native instancing)
 
 One record per `UsdGeom.PointInstancer`. Each prototype group lists the mesh
