@@ -93,7 +93,8 @@ cp -r "$MINGW/lib/python$PYV" "$I/lib/python$PYV"
 # The MSYS2 Python cannot load the MSVC usd-core wheel (it links python314.dll,
 # while MSYS2 ships libpython3.14.dll), so ship the official embeddable runtime
 # plus the cp314 wheel. Staged at bin/usdhelper; ReadGeo auto-discovers it, so
-# the OpenUSD import path is on by default with no environment variables.
+# the OpenUSD import path is on by default with no environment variables. Only
+# the native helper runs; the wheel supplies usd_ms.dll + pxr pluginfo.
 USDH_SRC="$NATRON_ROOT/Natron/tools/usdhelper"
 USDH_VENDOR="$USDH_SRC/vendor"
 USDH_PYZIP="$USDH_VENDOR/python-3.14.0-embed-amd64.zip"
@@ -113,8 +114,8 @@ if [ -f "$USDH_PYZIP" ] && [ -f "$USDH_WHEEL" ]; then
   fi
   printf 'python314.zip\n.\nLib/site-packages\nimport site\n' \
     > "$I/bin/usdhelper/python/python314._pth"
-  # Optional native helper (MSVC + usd_ms.dll). Static mesh scenes go through
-  # this; ReadGeo falls back to the Python helper for unsupported features.
+  # Native helper (MSVC + usd_ms.dll). This is the sole USD import path; the
+  # embeddable Python + wheel above only supply usd_ms.dll and its resources.
   USDH_NATIVE="$USDH_SRC/native/build/usdhelper_native.exe"
   if [ -f "$USDH_NATIVE" ]; then
     cp "$USDH_NATIVE" "$I/bin/usdhelper/"

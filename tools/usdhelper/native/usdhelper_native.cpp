@@ -23,6 +23,8 @@
 #include "pxr/usd/usdSkel/root.h"
 #include "pxr/usd/usdSkel/bindingAPI.h"
 #include "pxr/usd/usdSkel/cache.h"
+#include "pxr/usd/usdSkel/blendShapeQuery.h"
+#include "pxr/usd/usdSkel/animMapper.h"
 #include "pxr/usd/usdSkel/skeletonQuery.h"
 #include "pxr/usd/usdSkel/skinningQuery.h"
 
@@ -1224,6 +1226,64 @@ struct Emitter {
             if (!skinQuery.HasJointInfluences()) skinned = false;
         }
 
+        // Blend shapes: resolved per prim (skel:blendShapeTargets) and driven
+        // by the SkelAnimation's blendShapeWeights. Applied to the base cage
+        // before subdivision and skinning, matching UsdSkel's deform order.
+        bool hasBlend = false;
+        UsdSkelBlendShapeQuery bsQuery;
+        std::vector<VtIntArray> bsPointIdx;
+        std::vector<VtVec3fArray> bsOffsets;
+        if (skinned) {
+            UsdSkelBindingAPI bsApi(prim);
+            SdfPathVector bsTargets;
+            if (bsApi &&
+                bsApi.GetBlendShapeTargetsRel().GetTargets(&bsTargets) &&
+                !bsTargets.empty()) {
+                UsdSkelBlendShapeQuery q(bsApi);
+                if (q && q.GetNumBlendShapes() > 0) {
+                    bsPointIdx = q.ComputeBlendShapePointIndices();
+                    bsOffsets = q.ComputeSubShapePointOffsets();
+                    if (!bsOffsets.empty()) {
+                        bsQuery = q;
+                        hasBlend = true;
+                    }
+                }
+            }
+        }
+        auto blendDeform = [&](std::vector<double>& xyz, int n, UsdTimeCode t) {
+            if (!hasBlend || n <= 0) return;
+            UsdSkelAnimQuery aq = skelQuery.GetAnimQuery();
+            if (!aq) return;
+            VtFloatArray w;
+            if (!aq.ComputeBlendShapeWeights(&w, t)) return;
+            const UsdSkelAnimMapperRefPtr& mapper = skinQuery.GetBlendShapeMapper();
+            VtFloatArray mapped = w;
+            if (mapper && !mapper->IsIdentity()) {
+                VtFloatArray tmp;
+                if (mapper->Remap(w, &tmp)) mapped = tmp;
+            }
+            VtFloatArray flat;
+            if (!bsQuery.ComputeFlattenedSubShapeWeights(mapped, &flat)) return;
+            const std::size_t ns = std::min(flat.size(), bsOffsets.size());
+            for (std::size_t s = 0; s < ns; ++s) {
+                const float sw = flat[s];
+                if (sw == 0.0f) continue;
+                const VtVec3fArray& off = bsOffsets[s];
+                const VtIntArray* pidx =
+                    (s < bsPointIdx.size() && !bsPointIdx[s].empty())
+                        ? &bsPointIdx[s] : nullptr;
+                const std::size_t lim = std::min(
+                    pidx ? (std::size_t)pidx->size() : off.size(), off.size());
+                for (std::size_t k = 0; k < lim; ++k) {
+                    const int vi = pidx ? (*pidx)[k] : (int)k;
+                    if (vi < 0 || vi >= n) continue;
+                    xyz[(std::size_t)vi * 3 + 0] += (double)sw * off[k][0];
+                    xyz[(std::size_t)vi * 3 + 1] += (double)sw * off[k][1];
+                    xyz[(std::size_t)vi * 3 + 2] += (double)sw * off[k][2];
+                }
+            }
+        };
+
         // Subdivide -> skin: obtain the joint skinning matrices in binding order
         // (indices from ComputeVaryingJointInfluences) + geomBind + the
         // mesh-local conversion for a given time.
@@ -1280,6 +1340,7 @@ struct Emitter {
         }
         cage.fsize.assign(counts.begin(), counts.end());
         cage.cv.assign(indices.begin(), indices.end());
+        blendDeform(cage.verts, (int)numVerts, tc);
         if (leftHanded) {
             std::size_t off = 0;
             for (std::size_t f = 0; f < cage.fsize.size(); ++f) {
@@ -1437,6 +1498,7 @@ struct Emitter {
                         fm.verts[i * 3 + 1] = (double)pv[i][1];
                         fm.verts[i * 3 + 2] = (double)pv[i][2];
                     }
+                    blendDeform(fm.verts, (int)numVerts, UsdTimeCode(t));
                     for (int lv = 0; lv < level; ++lv) {
                         subdivOnce(fm, (lv == 0 && !sharp.empty()) ? &sharp : nullptr);
                     }
@@ -1985,7 +2047,22 @@ void writeReport(const std::string& path, const json& stats) {
 
 } // namespace
 
+static bool nativeTraceOn() {
+    static int v = -1;
+    if (v < 0) {
+        const char* e = std::getenv("NATRON_USD_NATIVE_TRACE");
+        v = (e && *e && *e != '0') ? 1 : 0;
+    }
+    return v != 0;
+}
+static void nativeTrace(const char* what) {
+    if (!nativeTraceOn()) return;
+    std::fprintf(stderr, "[trace] %s\n", what);
+    std::fflush(stderr);
+}
+
 int main(int argc, char** argv) {
+    nativeTrace("main");
     std::string input;
     std::string output;
     std::string reportPath;
@@ -2016,7 +2093,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.4.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.4.1  usd 26.11\n";
         return 0;
     }
     if (input.empty() || output.empty()) {
@@ -2042,7 +2119,9 @@ int main(int argc, char** argv) {
     }
 #endif
     const auto t0 = std::chrono::steady_clock::now();
+    nativeTrace("stage open");
     UsdStageRefPtr stage = UsdStage::Open(input);
+    nativeTrace("stage opened");
     if (!stage) {
         std::cerr << "usdhelper_native: could not open " << input << "\n";
         return 1;
@@ -2145,7 +2224,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.4.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.4.1-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;

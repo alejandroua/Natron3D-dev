@@ -12,9 +12,10 @@ No pxr is ever linked into Natron. The helper is meant to run under either
 Blender's bundled Python (development) or a Python interpreter with the
 `usd-core` wheel installed (shipped with Natron).
 
-Not implemented yet (see Natron/Engine/Dev/OPENUSD-SCOPE.md): animation
-samplers (this emits a static sample at the chosen time), UsdSkel skinning
-(rest pose only), deeper UsdShade graphs. Curves are tessellated to tubes.
+Not implemented yet (see Natron/Engine/Dev/OPENUSD-SCOPE.md): deeper UsdShade
+graphs. Curves are tessellated to tubes. UsdSkel skinning and blend shapes
+are baked to per-frame mesh points when the deformation is time-varying;
+static bind poses import as the authored rest pose.
 """
 
 from __future__ import annotations
@@ -70,7 +71,7 @@ if __name__ == "__main__":
 
 
 try:
-    from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade
+    from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdShade, UsdSkel
 except Exception as exc:  # pragma: no cover - environment error
     sys.stderr.write("usdhelper: cannot import pxr: %s\n" % exc)
     raise
@@ -82,7 +83,7 @@ except Exception:  # optional; only used to accelerate large meshes
 
 MAGIC = b"USDARC1\n"
 ARCHIVE_VERSION = 1
-HELPER_VERSION = "0.2.3"
+HELPER_VERSION = "0.3.0"
 
 TYPE_FMT = {"f32": "f", "i32": "i", "u32": "I", "f64": "d"}
 TYPE_NAME = {"f": "f32", "i": "i32", "I": "u32", "d": "f64"}
@@ -1492,17 +1493,39 @@ class Emitter:
                 flat = []
                 nverts = int(md.get("numVertices", 0))
                 ok = nverts > 0
+                # Skinned/subdivided meshes: the baked cage points are raw
+                # vertex arrays, so each frame must go through the same
+                # subdivision refinement as the sampled mesh (otherwise the
+                # subdiv vertex count never matches the cage count).
+                subdiv = 0
+                try:
+                    if self.subdiv_enabled:
+                        subdiv = _mesh_subdiv_level(UsdGeom.Mesh(prim), self.tc)
+                except Exception:
+                    subdiv = 0
                 for t in ts:
                     try:
-                        pv = pts.Get(Usd.TimeCode(float(t)))
+                        if subdiv > 0:
+                            tmpb = Buffers()
+                            mdt = build_mesh(prim, Usd.TimeCode(float(t)), tmpb,
+                                             mat_index, self.subdiv_enabled)
+                            desc = mdt.get("vertices") if mdt else None
+                            if not desc or int(mdt.get("numVertices", 0)) != nverts:
+                                ok = False
+                                break
+                            raw = tmpb.raw(desc["offset"], desc["count"] * 4)
+                            vals = struct.unpack("<%df" % desc["count"], raw)
+                            flat.extend(vals)
+                        else:
+                            pv = pts.Get(Usd.TimeCode(float(t)))
+                            if pv is None or len(pv) != nverts:
+                                ok = False
+                                break
+                            for p in pv:
+                                flat.extend((float(p[0]), float(p[1]), float(p[2])))
                     except Exception:
                         ok = False
                         break
-                    if pv is None or len(pv) != nverts:
-                        ok = False
-                        break
-                    for p in pv:
-                        flat.extend((float(p[0]), float(p[1]), float(p[2])))
                     times.append(float(t) / (self.tps if self.tps > 1e-9 else 24.0))
                 if ok and times:
                     md["anim"] = {"times": times,
@@ -1775,6 +1798,87 @@ class Emitter:
 # --------------------------------------------------------------------------- #
 # main
 # --------------------------------------------------------------------------- #
+def bake_skel_deformation(stage, log=None):
+    """Bake UsdSkel skinning + blend shapes into per-time mesh point samples.
+
+    UsdSkel keeps deformation on the Skeleton / SkelAnimation (and authoring
+    blend-shape weights), never on the mesh `points` attribute, so the neutral
+    archive's point sampler would otherwise import a static rest pose.
+    `UsdSkel.BakeSkinning` is USD's own authoritative evaluation (joint
+    mappers, skinning method, geomBindTransform, blend shapes) and authors
+    per-time-code points on every skinnable mesh, which `emit_mesh` then
+    carries as `anim.points` -- the exact same per-frame channel the shipped
+    glTF/attribute animation path already evaluates.
+
+    Only runs when the deformation actually varies over time (animated joint
+    transforms or blend-shape weights); static bind poses keep the legacy
+    path (raw points + mesh xform), preserving the verified parity renders.
+    Bake is capped (NATRON_USD_SKEL_MAX_FRAMES, default 2400 time codes) so a
+    long clip cannot silently explode the archive.
+
+    Returns (baked_root_count, first_time_code, last_time_code).
+    """
+    try:
+        roots = [p for p in stage.Traverse() if p.IsA(UsdSkel.Root)]
+    except Exception:
+        return 0, None, None
+    if not roots:
+        return 0, None, None
+
+    max_frames = 2400
+    try:
+        env = os.environ.get("NATRON_USD_SKEL_MAX_FRAMES")
+        if env:
+            max_frames = max(2, int(env))
+    except Exception:
+        pass
+
+    baked = 0
+    lo_all = hi_all = None
+    for root in roots:
+        times = set()
+        for prim in Usd.PrimRange(root):
+            if prim.IsA(UsdSkel.Animation):
+                a = UsdSkel.Animation(prim)
+                for attr in (a.GetTranslationsAttr(), a.GetRotationsAttr(),
+                             a.GetScalesAttr()):
+                    try:
+                        times.update(attr.GetTimeSamples())
+                    except Exception:
+                        pass
+            elif prim.IsA(UsdSkel.BlendShape):
+                try:
+                    times.update(UsdSkel.BlendShape(prim)
+                                 .GetPointWeightsAttr().GetTimeSamples())
+                except Exception:
+                    pass
+        times = sorted(t for t in times if math.isfinite(t))
+        if len(times) < 2:
+            continue
+        lo, hi = float(times[0]), float(times[-1])
+        if hi <= lo:
+            continue
+        if (hi - lo) + 1.0 > float(max_frames):
+            if log:
+                log("skel bake skipped for %s: %.0f frames > cap %d "
+                    "(raise NATRON_USD_SKEL_MAX_FRAMES)"
+                    % (root.GetPath(), (hi - lo) + 1.0, max_frames))
+            continue
+        try:
+            UsdSkel.BakeSkinning(UsdSkel.Root(root), Gf.Interval(lo, hi))
+        except Exception as exc:
+            if log:
+                log("skel bake failed for %s: %s" % (root.GetPath(), exc))
+            continue
+        baked += 1
+        lo_all = lo if lo_all is None else min(lo_all, lo)
+        hi_all = hi if hi_all is None else max(hi_all, hi)
+        if log:
+            log("skel baked %s: %d time codes [%g, %g]"
+                % (root.GetPath(), len(times), lo, hi))
+    return baked, lo_all, hi_all
+
+
 def emit_archive(inp, out, time_code=None, widths_scale=1.0):
     stage = Usd.Stage.Open(inp, Usd.Stage.LoadAll)
     if stage is None:
@@ -1787,6 +1891,12 @@ def emit_archive(inp, out, time_code=None, widths_scale=1.0):
             p.SetInstanceable(False)
     except Exception:
         pass
+
+    # Bake skeletal deformation into time-sampled mesh points (no-op for
+    # static bind poses and non-skeletal stages).
+    skel_baked, skel_lo, skel_hi = bake_skel_deformation(
+        stage, log=lambda m: sys.stderr.write("usdhelper: %s\n" % m))
+
 
     if time_code is None:
         if stage.HasAuthoredTimeCodeRange():
@@ -1907,6 +2017,8 @@ def emit_archive(inp, out, time_code=None, widths_scale=1.0):
         "lights": len(em.lights),
         "animatedNodes": sum(1 for n in em.nodes if n.get("anim")),
         "animatedMeshes": sum(1 for m in em.meshes if m.get("anim")),
+        "skelBakedRoots": skel_baked,
+        "skelBakeRange": [skel_lo, skel_hi],
         "animRange": [anim_begin, anim_end],
         "instances": sum(
             (p.get("transforms", {}) or {}).get("count", 0) // 16

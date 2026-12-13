@@ -102,6 +102,14 @@ Mesh `anim` carries per-time vertex positions (same vertex count, so topology,
 UVs and vertex colors are reused). Topology animation is not carried; instancer
 transforms are still a single static sample in v1.
 
+`UsdSkel` skinning and blend shapes are **baked into `anim.points` at export
+time** (the helper evaluates the skeleton + morph targets at every time code),
+so the archive has no joint palette or engine-side skinning. A skinned mesh with
+no authored animation keeps its rest/bind pose in `vertices` only. With
+subdivision enabled the native helper applies blend -> subdivide -> skin; the
+Python parity helper deforms the cage and then subdivides (skin-then-subdivide),
+which is a documented approximation.
+
 ### materials[]
 
 Mirrors `GeoImportMaterial` (see `ReadGeoImport.h`): `present`, `name`,
@@ -190,7 +198,8 @@ authored, matching the tinyusdz `listUsdSceneObjects` leg.
 ## v1 limits
 
 Xform + mesh-point animation samplers are carried (absolute-time seconds); the
-neutral evaluator interpolates them. Not carried: topology animation, `UsdSkel`
-skinning (rest pose only), morph targets, animated instancer transforms. Curves
-are tessellated to 4-sided tubes; deeper `UsdShade` deferred. See
+neutral evaluator interpolates them. UsdSkel skinning/blend shapes are baked to
+per-frame points by the helper (see above). Not carried: topology animation,
+animated instancer transforms, inbetween shapes' non-point channels. Curves are
+tessellated to 4-sided tubes; deeper `UsdShade` deferred. See
 `Engine/Dev/OPENUSD-SCOPE.md`.

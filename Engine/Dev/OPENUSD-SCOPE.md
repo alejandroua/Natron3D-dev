@@ -18,6 +18,10 @@ implementation. tinyusdz stays frozen as a legacy read-only bridge (see that dec
   curves, skinning, or animation so `ReadGeo` falls back to the Python helper. MooreLane
   buffer output is byte-identical to the Python helper. Build/stage notes are in
   `Natron/tools/usdhelper/README.md`.
+  **Superseded 2026-12-08/13:** the native helper is now the **sole** import path
+  (0.4.1) and covers instancers, curves, animation, skinning and blend shapes; the
+  Python helper is a dev/parity wrapper and is not staged. The "exit 3" fallback
+  described above is historical.
   **Verified 2026-12-07:** `usd_read_test` 18/18 (native static legs, Python fallback for
   the animated fixture); `4004MooreLane_Assembly.usda` native vs Python `.usdarc`
   byte-identical (SHA-256 match, 922,818,770 bytes; Natron loads `707 parts, 10417179
@@ -67,7 +71,7 @@ crashes and USD version drift.
 | `city` (`UsdGeom.PointInstancer`) | black render | no PointInstancer expansion; probe: 8 prototypes, **40,000 instances** at time code **184**, `mpu=0.01`, Z-up |
 | `moorelane` (13.0 M verts) | parse fails | time-sampled enum (`visibility`); pxr resolves natively, and the instancer data only exists at the authored start time code |
 | `classroom` authored | depth_rel 0.264 | **112 `UsdGeom.BasisCurves`** unsupported; also **52 `GeomSubset`**, **8 `SkelRoot`/`Skeleton`** |
-| `humanfemale` (`UsdSkel`) | rest pose OK (harness flattens) | no skinning/morph evaluation; harness bakes rest pose out-of-process |
+| `humanfemale` (`UsdSkel`) | rest pose OK (harness flattens) | ~~no skinning/morph evaluation~~ FIXED 2026-12-13: native helper bakes skinning + blend shapes per frame |
 | all assemblies | needs external flatten | no references/payloads/variants composition |
 | materials | displayColor + single texture traversal | deeper `UsdShade` (multi-texture remaps, primvars beyond displayColor) |
 
@@ -108,7 +112,8 @@ usdhelper --input <source.usd*> --out <temp.usdc> --time <default|frame> \
   instances must be budgeted), or later a native instancer provider.
 - **BasisCurves / Curves / NurbsCurves** -> tessellated `UsdGeom.Mesh` (approximate).
 - **GeomSubset** -> per-subset material splits -> multiple mesh/material entries.
-- **UsdSkel** -> bake rest pose (and optionally per-frame) into meshes.
+- **UsdSkel** -> bake per-frame skinned + blend-shape points into meshes (done
+  2026-12-13 in the native helper; see §11.1).
 - Cameras/lights are already imported; the helper keeps them in the flattened output.
 
 ### Phase 3 output (neutral archive)
@@ -187,8 +192,9 @@ usdhelper --input <source.usd*> --out <temp.usdc> --time <default|frame> \
 2. **PointInstancer = native instancer provider** in the engine (no mesh duplication).
 3. **Build Phase 1 now.**
 
-Remaining defaults unless changed: skinning rest pose first; curves tessellated
-approximately; helper preferred for `.usd*` with tinyusdz fallback on failure.
+Remaining defaults unless changed: **skinning + blend shapes baked per frame
+(done 2026-12-13)**; curves tessellated approximately; helper preferred for `.usd*`
+with tinyusdz fallback on failure.
 
 ## 9. Immediate next actions (after approval)
 
@@ -310,6 +316,114 @@ stopgap; see **`USD-PERFORMANCE-PLAN.md`** for the compiled-helper, GPU-VBO view
 retained SceneGraph and persistent-Cycles-sync plan (with Blender/Gaffer/Hydra
 research).
 
-**Remaining polish:** remove the legacy tinyusdz USD reader once the helper bundle
+## 11. Outstanding work — first-priority plan (2026-12-13)
+
+User decision 2026-12-13: the outstanding USD items below are the project's **first
+priority**; the general perf work (persistent Cycles sync, retained/dirty SceneGraph)
+continues after these phases. Order is value/dependency-driven: character rigging first
+(the largest functional gap), then material/geometry fidelity, then native-helper
+coverage and loading, cleanup last. Phase 1 shipped 2026-12-13 (§11.1).
+
+| # | Feature | Size | Depends on |
+|---|---|---|---|
+| 1 | UsdSkel skinning + blend shapes | L (8–12 d) | **DONE 2026-12-13** (helper-baked, native 0.4.1) |
+| 2 | GeomSubset multi-material splits | M (3–5 d) | helper |
+| 3 | Deeper UsdShade (UV sets/transforms, channel routing, primvars) | M (4–6 d) | helper + `GeoImportMaterial` |
+| 4 | Subdivision surfaces + NURBS/curve fidelity | M/L (5–10 d, spike-gated) | helper |
+| 5 | Native-helper coverage + load perf | M (5–8 d) | 1–4 (so the native path is not behind) |
+| 6 | Remove the frozen tinyusdz USD fallback | S (1–2 d) | bundle ships everywhere |
+
+### 11.1 UsdSkel skinning + blend shapes
+
+Status 2026-12-13: **DONE in the native helper** (`usdhelper_native 0.4.1`).
+Skinning was already implemented in 0.4.0 (per-frame LBS baked into
+`anim.points`, subdivide-then-skin order for subdivision meshes); 0.4.1 adds
+**blend shapes** (`UsdSkelBlendShapeQuery`: `skel:blendShapeTargets`, animated
+`blendShapeWeights` mapped through the skinning query, applied to the cage
+before subdivision/skinning). The engine needs no skin evaluation: the neutral
+archive carries final per-frame vertex positions, so `evaluateUsdNeutralArchiveFrame`
+interpolates them like any mesh animation. A skinned stage with no animation
+keeps its rest/bind pose. The Python parity helper keeps an equivalent
+`UsdSkel.BakeSkinning` path (dev/parity wrapper only).
+
+Fixtures: `usd_skel_cube.usda` (2-joint column, 90 deg tip rotation frames
+1-11) and `usd_skel_morph.usda` (static pose + `Bulge` blend shape 0->1),
+both authored by `tools/usd-samples/make_usd_skel_sample.py`; both legs are in
+`usd_read_test.py` via the local manifest (22/22 PASS). Verified on
+`HumanFemale.walk.usd`: native bakes 89/89 meshes x 29 frames (139 MB archive,
+anim range 101-129 @24fps) and `ReadGeo` reports `89 parts, 322005 verts,
+320499 faces | USD | UVs | anim`.
+
+Remaining acceptance gap: a Blender **per-frame** parity render of the walk
+(the current parity harness flattens/bakes animation to a static frame), and
+blend-shape normal offsets / inbetween non-point channels are not consumed.
+
+
+### 11.2 GeomSubset multi-material splits
+
+- **Helper**: for each mesh with `GeomSubset` children (`elementType=face`,
+  `familyName=materialBind`), slice the face lists per subset and emit one mesh entry per
+  subset with its bound `material:binding` (share the point buffer; duplicated vertices
+  are acceptable). Entry tree keeps the subsets grouped under the parent mesh path.
+- **Acceptance**: a 2-subset fixture renders both materials in hierarchy and merged
+  single-mesh modes; `classroom` (52 `GeomSubset`) no longer collapses subsets to one
+  material; no regression on the existing parity corpus.
+
+### 11.3 Deeper UsdShade
+
+- **Helper**: resolve `UsdUVTexture.inputs:st` through `UsdPrimvarReader_float2` (UV set
+  name) and `UsdTransform2d` (rotation/scale/translation), `wrapS`/`wrapT`, texture
+  scale/bias; route `Separate`/`Combine`/`UsdUVTexture.outputs:{r,g,b,a}` channel chains
+  (already partially handled) to the right scalar inputs; support primvars beyond
+  `displayColor` (float/float2/float3 factors and constant primvars) where a
+  `UsdPrimvarReader` feeds a `UsdPreviewSurface` input.
+- **Engine**: extend `GeoImportMaterial` + `MaterialProvider` with UV-set name and UV
+  transform; Cycles / ScanlineRender / viewport apply the transform (Sampler/Texture
+  mapping equivalents).
+- **Acceptance**: new fixture with a second UV set + `UsdTransform2d` matches Blender;
+  kitchen/classroom/humanfemale parity unchanged; normal-map filename filter retained.
+
+### 11.4 Subdivision surfaces + NURBS/curve fidelity
+
+- **Spike first**: `usd-core` does not ship OpenSubdiv bindings; decide between
+  (a) budgeted Catmull-Clark bake in the helper, (b) authored-cage linear fallback with
+  an explicit warning + status message, (c) an OpenSubdiv dependency. Bounded per-mesh
+  face budgets; cancellation honored like the existing heavy paths.
+- **Curves**: expose a tessellation density knob on the helper (currently fixed
+  approximation, documented as lossy); keep the curve→tube tessellation but make error
+  bounded and reported.
+- **Acceptance**: a subdivided fixture's silhouette matches Blender within a stated
+  tolerance (or is explicitly reported as linear); classroom authored residual attributed
+  to curves closes when tessellation quality is raised; Tier-1 calibration unaffected.
+
+### 11.5 Native-helper coverage + load perf
+
+- `usdhelper_native.exe` (0.4.1) already covers instancers, curves, animation,
+  skinning and blend shapes, so **all Tier-1 scenes load natively; there is no
+  Python-helper fallback left** (the engine's USD path is native-only). Remaining
+  coverage gaps: skinned curves (tessellated, not skinned), NURBS fidelity, deeper
+  `UsdShade`.
+- Remove the ~922 MB intermediate write (stream the neutral archive) and make the node
+  load genuinely non-blocking (the deferred milestone-3 item).
+- **Acceptance**: MooreLane/classroom/city/humanfemale all load through the native helper
+  (done: 22/22 `usd_read_test`, incl. skinned/morph legs); cold open < 2 s on the
+  measured assets; cancel still works.
+
+### 11.6 Remove the frozen tinyusdz fallback
+
+- Delete the legacy tinyusdz USD reader path and `NATRON_HAVE_USD` fallback once the
+  staged helper bundle is universal (dev builds included); keep the format filters and
+  the "USD support not built" messaging for bundles without the helper.
+- **Acceptance**: no code path imports USD through tinyusdz; `07-verify` green without
+  `NATRON_USD_OPENUSD` overrides; docs/README updated.
+
+### Verification harness
+
+Each phase lands with fixtures added to `Natron/tools/geoio-tests/` + `usd_read_test.py`
+legs and a parity leg in the Blender harness (draft image, EV/PSNR thresholds as used by
+the 2026-12-05 material/light work). The parity corpus (kitchen, classroom, humanfemale,
+city, MooreLane) must not regress at any phase.
+
+**Remaining polish (superseded by this plan):** remove the legacy tinyusdz USD reader once the helper bundle
 ships everywhere (it is now only a fallback). Temp `.usdarc` files (hundreds of MB for large scenes) currently persist in
-`%TEMP%` until the OS cleans them.
+`%TEMP%` until the OS cleans them (bounded to ~4 GB by `cleanupArchiveCache`).

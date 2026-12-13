@@ -105,13 +105,15 @@ and from `ReadGeo`. Like Blender, `usd_ms.dll` still imports `python314.dll`
 `usdhelper_native.exe`, `usd_ms.dll`, `python314.dll`, `tbb*`, `msvcp140` and the
 `pxr/pluginfo` resources — but no `python.exe`/script is used.
 
-Native coverage (v0.4.0): hierarchy, transforms, materials, UVs/vertex colors,
+Native coverage (v0.4.1): hierarchy, transforms, materials, UVs/vertex colors,
 cameras, lights, **Catmull-Clark subdivision**, **curves** (4-sided tube,
 radius cap, duplicate dedupe), **PointInstancer** (prototype bake + instance
 transforms), **xform + mesh-point animation**, **per-frame subdivided animation**,
-and **UsdSkel** (baked per frame via pxr `ComputeSkinnedPoints`, so skinned
-assets deform correctly). PointInstancer/curve/animation no longer trigger a
-fallback.
+**UsdSkel** (baked per frame via pxr `ComputeSkinnedPoints`, so skinned
+assets deform correctly), and **blend shapes** (`UsdSkelBlendShapeQuery`:
+`skel:blendShapeTargets` + animated `blendShapeWeights`, applied to the cage
+before subdivision/skinning). PointInstancer/curve/animation/skinning no
+longer trigger any fallback.
 
 - Build: `powershell -File Natron/tools/usdhelper/native/build-msvc.ps1`
   (set `OPENUSD_SRC`/`TBB_INCLUDE` to reuse downloads). Output:
@@ -130,6 +132,12 @@ fallback.
   parent env; standalone runs must set it (and `ARCH_AVOID_JIT=1` to get a crash
   report instead of an OpenUSD `ArchDebuggerAttach` trap if plugins are missing).
 - Skinned curves are tessellated but not skinned (only Mesh UsdSkel is baked).
+- Blend shapes deform skinned meshes only (a morph-only mesh with no
+  `SkelRoot` weight animation is not applied); blend-shape normal offsets and
+  inbetween non-point channels are not carried.
+- Set `NATRON_USD_NATIVE_TRACE=1` to print `[trace]` timing marks (main,
+  stage open/opened) from the native helper — useful when diagnosing slow or
+  hung USD opens.
 
 ## Subdivision surfaces (2026-12-08)
 
@@ -172,11 +180,12 @@ for ArDefaultResolver" (OpenUSD traps into `ArchDebuggerAttach`).
 
 Xform and mesh-point animation are carried as time samples and evaluated
 in-process by the neutral path (`evaluateUsdNeutralArchiveFrame`); verified
-pixel-identical to the tinyusdz path on `usd_anim_cube.usda`. Not carried:
-topology animation, `UsdSkel` skinning (rest pose), morph targets, animated
-instancer transforms, deeper `UsdShade`. Native instancer data is parsed into
-`GeoArchiveResult::instancers` and rendered with Cycles/Scanline/Viewport native
-instancing.
+pixel-identical to the tinyusdz path on `usd_anim_cube.usda`. `UsdSkel`
+skinning and blend shapes are baked into the mesh `anim.points` at export
+(native), so the engine needs no skin evaluation. Not carried: topology
+animation, animated instancer transforms, deeper `UsdShade`. Native instancer
+data is parsed into `GeoArchiveResult::instancers` and rendered with
+Cycles/Scanline/Viewport native instancing.
 
 Curves are approximated as 4-sided tubes. The authored `CurveWidths` are
 clamped to half the median point spacing so exported hair/guide curves (wide
