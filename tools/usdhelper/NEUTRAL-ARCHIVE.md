@@ -102,6 +102,15 @@ Mesh `anim` carries per-time vertex positions (same vertex count, so topology,
 UVs and vertex colors are reused). Topology animation is not carried; instancer
 transforms are still a single static sample in v1.
 
+A mesh with `familyName=materialBind` face `GeomSubset`s is emitted as several
+`meshes[]` entries, one per subset plus a synthetic `__remaining` entry when
+some faces are unassigned. The entries **share** the vertex/UV/vertex-color and
+per-frame point buffers (identical `offset`/`count` refs) and only their
+`faceIndices`/`faceCounts` differ; each carries its own bound material. The
+split is taken after subdivision, so refined faces keep their cage face's
+subset assignment. The mesh prim itself is a plain group node whose children
+are the subset mesh nodes (`path` = subset prim path).
+
 `UsdSkel` skinning and blend shapes are **baked into `anim.points` at export
 time** (the helper evaluates the skeleton + morph targets at every time code),
 so the archive has no joint palette or engine-side skinning. A skinned mesh with

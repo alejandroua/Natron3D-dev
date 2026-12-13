@@ -1,7 +1,8 @@
-#include "pxr/pxr.h"
+﻿#include "pxr/pxr.h"
 #include "pxr/usd/usd/stage.h"
 #include "pxr/usd/usd/primRange.h"
 #include "pxr/usd/usdGeom/mesh.h"
+#include "pxr/usd/usdGeom/subset.h"
 #include "pxr/usd/usdGeom/camera.h"
 #include "pxr/usd/usdGeom/curves.h"
 #include "pxr/usd/usdGeom/basisCurves.h"
@@ -672,6 +673,25 @@ void subdivOnce(SubdivMesh& m, const std::unordered_set<std::uint64_t>* sharp) {
     if (!newW.empty()) m.w.swap(newW);
 }
 
+// Track the parent cage face of every output face through Catmull-Clark
+// levels. subdivOnce emits one quad per input corner, in corner order, so the
+// mapping composes as newFace[i] = oldFace[cornerFace[i]].
+void advanceFaceParent(const std::vector<int>& oldFsize,
+                       std::vector<int>& faceParent) {
+    std::vector<int> fofc;
+    fofc.reserve(faceParent.size());
+    for (std::size_t f = 0; f < oldFsize.size(); ++f) {
+        for (int k = 0; k < oldFsize[f]; ++k) fofc.push_back((int)f);
+    }
+    if (fofc.size() != faceParent.size()) {
+        faceParent.assign(fofc.size(), 0);
+        return;
+    }
+    std::vector<int> np(fofc.size(), 0);
+    for (std::size_t i = 0; i < fofc.size(); ++i) np[i] = faceParent[fofc[i]];
+    faceParent.swap(np);
+}
+
 // Reduce a dense per-vertex weight matrix (n * J) to the top-4 influences,
 // normalized. Deterministic tie-break by joint index.
 void denseTop4(const std::vector<double>& W, int n, int J,
@@ -1194,7 +1214,9 @@ struct Emitter {
         return true;
     }
 
-    int emitMeshImpl(const UsdPrim& prim, const float* bakeMatrix) {
+    int emitMeshImpl(const UsdPrim& prim, const float* bakeMatrix,
+                     const std::vector<UsdPrim>* subsets = nullptr,
+                     std::vector<int>* extra = nullptr) {
         UsdGeomMesh mesh(prim);
         VtArray<GfVec3f> points;
         VtArray<int> counts;
@@ -1439,35 +1461,39 @@ struct Emitter {
             sm.verts.swap(b);
         }
 
-        json md;
-        md["material"] = materialFor(prim);
-        md["skin"] = skinIdx;
-        md["numVertices"] = (int)(sm.verts.size() / 3);
-        md["numFaces"] = (int)sm.fsize.size();
+        // ---- shared buffers (a GeomSubset split reuses these verbatim) ----
         std::vector<float> vf;
         pushJsonVerts(sm.verts, vf);
-        md["vertices"] = buffers.addF32(vf.data(), vf.size());
-        md["faceIndices"] = buffers.addI32(sm.cv.data(), sm.cv.size());
-        md["faceCounts"] = buffers.addI32(sm.fsize.data(), sm.fsize.size());
-        md["hasUVs"] = false;
-        md["texCoordComponents"] = 0;
-        md["hasVertexColors"] = false;
-        md["vertexColorsAreMaterial"] = false;
-
-        if (!sm.cuv.empty()) {
+        json vertsRef = buffers.addF32(vf.data(), vf.size());
+        json uvRef, colRef;
+        const bool hasUVs = !sm.cuv.empty();
+        if (hasUVs) {
             std::vector<float> uvf;
             pushJsonVerts(sm.cuv, uvf);
-            md["uvs"] = buffers.addF32(uvf.data(), uvf.size());
-            md["hasUVs"] = true;
-            md["texCoordComponents"] = 2;
+            uvRef = buffers.addF32(uvf.data(), uvf.size());
         }
-        if (!sm.ccol.empty()) {
+        const bool hasVC = !sm.ccol.empty();
+        if (hasVC) {
             std::vector<float> cf;
             pushJsonVerts(sm.ccol, cf);
-            md["vertexColors"] = buffers.addF32(cf.data(), cf.size());
-            md["hasVertexColors"] = true;
+            colRef = buffers.addF32(cf.data(), cf.size());
         }
 
+        // Output face -> cage face mapping, for materialBind GeomSubset splits.
+        std::vector<int> faceParent;
+        if (subsets && !subsets->empty()) {
+            faceParent.resize(cage.fsize.size());
+            for (std::size_t i = 0; i < faceParent.size(); ++i)
+                faceParent[i] = (int)i;
+            std::vector<int> curF = cage.fsize;
+            for (int lv = 0; lv < level; ++lv) {
+                advanceFaceParent(curF, faceParent);
+                curF.assign(faceParent.size(), 4);
+            }
+        }
+
+        // Per-frame points are identical for every face group: compute once.
+        json animJson;
         if (bakeMatrix == nullptr) {
             std::vector<double> ts;
             if (refinedSkin && stage->HasAuthoredTimeCodeRange() &&
@@ -1523,14 +1549,118 @@ struct Emitter {
                     a["times"] = json::array();
                     for (double t : times) a["times"].push_back(t);
                     a["points"] = buffers.addF32(flat.data(), flat.size());
-                    md["anim"] = a;
+                    animJson = a;
                 }
             }
         }
 
-        const int idx = (int)meshes.size();
-        meshes.push_back(md);
-        return idx;
+        auto buildMeshJson = [&](const std::vector<char>* faceKeep,
+                                 int material) -> json {
+            json md;
+            md["material"] = material;
+            md["skin"] = skinIdx;
+            md["numVertices"] = (int)(sm.verts.size() / 3);
+            md["vertices"] = vertsRef;
+
+            std::vector<int> fcounts, fcv;
+            std::vector<double> fuv, fcol;
+            if (faceKeep) {
+                std::size_t corner = 0;
+                for (std::size_t f = 0; f < sm.fsize.size(); ++f) {
+                    const int c = sm.fsize[f];
+                    if (f < faceKeep->size() && (*faceKeep)[f]) {
+                        fcounts.push_back(c);
+                        if (c > 0) {
+                            fcv.insert(fcv.end(),
+                                       sm.cv.begin() + (std::ptrdiff_t)corner,
+                                       sm.cv.begin() + (std::ptrdiff_t)(corner + (std::size_t)c));
+                            if (hasUVs)
+                                fuv.insert(fuv.end(),
+                                           sm.cuv.begin() + (std::ptrdiff_t)(corner * 2),
+                                           sm.cuv.begin() + (std::ptrdiff_t)((corner + (std::size_t)c) * 2));
+                            if (hasVC)
+                                fcol.insert(fcol.end(),
+                                            sm.ccol.begin() + (std::ptrdiff_t)(corner * 3),
+                                            sm.ccol.begin() + (std::ptrdiff_t)((corner + (std::size_t)c) * 3));
+                        }
+                    }
+                    corner += (std::size_t)std::max(0, c);
+                }
+            } else {
+                fcounts = sm.fsize;
+                fcv = sm.cv;
+                fuv = sm.cuv;
+                fcol = sm.ccol;
+            }
+
+            md["numFaces"] = (int)fcounts.size();
+            md["faceIndices"] = buffers.addI32(fcv.data(), fcv.size());
+            md["faceCounts"] = buffers.addI32(fcounts.data(), fcounts.size());
+            md["hasUVs"] = false;
+            md["texCoordComponents"] = 0;
+            md["hasVertexColors"] = false;
+            md["vertexColorsAreMaterial"] = false;
+            if (hasUVs) {
+                std::vector<float> u;
+                pushJsonVerts(fuv, u);
+                md["uvs"] = buffers.addF32(u.data(), u.size());
+                md["hasUVs"] = true;
+                md["texCoordComponents"] = 2;
+            }
+            if (hasVC) {
+                std::vector<float> cf;
+                pushJsonVerts(fcol, cf);
+                md["vertexColors"] = buffers.addF32(cf.data(), cf.size());
+                md["hasVertexColors"] = true;
+            }
+            if (!animJson.is_null()) md["anim"] = animJson;
+            return md;
+        };
+
+        const int firstIndex = (int)meshes.size();
+        if (!subsets || subsets->empty() || faceParent.empty()) {
+            meshes.push_back(buildMeshJson(nullptr, materialFor(prim)));
+            return firstIndex;
+        }
+
+        // GeomSubset materialBind split: one mesh entry per subset, sharing the
+        // full point buffer. Any faces not covered keep the parent material.
+        const std::size_t cageFaces = cage.fsize.size();
+        std::vector<char> covered(faceParent.size(), 0);
+        std::vector<char> keep(faceParent.size(), 0);
+        for (const UsdPrim& sp : *subsets) {
+            UsdGeomSubset sub(sp);
+            VtIntArray idx;
+            sub.GetIndicesAttr().Get(&idx);
+            std::vector<char> cageMask(cageFaces, 0);
+            for (int fi : idx) {
+                if (fi >= 0 && (std::size_t)fi < cageFaces)
+                    cageMask[(std::size_t)fi] = 1;
+            }
+            std::fill(keep.begin(), keep.end(), 0);
+            bool any = false;
+            for (std::size_t f = 0; f < faceParent.size(); ++f) {
+                const int pf = faceParent[f];
+                if (pf >= 0 && (std::size_t)pf < cageFaces &&
+                    cageMask[(std::size_t)pf]) {
+                    keep[f] = 1;
+                    covered[f] = 1;
+                    any = true;
+                }
+            }
+            if (any) meshes.push_back(buildMeshJson(&keep, materialFor(sp)));
+        }
+        std::vector<char> rest(faceParent.size(), 0);
+        bool hasRest = false;
+        for (std::size_t f = 0; f < rest.size(); ++f) {
+            if (!covered[f]) { rest[f] = 1; hasRest = true; }
+        }
+        if (hasRest) meshes.push_back(buildMeshJson(&rest, materialFor(prim)));
+        if (extra) {
+            for (int i = firstIndex + 1; i < (int)meshes.size(); ++i)
+                extra->push_back(i);
+        }
+        return firstIndex;
     }
 
     int emitMesh(const UsdPrim& prim) { return emitMeshImpl(prim, nullptr); }
@@ -1972,10 +2102,55 @@ struct Emitter {
             return;
         }
         if (prim.IsA<UsdGeomMesh>()) {
-            const int mi = emitMeshImpl(prim, nullptr);
+            // GeomSubset children with familyName=materialBind split the mesh
+            // into one entry per bound material (shared point buffer). Other
+            // subset families stay part of the parent entry.
+            std::vector<UsdPrim> matSubsets;
+            for (const UsdPrim& c : prim.GetChildren()) {
+                if (!c.IsA<UsdGeomSubset>()) continue;
+                UsdGeomSubset sub(c);
+                TfToken et;
+                TfToken fam;
+                sub.GetElementTypeAttr().Get(&et);
+                sub.GetFamilyNameAttr().Get(&fam);
+                if (et != UsdGeomTokens->face) continue;
+                if (fam != TfToken("materialBind")) continue;
+                VtIntArray idx;
+                sub.GetIndicesAttr().Get(&idx);
+                if (idx.empty()) continue;
+                matSubsets.push_back(c);
+            }
+            std::vector<int> extraMeshes;
+            const int mi = emitMeshImpl(prim, nullptr,
+                                        matSubsets.empty() ? nullptr : &matSubsets,
+                                        &extraMeshes);
             if (mi < 0) return;
-            const int ni = addNode(prim, parent, true, mi);
-            for (const UsdPrim& c : prim.GetChildren()) walk(c, ni);
+            if (matSubsets.empty()) {
+                const int ni = addNode(prim, parent, true, mi);
+                for (const UsdPrim& c : prim.GetChildren()) walk(c, ni);
+                return;
+            }
+            // Split: the mesh prim becomes a plain group; each subset is a
+            // mesh child (so no entry renders the same faces twice).
+            const int gi = addNode(prim, parent, false, -1);
+            std::vector<int> allIdx;
+            allIdx.push_back(mi);
+            allIdx.insert(allIdx.end(), extraMeshes.begin(), extraMeshes.end());
+            std::size_t ai = 0;
+            for (const UsdPrim& sp : matSubsets) {
+                if (ai < allIdx.size())
+                    addNode(sp, gi, true, allIdx[ai++]);
+            }
+            while (ai < allIdx.size()) {
+                const int rni = addNode(prim, gi, true, allIdx[ai++]);
+                nodes[rni]["path"] =
+                    prim.GetPath().GetString() + "/__remaining";
+                nodes[rni]["name"] = "remaining";
+            }
+            for (const UsdPrim& c : prim.GetChildren()) {
+                if (c.IsA<UsdGeomSubset>()) continue;
+                walk(c, gi);
+            }
             return;
         }
         if (prim.IsA<UsdGeomBasisCurves>() || prim.IsA<UsdGeomNurbsCurves>()) {
@@ -2093,7 +2268,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.4.1  usd 26.11\n";
+        std::cout << "usdhelper_native 0.5.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || output.empty()) {
@@ -2224,7 +2399,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.4.1-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.5.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;
@@ -2300,6 +2475,7 @@ int main(int argc, char** argv) {
     std::cerr << "usdhelper_native: " << input << " -> " << output << "  " << stats.dump() << "\n";
     return 0;
 }
+
 
 
 

@@ -105,15 +105,18 @@ and from `ReadGeo`. Like Blender, `usd_ms.dll` still imports `python314.dll`
 `usdhelper_native.exe`, `usd_ms.dll`, `python314.dll`, `tbb*`, `msvcp140` and the
 `pxr/pluginfo` resources — but no `python.exe`/script is used.
 
-Native coverage (v0.4.1): hierarchy, transforms, materials, UVs/vertex colors,
+Native coverage (v0.5.0): hierarchy, transforms, materials, UVs/vertex colors,
 cameras, lights, **Catmull-Clark subdivision**, **curves** (4-sided tube,
 radius cap, duplicate dedupe), **PointInstancer** (prototype bake + instance
 transforms), **xform + mesh-point animation**, **per-frame subdivided animation**,
 **UsdSkel** (baked per frame via pxr `ComputeSkinnedPoints`, so skinned
-assets deform correctly), and **blend shapes** (`UsdSkelBlendShapeQuery`:
+assets deform correctly), **blend shapes** (`UsdSkelBlendShapeQuery`:
 `skel:blendShapeTargets` + animated `blendShapeWeights`, applied to the cage
-before subdivision/skinning). PointInstancer/curve/animation/skinning no
-longer trigger any fallback.
+before subdivision/skinning), and **GeomSubset multi-material splits**
+(`familyName=materialBind`, face subsets become one mesh entry each sharing the
+point/UV/animation buffers; the split is taken after subdivision by mapping
+each refined face back to its cage face). PointInstancer/curve/animation/
+skinning/subset no longer trigger any fallback.
 
 - Build: `powershell -File Natron/tools/usdhelper/native/build-msvc.ps1`
   (set `OPENUSD_SRC`/`TBB_INCLUDE` to reuse downloads). Output:
@@ -132,6 +135,10 @@ longer trigger any fallback.
   parent env; standalone runs must set it (and `ARCH_AVOID_JIT=1` to get a crash
   report instead of an OpenUSD `ArchDebuggerAttach` trap if plugins are missing).
 - Skinned curves are tessellated but not skinned (only Mesh UsdSkel is baked).
+- GeomSubset splitting handles `elementType=face` + `familyName=materialBind`
+  only; other subset families stay in the parent entry, and faces not covered
+  by any material subset are emitted as a synthetic `__remaining` entry bound
+  to the mesh's own material.
 - Blend shapes deform skinned meshes only (a morph-only mesh with no
   `SkelRoot` weight animation is not applied); blend-shape normal offsets and
   inbetween non-point channels are not carried.

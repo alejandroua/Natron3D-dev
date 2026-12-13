@@ -264,8 +264,9 @@ def check_walk(ref_entry):
 
     gen = manifest.get("generator") or {}
     version = str(gen.get("version", "")) if isinstance(gen, dict) else str(gen)
-    if not version.startswith("0.4"):
-        fail("walk", "native helper generator %r (expected 0.4.x)" % version)
+    if not (version.startswith("0.4") or version.startswith("0.5")):
+        fail("walk", "native helper generator %r (expected 0.4.x/0.5.x)"
+             % version)
         return
 
     meshes = manifest.get("meshes") or []
