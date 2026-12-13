@@ -329,7 +329,7 @@ coverage and loading, cleanup last. Phase 1 shipped 2026-12-13 (§11.1).
 | 1 | UsdSkel skinning + blend shapes | L (8–12 d) | **DONE 2026-12-13** (helper-baked, native 0.4.1) |
 | 2 | GeomSubset multi-material splits | M (3–5 d) | **DONE 2026-12-13** (helper, native 0.5.0) |
 | 3 | Deeper UsdShade (UV sets/transforms, channel routing, primvars) | M (4–6 d) | **PARTIAL 2026-12-13** (primvar base color + UV set/transform baked; native 0.6.0) |
-| 4 | Subdivision surfaces + NURBS/curve fidelity | M/L (5–10 d, spike-gated) | helper |
+| 4 | Subdivision surfaces + NURBS/curve fidelity | M/L (5–10 d, spike-gated) | **DONE 2026-12-13** (curve basis/NURBS evaluation + 12-sided tubes; native 0.7.0) |
 | 5 | Native-helper coverage + load perf | M (5–8 d) | 1–4 (so the native path is not behind) |
 | 6 | Remove the frozen tinyusdz USD fallback | S (1–2 d) | bundle ships everywhere |
 
@@ -439,16 +439,35 @@ material's UV choice into the mesh entry.
 
 ### 11.4 Subdivision surfaces + NURBS/curve fidelity
 
-- **Spike first**: `usd-core` does not ship OpenSubdiv bindings; decide between
-  (a) budgeted Catmull-Clark bake in the helper, (b) authored-cage linear fallback with
-  an explicit warning + status message, (c) an OpenSubdiv dependency. Bounded per-mesh
-  face budgets; cancellation honored like the existing heavy paths.
-- **Curves**: expose a tessellation density knob on the helper (currently fixed
-  approximation, documented as lossy); keep the curve→tube tessellation but make error
-  bounded and reported.
-- **Acceptance**: a subdivided fixture's silhouette matches Blender within a stated
-  tolerance (or is explicitly reported as linear); classroom authored residual attributed
-  to curves closes when tessellation quality is raised; Tier-1 calibration unaffected.
+Status 2026-12-13: **DONE in the native helper** (`usdhelper_native 0.7.0`).
+Catmull-Clark subdivision was already baked (creases, per-mesh budget,
+subdivide→skin); the gap was **curve evaluation**: the helper built a 4-sided
+tube straight through the authored control points, so cubic bases and NURBS
+were imported as coarse polylines.
+
+- **BasisCurves**: `linear` keeps the authored polyline; `cubic` is evaluated
+  per basis (`bezier` control-point segments, uniform `bspline`, interpolating
+  `catmullRom`) with `NATRON_USD_CURVE_SEGMENTS` samples per span (default 8,
+  1..32); `periodic` wrap is supported for B-spline/Catmull-Rom. Per-point and
+  per-curve `widths` interpolate linearly along each span.
+- **NURBS**: de Boor evaluation from `order`/`knots` (non-rational), sampled
+  per non-zero knot span; unsupported (periodic) cases fall back to the
+  polyline.
+- **Tube fidelity**: cross-section raised from 4 to `NATRON_USD_CURVE_SIDES`
+  (3..16, default 12); `--report` now records `curvePrims`,
+  `curveControlPoints`, `curveOutputPoints`, `curveSides`,
+  `curveSegmentsPerSpan`.
+- **Acceptance**: new fixture `usd_curves.usda` (linear + Bezier + B-spline +
+  Catmull-Rom + quadratic NURBS, per-point widths) and
+  `usd_subdiv_cube.usda`; `usd_curve_test.py` PASS - per-basis ring counts,
+  Bezier/NURBS ring centres match analytic evaluation (5e-4), subdiv level-1
+  cage is exactly 26 verts / 24 faces. Classroom authored parity: IoU 1.0,
+  **EV -0.288 -> -0.081** (4-sided -> 12-sided tubes; residual cut 3.5x),
+  PSNR 41.02 -> 38.51 (brighter curves redistribute local pixels), rig IoU
+  0.909/0.952/0.983 -> 0.915/0.955/0.987. Tier-1 calibration untouched;
+  `usd_read_test` 22/22, subset/shade/skinning acceptance green.
+- **Remaining**: circular/ribbon cross-sections with true normals, periodic
+  NURBS, rational NURBS weights, and per-span adaptive sampling.
 
 ### 11.5 Native-helper coverage + load perf
 

@@ -782,6 +782,11 @@ struct Emitter {
     bool keepGuides = false;
     std::set<std::string> protoRoots;
     std::unordered_set<std::size_t> curveSigs;
+    int curvePrims = 0;
+    long long curveControlPts = 0;
+    long long curveOutPts = 0;
+    int curveSides = 8;
+    int curveSegSamples = 8;
     std::vector<double> allAnimTimes;
 
     void loadLocalMatrix(const UsdPrim& prim) {
@@ -1998,6 +2003,164 @@ struct Emitter {
         return 0.5 * med;
     }
 
+    static GfVec3d evalBezier(const GfVec3d& p0, const GfVec3d& p1,
+                              const GfVec3d& p2, const GfVec3d& p3, double t) {
+        const double u = 1.0 - t;
+        return p0 * (u * u * u) + p1 * (3.0 * u * u * t) +
+               p2 * (3.0 * u * t * t) + p3 * (t * t * t);
+    }
+
+    static GfVec3d evalCatmull(const GfVec3d& p0, const GfVec3d& p1,
+                               const GfVec3d& p2, const GfVec3d& p3, double t) {
+        const GfVec3d m1 = (p2 - p0) * 0.5;
+        const GfVec3d m2 = (p3 - p1) * 0.5;
+        const double t2 = t * t, t3 = t2 * t;
+        return p1 * (2 * t3 - 3 * t2 + 1) + m1 * (t3 - 2 * t2 + t) +
+               p2 * (-2 * t3 + 3 * t2) + m2 * (t3 - t2);
+    }
+
+    static GfVec3d evalBspline(const GfVec3d& p0, const GfVec3d& p1,
+                               const GfVec3d& p2, const GfVec3d& p3, double t) {
+        const double u = 1.0 - t;
+        return (p0 * (u * u * u) + p1 * (3 * t * t * t - 6 * t * t + 4) +
+                p2 * (-3 * t * t * t + 3 * t * t + 3 * t + 1) +
+                p3 * (t * t * t)) / 6.0;
+    }
+
+    static GfVec3d evalNurbs(const std::vector<GfVec3d>& P,
+                             const double* knots, int order, double u) {
+        const int n = (int)P.size();
+        const int deg = order - 1;
+        int k = deg;
+        for (; k < n; ++k) {
+            if (u >= knots[k] && u < knots[k + 1]) break;
+        }
+        if (k >= n) k = n - 1;
+        if (k < deg) k = deg;
+        std::vector<GfVec3d> d((std::size_t)deg + 1);
+        for (int j = 0; j <= deg; ++j) d[(std::size_t)j] = P[(std::size_t)(j + k - deg)];
+        for (int r = 1; r <= deg; ++r) {
+            for (int j = deg; j >= r; --j) {
+                const int i = j + k - deg;
+                const double den = knots[i + 1] - knots[j + k - r];
+                const double a = (den > 1e-12)
+                    ? (u - knots[j + k - r]) / den : 0.0;
+                d[(std::size_t)j] = d[(std::size_t)(j - 1)] * (1.0 - a) + d[(std::size_t)j] * a;
+            }
+        }
+        return d[(std::size_t)deg];
+    }
+
+    // Sample a curve's control polygon into tube spine points + radii.
+    // Linear polylines keep every control point; cubic bases are evaluated
+    // with `segSamples` steps per segment; NURBS use de Boor.
+    void sampleCurveGeometry(const UsdPrim& prim, const std::vector<GfVec3d>& poly,
+                             int segSamples,
+                             const std::function<double(int)>& radiusAt,
+                             std::vector<GfVec3d>& outP,
+                             std::vector<double>& outR,
+                             const double* knots = nullptr, int knotsLen = 0,
+                             int nurbsOrder = 4) {
+        outP.clear();
+        outR.clear();
+        const int n = (int)poly.size();
+        if (n < 2) return;
+        auto push = [&](const GfVec3d& p, double r) {
+            outP.push_back(p);
+            outR.push_back(r);
+        };
+        auto lerpR = [&](int a, int b, double t) {
+            return radiusAt(a) * (1.0 - t) + radiusAt(b) * t;
+        };
+        const int steps = std::max(1, segSamples);
+
+        if (prim.IsA<UsdGeomNurbsCurves>()) {
+            if (knots && knotsLen >= n + nurbsOrder && nurbsOrder >= 2) {
+                const int deg = nurbsOrder - 1;
+                push(poly[0], radiusAt(0));
+                bool any = false;
+                for (int j = deg; j < n; ++j) {
+                    const double a = knots[j];
+                    const double b = knots[j + 1];
+                    if (b <= a + 1e-12) continue;
+                    any = true;
+                    for (int s = 1; s <= steps; ++s) {
+                        const double t = (double)s / steps;
+                        outP.push_back(evalNurbs(poly, knots, nurbsOrder, a + (b - a) * t));
+                        outR.push_back(lerpR(std::min(j, n - 1),
+                                             std::min(j + 1, n - 1), t));
+                    }
+                }
+                if (any && outP.size() >= 2) return;
+                outP.clear();
+                outR.clear();
+            }
+            for (int i = 0; i < n; ++i) push(poly[(std::size_t)i], radiusAt(i));
+            return;
+        }
+
+        TfToken type, basis, wrap;
+        UsdGeomBasisCurves bc(prim);
+        if (bc) {
+            bc.GetTypeAttr().Get(&type);
+            bc.GetBasisAttr().Get(&basis);
+            bc.GetWrapAttr().Get(&wrap);
+        }
+        const bool periodic = (wrap == UsdGeomTokens->periodic);
+        const bool cubic = (type == UsdGeomTokens->cubic);
+
+        if (cubic && basis == UsdGeomTokens->bezier && !periodic) {
+            const int segs = (n - 1) / 3;
+            if (segs >= 1) {
+                push(poly[0], radiusAt(0));
+                for (int s = 0; s < segs; ++s) {
+                    const int i = 3 * s;
+                    const GfVec3d& p0 = poly[(std::size_t)i];
+                    const GfVec3d& p1 = poly[(std::size_t)(i + 1)];
+                    const GfVec3d& p2 = poly[(std::size_t)(i + 2)];
+                    const GfVec3d& p3 = poly[(std::size_t)(i + 3)];
+                    for (int k = 1; k <= steps; ++k) {
+                        const double t = (double)k / steps;
+                        outP.push_back(evalBezier(p0, p1, p2, p3, t));
+                        outR.push_back(lerpR(i, i + 3, t));
+                    }
+                }
+                return;
+            }
+        }
+
+        if (cubic && (basis == UsdGeomTokens->bspline ||
+                      basis == UsdGeomTokens->catmullRom) && n >= 3) {
+            const bool bspline = (basis == UsdGeomTokens->bspline);
+            const int segs = periodic ? n : n - 1;
+            auto idx = [&](int k) {
+                if (periodic) return ((k % n) + n) % n;
+                return std::max(0, std::min(n - 1, k));
+            };
+            push(poly[0], radiusAt(0));
+            for (int i = 0; i < segs; ++i) {
+                const GfVec3d& p0 = poly[(std::size_t)idx(i - 1)];
+                const GfVec3d& p1 = poly[(std::size_t)idx(i)];
+                const GfVec3d& p2 = poly[(std::size_t)idx(i + 1)];
+                const GfVec3d& p3 = poly[(std::size_t)idx(i + 2)];
+                for (int k = 1; k <= steps; ++k) {
+                    const double t = (double)k / steps;
+                    outP.push_back(bspline ? evalBspline(p0, p1, p2, p3, t)
+                                           : evalCatmull(p0, p1, p2, p3, t));
+                    outR.push_back(lerpR(idx(i), idx(i + 1), t));
+                }
+            }
+            if (periodic && outP.size() > 1) {
+                outP.push_back(outP[0]);
+                outR.push_back(outR[0]);
+            }
+            return;
+        }
+
+        // linear (or unsupported basis/wrap): authored polyline
+        for (int i = 0; i < n; ++i) push(poly[(std::size_t)i], radiusAt(i));
+    }
+
     int tessellateCurves(const UsdPrim& prim, double widthsScale) {
         UsdGeomCurves curve(prim);
         VtArray<GfVec3f> pts;
@@ -2041,7 +2204,21 @@ struct Emitter {
         std::vector<double> verts;
         std::vector<int> fi, fc;
         int cursor = 0;
-        const int sides = 4;
+        const int sides = std::max(3, std::min(16, envInt("NATRON_USD_CURVE_SIDES", 12)));
+        const int segSamples =
+            std::max(1, std::min(32, envInt("NATRON_USD_CURVE_SEGMENTS", 8)));
+        curveSides = sides;
+        curveSegSamples = segSamples;
+        const bool isNurbs = prim.IsA<UsdGeomNurbsCurves>();
+        VtArray<double> nknots;
+        std::vector<int> norders;
+        if (isNurbs) {
+            UsdGeomNurbsCurves nc(prim);
+            nc.GetKnotsAttr().Get(&nknots);
+            VtArray<int> ov;
+            if (nc.GetOrderAttr().Get(&ov) && !ov.empty())
+                norders.assign(ov.begin(), ov.end());
+        }
         for (int ci = 0; ci < (int)cnt.size(); ++ci) {
             const int c = cnt[ci];
             if (c < 2 || cursor + c > (int)P.size()) {
@@ -2052,12 +2229,41 @@ struct Emitter {
             std::vector<GfVec3d> poly(P.begin() + cursor, P.begin() + cursor + c);
             cursor += c;
             const double rcap = curveRadiusCap(poly);
+            auto radiusAt = [&](int gp) -> double {
+                double r = radiusFor(ci, pointBase + std::min(gp, c - 1));
+                if (rcap > 0) r = std::min(r, rcap);
+                return r;
+            };
+            std::vector<GfVec3d> samp;
+            std::vector<double> srad;
+            const double* kPtr = nullptr;
+            int kLen = 0;
+            int norder = 4;
+            if (isNurbs) {
+                int off = 0;
+                for (int j = 0; j < ci; ++j) {
+                    const int oj = norders.empty()
+                        ? 4 : norders[(std::size_t)std::min(j, (int)norders.size() - 1)];
+                    off += cnt[(std::size_t)j] + oj;
+                }
+                norder = norders.empty()
+                    ? 4 : norders[(std::size_t)std::min(ci, (int)norders.size() - 1)];
+                kLen = c + norder;
+                if (off + kLen <= (int)nknots.size())
+                    kPtr = &nknots[(std::size_t)off];
+            }
+            sampleCurveGeometry(prim, poly, segSamples, radiusAt, samp, srad,
+                                kPtr, kLen, norder);
+            curvePrims++;
+            curveControlPts += (long long)poly.size();
+            curveOutPts += (long long)samp.size();
+            if (samp.size() < 2) continue;
             std::vector<std::vector<GfVec3d>> rings;
-            rings.reserve(poly.size());
-            for (int pi = 0; pi < c; ++pi) {
-                const GfVec3d pt = poly[pi];
-                GfVec3d d = (pi + 1 < c) ? (poly[pi + 1] - pt)
-                                         : (pt - poly[pi - 1]);
+            rings.reserve(samp.size());
+            for (std::size_t pi = 0; pi < samp.size(); ++pi) {
+                const GfVec3d pt = samp[pi];
+                GfVec3d d = (pi + 1 < samp.size()) ? (samp[pi + 1] - pt)
+                                                  : (pt - samp[pi - 1]);
                 double ln = d.GetLength();
                 if (ln <= 0) ln = 1;
                 d /= ln;
@@ -2068,8 +2274,7 @@ struct Emitter {
                 if (al <= 0) al = 1;
                 a /= al;
                 const GfVec3d b = cross(d, a);
-                double r = radiusFor(ci, pointBase + pi);
-                if (rcap > 0) r = std::min(r, rcap);
+                const double r = srad[pi];
                 std::vector<GfVec3d> ring;
                 ring.reserve(sides);
                 for (int s = 0; s < sides; ++s) {
@@ -2414,7 +2619,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.6.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.7.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || output.empty()) {
@@ -2545,7 +2750,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.6.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.7.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;
@@ -2601,6 +2806,11 @@ int main(int argc, char** argv) {
     stats["seconds"] = seconds;
     stats["upAxis"] = em.upAxis;
     stats["metersPerUnit"] = em.metersPerUnit;
+    stats["curvePrims"] = em.curvePrims;
+    stats["curveControlPoints"] = em.curveControlPts;
+    stats["curveOutputPoints"] = em.curveOutPts;
+    stats["curveSides"] = em.curveSides;
+    stats["curveSegmentsPerSpan"] = em.curveSegSamples;
     stats["timeCode"] = em.tc.IsNumeric() ? json(em.tc.GetValue()) : json(nullptr);
     int animatedNodes = 0;
     for (const auto& nd : em.nodes) if (nd.contains("anim")) ++animatedNodes;
@@ -2621,6 +2831,9 @@ int main(int argc, char** argv) {
     std::cerr << "usdhelper_native: " << input << " -> " << output << "  " << stats.dump() << "\n";
     return 0;
 }
+
+
+
 
 
 

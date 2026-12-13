@@ -1,4 +1,4 @@
-# USD skinning / blend-shape numeric acceptance (spec-based, no Blender).
+﻿# USD skinning / blend-shape numeric acceptance (spec-based, no Blender).
 #
 # Run inside Natron's headless interpreter:
 #   Natron-install\Renderer\NatronRenderer.exe \
@@ -265,7 +265,8 @@ def check_walk(ref_entry):
     gen = manifest.get("generator") or {}
     version = str(gen.get("version", "")) if isinstance(gen, dict) else str(gen)
     if not (version.startswith("0.4") or version.startswith("0.5") or
-            version.startswith("0.6")):
+            version.startswith("0.6") or
+            version.startswith("0.7")):
         fail("walk", "native helper generator %r (expected >= 0.4)" % version)
         return
 
@@ -387,3 +388,4 @@ def main():
 
 
 main()
+

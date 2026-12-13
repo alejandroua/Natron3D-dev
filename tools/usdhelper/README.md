@@ -1,4 +1,4 @@
-# usdhelper â€” OpenUSD (pxr) â†’ Natron neutral archive
+﻿# usdhelper Ã¢â‚¬â€ OpenUSD (pxr) Ã¢â€ â€™ Natron neutral archive
 
 Out-of-process OpenUSD importer for `ReadGeo`. It opens a USD stage with `pxr`,
 composes references/payloads/variants, samples a time code, expands
@@ -68,18 +68,18 @@ Through Natron (helper enabled):
 
 | Scene | Result |
 |---|---|
-| `usd_cube.*` fixtures | all static legs pass (17/18; only the anim leg fails â€” v1 is static) |
+| `usd_cube.*` fixtures | all static legs pass (17/18; only the anim leg fails Ã¢â‚¬â€ v1 is static) |
 | `city` (PointInstancer) | `nodes=2 meshes=8`, `instancers=1`, `instances=40000`, info `USD` |
 | `classroom` | `nodes=1869 meshes=894`; single `894 parts, 609142 verts` (incl. 112 curves) |
 | `humanfemale` | `89 parts, 73664 verts` (exact match to Blender truth) |
-| `city` (PointInstancer) | `8 meshes, 1 instancer / 40000 instances`; Cycles native instancing renders it â€” rig IoU 0.998â€“0.9998, EV Â±0.03, PSNR ~72 dB vs Blender |
+| `city` (PointInstancer) | `8 meshes, 1 instancer / 40000 instances`; Cycles native instancing renders it Ã¢â‚¬â€ rig IoU 0.998Ã¢â‚¬â€œ0.9998, EV Ã‚Â±0.03, PSNR ~72 dB vs Blender |
 
 ## Performance (2026-12-06)
 
 `4004MooreLane_Assembly.usda` (10.4M verts / 10.6M faces, 707 meshes, 1144
 nodes, all left-handed):
 
-- Helper: **129 s -> ~3.4 s Python / ~1.4–2.5 s native** standalone. NumPy makes pxr Vt arrays zero-copy;
+- Helper: **129 s -> ~3.4 s Python / ~1.4â€“2.5 s native** standalone. NumPy makes pxr Vt arrays zero-copy;
   left-handed winding is reversed with a vectorized per-face permutation;
   buffers are written with `array` instead of `struct.pack`.
 - Natron cold load: **~4 s** (helper + neutral parse); reload/reopen with
@@ -95,7 +95,7 @@ nodes, all left-handed):
 - USD loads show a cancellable progress panel that pumps the GUI while the
   helper runs and while the archive parses.
 
-## Native helper — sole path (2026-12-08)
+## Native helper â€” sole path (2026-12-08)
 
 The C++ helper (`native/usdhelper_native.cpp`) links the `usd_ms.dll` shipped by
 the usd-core wheel and is now the **only** import path; the Python helper script
@@ -103,12 +103,14 @@ the usd-core wheel and is now the **only** import path; the Python helper script
 and from `ReadGeo`. Like Blender, `usd_ms.dll` still imports `python314.dll`
 (a DLL dependency, not a running interpreter), so `bin/usdhelper/` ships
 `usdhelper_native.exe`, `usd_ms.dll`, `python314.dll`, `tbb*`, `msvcp140` and the
-`pxr/pluginfo` resources — but no `python.exe`/script is used.
+`pxr/pluginfo` resources â€” but no `python.exe`/script is used.
 
-Native coverage (v0.6.0): hierarchy, transforms, materials, UVs/vertex colors,
-cameras, lights, **Catmull-Clark subdivision**, **curves** (4-sided tube,
-radius cap, duplicate dedupe), **PointInstancer** (prototype bake + instance
-transforms), **xform + mesh-point animation**, **per-frame subdivided animation**,
+Native coverage (v0.7.0): hierarchy, transforms, materials, UVs/vertex colors,
+cameras, lights, **Catmull-Clark subdivision**, **curves** (BasisCurves linear
+polylines plus cubic Bezier / B-spline / Catmull-Rom evaluation, periodic wrap,
+per-point/per-curve widths; non-rational NURBS via de Boor; 12-sided tubes by
+default), **PointInstancer** (prototype bake + instance transforms),
+**xform + mesh-point animation**, **per-frame subdivided animation**,
 **UsdSkel** (baked per frame via pxr `ComputeSkinnedPoints`, so skinned
 assets deform correctly), **blend shapes** (`UsdSkelBlendShapeQuery`:
 `skel:blendShapeTargets` + animated `blendShapeWeights`, applied to the cage
@@ -120,6 +122,12 @@ driven by any `UsdPrimvarReader_float3` primvar (not just `displayColor`),
 texture UV-set selection via `UsdPrimvarReader_float2.varname`, and
 `UsdTransform2d` (scale/rotate/translate) baked into the entry's UVs.
 PointInstancer/curve/animation/skinning/subset no longer trigger any fallback.
+
+Curve knobs / report: `NATRON_USD_CURVE_SIDES` (3..16, default 12) sets the
+tube cross-section and `NATRON_USD_CURVE_SEGMENTS` (1..32, default 8) the
+samples per cubic span. The `--report` JSON now records `curvePrims`,
+`curveControlPoints`, `curveOutputPoints`, `curveSides` and
+`curveSegmentsPerSpan` so tessellation error is observable.
 
 - Build: `powershell -File Natron/tools/usdhelper/native/build-msvc.ps1`
   (set `OPENUSD_SRC`/`TBB_INCLUDE` to reuse downloads). Output:
@@ -138,6 +146,11 @@ PointInstancer/curve/animation/skinning/subset no longer trigger any fallback.
   parent env; standalone runs must set it (and `ARCH_AVOID_JIT=1` to get a crash
   report instead of an OpenUSD `ArchDebuggerAttach` trap if plugins are missing).
 - Skinned curves are tessellated but not skinned (only Mesh UsdSkel is baked).
+- Curves are tubular approximations: cubic bases are evaluated (not just the
+  control polygon), but the cross-section is an n-gon (default 12) rather than
+  a true circular/ribbon profile, widths are interpolated linearly along each
+  span, and NURBS are non-rational (no weights). Periodic cubic wrap is
+  supported; periodic NURBS falls back to the control polyline.
 - Deeper UsdShade: the UV set and `UsdTransform2d` are baked into each mesh
   entry's UVs. The transform comes from the **diffuse** texture input; a map
   with a different UV set/transform (opacity/MR/normal) reuses those baked UVs.
@@ -153,7 +166,7 @@ PointInstancer/curve/animation/skinning/subset no longer trigger any fallback.
   `SkelRoot` weight animation is not applied); blend-shape normal offsets and
   inbetween non-point channels are not carried.
 - Set `NATRON_USD_NATIVE_TRACE=1` to print `[trace]` timing marks (main,
-  stage open/opened) from the native helper — useful when diagnosing slow or
+  stage open/opened) from the native helper â€” useful when diagnosing slow or
   hung USD opens.
 
 ## Subdivision surfaces (2026-12-08)
@@ -173,7 +186,7 @@ then subdivided), so their `anim.points` carry refined vertex counts. The
 earlier Python helper skipped point animation on subdivided meshes; native does
 the correct per-frame refinement.
 
-**Skinned subdivision surfaces use the correct deformer order: subdivide →
+**Skinned subdivision surfaces use the correct deformer order: subdivide â†’
 skin.** The unskinned cage is refined (positions + a dense per-joint weight
 channel, same Catmull-Clark topology), each refined vertex keeps its top-4
 subdivided influences, and LBS is applied to the refined vertices. Skinning the
@@ -188,9 +201,9 @@ while barbershop/elephant/classroom/Kitchen_set refine normally).
 
 Note: the wheel's `usd_ms.dll` resolves its plugin search path at DLL-load time,
 so `PXR_PLUGINPATH_NAME` must point at `python/Lib/site-packages/pxr/pluginfo`
-**before** the helper process starts — both the C++ importer (`runNativeHelper`)
+**before** the helper process starts â€” both the C++ importer (`runNativeHelper`)
 and the Python helper's `_try_native` set it in the parent env. Running the exe
-standalone without that env var fails with "Failed to find the plugInfo.json …
+standalone without that env var fails with "Failed to find the plugInfo.json â€¦
 for ArDefaultResolver" (OpenUSD traps into `ArchDebuggerAttach`).
 
 ## v1 limits
@@ -226,10 +239,11 @@ slab). Set `NATRON_USD_KEEP_GUIDES=1` to keep them.
 
 - Only a real `emissiveColor` value enables emission (a `None` from an
   unauthored/connected input previously produced white emission on every
-  material â€” the "classroom renders white" bug).
+  material Ã¢â‚¬â€ the "classroom renders white" bug).
 - `GetConnectedSource()` is normalized to `UsdShade.Shader` (newer `pxr`
   returns a `ConnectableAPI`), restoring texture-map resolution.
 - `inputs:normal` accepts only real normal-map filenames; classroom wires
   AO/albedo images there.
 - The `.usdarc` cache key includes the helper script's size/mtime, so upgrading
   the helper invalidates stale archives.
+

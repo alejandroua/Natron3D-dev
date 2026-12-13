@@ -223,6 +223,9 @@ authored, matching the tinyusdz `listUsdSceneObjects` leg.
 Xform + mesh-point animation samplers are carried (absolute-time seconds); the
 neutral evaluator interpolates them. UsdSkel skinning/blend shapes are baked to
 per-frame points by the helper (see above). Not carried: topology animation,
-animated instancer transforms, inbetween shapes' non-point channels. Curves are
-tessellated to 4-sided tubes; deeper `UsdShade` deferred. See
+animated instancer transforms, inbetween shapes' non-point channels. Native
+curves evaluate their basis (linear, cubic Bezier/B-spline/Catmull-Rom, periodic
+wrap, non-rational NURBS via de Boor) into `NATRON_USD_CURVE_SIDES`-sided tubes
+(default 12) with `NATRON_USD_CURVE_SEGMENTS` samples per cubic span; widths
+interpolate linearly along each span; deeper `UsdShade` deferred. See
 `Engine/Dev/OPENUSD-SCOPE.md`.
