@@ -37,6 +37,29 @@ instances) and still hits `std::bad_alloc`; hierarchy mode (`outputSingleMesh`
 OFF) loads fine. That merged-instance blow-up is pre-existing and unrelated to
 the reader change.
 
+**Milestone 3 done (2026-12-14): streamed archive + async GUI load.** The
+helper can now write the neutral archive to **stdout** (`--stdout`); on a cold
+load the engine reads it over an anonymous pipe into memory (no intermediate
+`.usdarc` write on the load path), parses it, and persists the cache from a
+background thread for later warm loads (`natron_usd_*.usdarc`). In the GUI the
+USD load is **non-blocking**: `loadGeoFromFile` starts a background prefetch
+(helper + cache write) and returns immediately, keeping the previous geometry;
+a 150 ms QTimer adopts the cached archive when ready (`NATRON_USD_ASYNC_LOAD=0`
+disables; headless/script runs stay synchronous because there is no event
+loop). Measured this box, MooreLane (hierarchy mode):
+
+| Phase | Before | Now |
+|---|---|---|
+| cold open (helper + parse, no cache) | 3.51 s | **2.83 s** (streamed, `helper-run` 2.67 s, `parse-total` 0.16 s) |
+| warm open (cached `.usdarc`, in-process reload) | 0.32 s | **0.37 s** (mmap parse 0.32 s + reload trigger) |
+| GUI `filename` setValue (async prefetch) | blocks ~3.5 s | **0.002 s**, geometry adopts when ready |
+
+The old direct file write path remains as a fallback (`--out`) for tools. The
+async prefetch keeps previous geometry until adoption; parse failure surfaces
+as a persistent message. Note: the default single-mesh mode still flattens every
+PointInstancer instance (MooreLane ≈ 145k instances) and hits `std::bad_alloc`;
+hierarchy mode loads fine. That merged-instance blow-up is pre-existing.
+
 **Milestone 3 (partial, 2026-12-07):** the neutral-archive mesh decode now runs
 on a thread pool (up to 8 workers for large archives; independent `meshes[]`
 entries are decoded in parallel, with the GUI progress callback pumped from the

@@ -1,4 +1,4 @@
-﻿/* ***** BEGIN LICENSE BLOCK *****
+/* ***** BEGIN LICENSE BLOCK *****
  * This file is part of Natron <https://natrongithub.github.io/>,
  * (C) 2018-2023 The Natron developers
  *
@@ -24,6 +24,9 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <memory>
+#include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -183,6 +186,24 @@ cleanupArchiveCache(const std::string& keepPath)
         e.path = tempDir() + "/" + fd.cFileName;
         e.size = ((unsigned long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
         e.time = fd.ftLastWriteTime;
+        const std::string tmpName(fd.cFileName);
+        if (tmpName.find(".part.usdarc") != std::string::npos ||
+            tmpName.find(".prefetch.usdarc") != std::string::npos) {
+            // An abandoned background cache write (process exited mid-write).
+            // Remove it once it is safely stale.
+            FILETIME nowFt;
+            GetSystemTimeAsFileTime(&nowFt);
+            const unsigned long long now100 =
+                ((unsigned long long)nowFt.dwHighDateTime << 32) |
+                nowFt.dwLowDateTime;
+            const unsigned long long file100 =
+                ((unsigned long long)e.time.dwHighDateTime << 32) |
+                e.time.dwLowDateTime;
+            if (now100 > file100 + 6000000000ULL) {  // 10 minutes
+                std::remove(e.path.c_str());
+                continue;
+            }
+        }
         if (normalizeCachePath(e.path) == keep) continue;
         ents.push_back(e);
     } while (FindNextFileA(h, &fd));
@@ -364,6 +385,202 @@ runNativeHelper(const std::string& native,
                             " > " + quote(logPath) + " 2>&1";
     return std::system(cmd.c_str());
 #endif
+}
+
+
+// Like runNativeHelper, but the helper writes the neutral archive to stdout
+// (`--stdout`); the bytes are captured in memory so no intermediate .usdarc is
+// written on the cold path. Cancellation terminates the child.
+int
+runNativeHelperStream(const std::string& native,
+                      const std::string& src,
+                      std::vector<unsigned char>& out,
+                      const std::string& logPath,
+                      const std::function<bool(double)>* progress = nullptr)
+{
+#ifdef _WIN32
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = NULL;
+    sa.bInheritHandle = TRUE;
+    HANDLE rd = INVALID_HANDLE_VALUE, wr = INVALID_HANDLE_VALUE;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return -1;
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    HANDLE hlog = CreateFileA(logPath.c_str(), GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hlog == INVALID_HANDLE_VALUE) {
+        CloseHandle(rd);
+        CloseHandle(wr);
+        return -1;
+    }
+    STARTUPINFOA si;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = wr;
+    si.hStdError = hlog;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+
+    std::string cmdLine = quote(native) + " --input " + quote(src) +
+                          " --stdout";
+    std::vector<char> cmd(cmdLine.begin(), cmdLine.end());
+    cmd.push_back('\0');
+
+    const char* oldPluginPath = std::getenv("PXR_PLUGINPATH_NAME");
+    const std::string savedPluginPath = oldPluginPath ? oldPluginPath : "";
+    const std::size_t slash = native.find_last_of("/\\");
+    if (slash != std::string::npos) {
+        const std::string dir = native.substr(0, slash);
+        const std::string plug = dir + "/python/Lib/site-packages/pxr/pluginfo";
+        _putenv_s("PXR_PLUGINPATH_NAME", plug.c_str());
+    }
+
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&pi, sizeof(pi));
+    const BOOL ok = CreateProcessA(native.c_str(), cmd.data(), NULL, NULL, TRUE,
+                                   CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    _putenv_s("PXR_PLUGINPATH_NAME", savedPluginPath.c_str());
+    CloseHandle(wr);
+    int rc = -1;
+    if (ok) {
+        bool cancelled = false;
+        DWORD exitCode = 1;
+        std::vector<unsigned char> chunk(1u << 20);
+        // Wait for the helper's first byte (it emits the header after the
+        // conversion) so cancellation stays responsive; afterwards read at
+        // full pipe bandwidth with blocking reads.
+        for (;;) {
+            DWORD avail = 0;
+            if (!PeekNamedPipe(rd, NULL, 0, NULL, &avail, NULL)) break;
+            if (avail > 0) break;
+            if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) break;
+            if (progress && !(*progress)(0.05)) {
+                cancelled = true;
+                TerminateProcess(pi.hProcess, 1);
+                break;
+            }
+            Sleep(20);
+        }
+        auto readExact = [&](unsigned char* dst, DWORD n) -> DWORD {
+            DWORD total = 0;
+            while (total < n && !cancelled) {
+                DWORD got = 0;
+                if (!ReadFile(rd, dst + total, n - total, &got, NULL) ||
+                    got == 0) {
+                    break;
+                }
+                total += got;
+                if (progress && !(*progress)(0.05)) cancelled = true;
+            }
+            return total;
+        };
+        if (!cancelled) {
+            unsigned char hdr[16];
+            if (readExact(hdr, 16) == 16 &&
+                std::memcmp(hdr, "USDARC1\n", 8) == 0) {
+                std::uint64_t jlen = 0;
+                std::memcpy(&jlen, hdr + 8, sizeof(jlen));
+                out.insert(out.end(), hdr, hdr + 16);
+                if (jlen > 0 && jlen < (512ull << 20)) {
+                    const std::size_t pos = out.size();
+                    out.resize(pos + (std::size_t)jlen);
+                    const DWORD jn = readExact(out.data() + pos, (DWORD)jlen);
+                    if (jn != (DWORD)jlen) {
+                        out.clear();
+                    } else {
+                        std::size_t bodyBytes = 0;
+                        try {
+                            json jm = json::parse(out.begin() + 16, out.end());
+                            auto it = jm.find("bufferBytes");
+                            if (it != jm.end() && it->is_number())
+                                bodyBytes = (std::size_t)it->get<double>();
+                        } catch (...) {
+                        }
+                        if (bodyBytes > 0)
+                            out.reserve(out.size() + bodyBytes);
+                    }
+                }
+            } else {
+                out.clear();
+            }
+        }
+        while (!cancelled) {
+            DWORD got = 0;
+            if (!ReadFile(rd, chunk.data(), (DWORD)chunk.size(), &got, NULL) ||
+                got == 0) {
+                break;
+            }
+            out.insert(out.end(), chunk.data(), chunk.data() + got);
+            if (progress && !(*progress)(0.05)) {
+                cancelled = true;
+                TerminateProcess(pi.hProcess, 1);
+                break;
+            }
+        }
+        WaitForSingleObject(pi.hProcess, cancelled ? 2000 : INFINITE);
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+        rc = cancelled ? -2 : (int)exitCode;
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+    }
+    CloseHandle(rd);
+    CloseHandle(hlog);
+    return rc;
+#else
+    const std::string cmd = quote(native) + " --input " + quote(src) +
+                            " --stdout 2> " + quote(logPath);
+    FILE* p = popen(cmd.c_str(), "r");
+    if (!p) return -1;
+    unsigned char chunk[1 << 20];
+    bool cancelled = false;
+    for (;;) {
+        const std::size_t got = std::fread(chunk, 1, sizeof(chunk), p);
+        if (got) out.insert(out.end(), chunk, chunk + got);
+        if (got == 0) break;
+        if (progress && !(*progress)(0.05)) {
+            cancelled = true;
+            break;
+        }
+    }
+    const int st = NATRON_PCLOSE(p);
+    if (cancelled) return -2;
+    return st;
+#endif
+}
+
+// Persist a streamed archive for later (warm) loads without blocking the
+// current load: write a temp file, then atomically replace the cache path.
+void
+scheduleArchiveCacheWrite(const std::string& path,
+                          std::shared_ptr<std::vector<unsigned char> > buf)
+{
+    if (!buf || buf->empty()) return;
+    struct stat st;
+    if (stat(path.c_str(), &st) == 0) return;
+    static std::atomic<unsigned> seq(0);
+    std::string tmp = path;
+    const std::size_t dot = tmp.find_last_of('.');
+    if (dot != std::string::npos) tmp.insert(dot, "." + std::to_string(++seq) + ".part");
+    else tmp += ".part";
+    try {
+        std::thread([path, tmp, buf]() {
+            FILE* f = std::fopen(tmp.c_str(), "wb");
+            if (!f) return;
+            const std::size_t n = std::fwrite(buf->data(), 1, buf->size(), f);
+            std::fclose(f);
+            if (n != buf->size()) {
+                std::remove(tmp.c_str());
+                return;
+            }
+#ifdef _WIN32
+            MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+#else
+            std::rename(tmp.c_str(), path.c_str());
+#endif
+        }).detach();
+    } catch (...) {
+    }
 }
 
 std::size_t
@@ -642,11 +859,13 @@ usdOpenUsdHelperEnabled()
 }
 
 GeoArchiveResult
-loadUsdNeutralArchive(const std::string& neutralPath, std::string& err,
-                      const std::function<bool(double)>* progress)
+parseUsdNeutralArchive(const unsigned char* fileData, std::size_t fileSize,
+                       const std::string& label, std::string& err,
+                       const std::function<bool(double)>* progress)
 {
     GeoArchiveResult result;
     err.clear();
+    (void)label;
 
     auto report = [progress](double t) -> bool {
         return !progress || (*progress)(t);
@@ -662,38 +881,6 @@ loadUsdNeutralArchive(const std::string& neutralPath, std::string& err,
         std::fprintf(stderr, "[GEOIO] neutral %-12s %.3fs\n", what, d.count());
     };
     stamp("begin");
-
-    std::ifstream in;
-    MappedFile mapping;
-    std::vector<unsigned char> fallback;
-    const unsigned char* fileData = nullptr;
-    std::size_t fileSize = 0;
-    if (!envTruthy("NATRON_USD_NO_MMAP") && mapping.open(neutralPath)) {
-        fileData = mapping.data();
-        fileSize = mapping.size();
-    } else {
-        in.open(neutralPath.c_str(), std::ios::binary);
-        if (!in) {
-            err = "cannot open neutral archive " + neutralPath;
-            return result;
-        }
-        in.seekg(0, std::ios::end);
-        const std::streamoff endPos = in.tellg();
-        if (endPos <= 16) {
-            err = "truncated neutral archive header";
-            return result;
-        }
-        in.seekg(0, std::ios::beg);
-        fallback.resize((std::size_t)endPos);
-        in.read(reinterpret_cast<char*>(fallback.data()),
-                (std::streamsize)fallback.size());
-        if (!in) {
-            err = "cannot read neutral archive " + neutralPath;
-            return result;
-        }
-        fileData = fallback.data();
-        fileSize = fallback.size();
-    }
 
     if (fileSize < 16 || std::memcmp(fileData, "USDARC1\n", 8) != 0) {
         err = "bad neutral archive magic";
@@ -1034,6 +1221,47 @@ fillFloatArray(const json& o, const char* k, float* out, int n)
 
 } // namespace
 
+
+GeoArchiveResult
+loadUsdNeutralArchive(const std::string& neutralPath, std::string& err,
+                      const std::function<bool(double)>* progress)
+{
+    MappedFile mapping;
+    if (!envTruthy("NATRON_USD_NO_MMAP") && mapping.open(neutralPath)) {
+        return parseUsdNeutralArchive(mapping.data(), mapping.size(),
+                                      neutralPath, err, progress);
+    }
+    std::ifstream in(neutralPath.c_str(), std::ios::binary);
+    GeoArchiveResult failed;
+    if (!in) {
+        err = "cannot open neutral archive " + neutralPath;
+        return failed;
+    }
+    in.seekg(0, std::ios::end);
+    const std::streamoff endPos = in.tellg();
+    if (endPos <= 16) {
+        err = "truncated neutral archive header";
+        return failed;
+    }
+    in.seekg(0, std::ios::beg);
+    std::vector<unsigned char> buf((std::size_t)endPos);
+    in.read(reinterpret_cast<char*>(buf.data()), (std::streamsize)buf.size());
+    if (!in) {
+        err = "cannot read neutral archive " + neutralPath;
+        return failed;
+    }
+    return parseUsdNeutralArchive(buf.data(), buf.size(), neutralPath, err,
+                                  progress);
+}
+
+GeoArchiveResult
+loadUsdNeutralArchiveFromMemory(const unsigned char* data, std::size_t size,
+                                std::string& err,
+                                const std::function<bool(double)>* progress)
+{
+    return parseUsdNeutralArchive(data, size, "<stream>", err, progress);
+}
+
 bool
 listUsdSceneObjectsViaHelper(const std::string& sourcePath,
                              std::vector<GeoArchiveCameraData>* cameras,
@@ -1147,96 +1375,84 @@ loadUsdArchiveViaOpenUsdHelper(const std::string& sourcePath, std::string& err,
         cacheKey(sourcePath, script, native) + ".usdarc";
     const std::string logPath = outPath + ".log";
 
-    // Reuse the archive for this exact source + helper version (repeated
-    // loads / sequences skip the helper process entirely). A cancelled or
-    // failed run removes its partial file, so existence means complete.
-    struct stat st;
-    const bool haveArchive = (stat(outPath.c_str(), &st) == 0);
-    bool wroteArchive = false;
-
-    auto runOnce = [&](void) -> int {
-        int rc = runNativeHelper(native, sourcePath, outPath, logPath, progress);
-        wroteArchive = true;
-        if (rc == 0) {
-            cleanupArchiveCache(outPath);
-            return 0;
-        }
-        std::remove(outPath.c_str());
-        return rc;
+    const bool dbgUsd = (std::getenv("NATRON_DEBUG_GEOIO") != NULL);
+    auto dumpHelperLog = [&]() {
+        if (!dbgUsd) return;
+        std::ifstream lf(logPath.c_str(), std::ios::binary);
+        if (!lf) return;
+        std::string log((std::istreambuf_iterator<char>(lf)),
+                        std::istreambuf_iterator<char>());
+        if (!log.empty())
+            std::fprintf(stderr, "[GEOIO] OpenUSD helper: %s\n", log.c_str());
     };
 
-    const bool dbgUsd = (std::getenv("NATRON_DEBUG_GEOIO") != NULL);
+    struct stat st;
+    const bool haveArchive = (stat(outPath.c_str(), &st) == 0);
+    if (haveArchive) {
+        const std::chrono::steady_clock::time_point tParse =
+            std::chrono::steady_clock::now();
+        result = loadUsdNeutralArchive(outPath, err, progress);
+        if (dbgUsd) {
+            const std::chrono::duration<double> dp =
+                std::chrono::steady_clock::now() - tParse;
+            std::fprintf(stderr,
+                         "[GEOIO] usd parse-total %.3fs (cached=1)\n",
+                         dp.count());
+        }
+        if (result.ok) return result;
+        if (err == "cancelled") return result;
+        // Corrupt/stale cache: drop it and stream a fresh archive below.
+        std::remove(outPath.c_str());
+    }
+
+    // Cold path: stream the archive over a pipe instead of writing a temp
+    // file, so the helper's 922 MB write is off the load path. The buffer is
+    // persisted in the background for later (warm) loads.
+    std::shared_ptr<std::vector<unsigned char> > buffer =
+        std::make_shared<std::vector<unsigned char> >();
     const std::chrono::steady_clock::time_point tHelper =
         std::chrono::steady_clock::now();
-    if (!haveArchive) {
-        const int rc = runOnce();
-        if (dbgUsd) {
-            const std::chrono::duration<double> dh =
-                std::chrono::steady_clock::now() - tHelper;
-            std::fprintf(stderr, "[GEOIO] usd helper-run %.3fs\n", dh.count());
-        }
-        if (rc != 0) {
-            if (rc == -2) {
-                err = "cancelled";
-                return result;
-            }
-            err = "OpenUSD helper failed (exit " + std::to_string(rc) + ")";
-            std::ifstream lf(logPath.c_str(), std::ios::binary);
-            if (lf) {
-                std::string log((std::istreambuf_iterator<char>(lf)),
-                                std::istreambuf_iterator<char>());
-                std::size_t nl = log.find_last_not_of(" \t\r\n");
-                if (nl != std::string::npos) err += ": " + log.substr(0, nl + 1);
-            }
+    const int rc = runNativeHelperStream(native, sourcePath, *buffer, logPath,
+                                         progress);
+    if (dbgUsd) {
+        const std::chrono::duration<double> dh =
+            std::chrono::steady_clock::now() - tHelper;
+        std::fprintf(stderr, "[GEOIO] usd helper-run %.3fs\n", dh.count());
+    }
+    if (rc != 0) {
+        if (rc == -2) {
+            err = "cancelled";
             return result;
         }
-        if (std::getenv("NATRON_DEBUG_GEOIO")) {
-            std::ifstream lf(logPath.c_str(), std::ios::binary);
-            if (lf) {
-                std::string log((std::istreambuf_iterator<char>(lf)),
-                                std::istreambuf_iterator<char>());
-                if (!log.empty()) {
-                    std::fprintf(stderr, "[GEOIO] OpenUSD helper: %s\n", log.c_str());
-                }
-            }
+        err = "OpenUSD helper failed (exit " + std::to_string(rc) + ")";
+        std::ifstream lf(logPath.c_str(), std::ios::binary);
+        if (lf) {
+            std::string log((std::istreambuf_iterator<char>(lf)),
+                            std::istreambuf_iterator<char>());
+            std::size_t nl = log.find_last_not_of(" \t\r\n");
+            if (nl != std::string::npos) err += ": " + log.substr(0, nl + 1);
         }
+        return result;
     }
+    dumpHelperLog();
 
     const std::chrono::steady_clock::time_point tParse =
         std::chrono::steady_clock::now();
-    result = loadUsdNeutralArchive(outPath, err, progress);
+    result = loadUsdNeutralArchiveFromMemory(buffer->data(), buffer->size(),
+                                             err, progress);
     if (dbgUsd) {
         const std::chrono::duration<double> dp =
             std::chrono::steady_clock::now() - tParse;
-        std::fprintf(stderr, "[GEOIO] usd parse-total %.3fs (cached=%d)\n",
-                     dp.count(), haveArchive ? 1 : 0);
+        std::fprintf(stderr, "[GEOIO] usd parse-total %.3fs (cached=0, "
+                             "streamed=%zu MB)\n",
+                     dp.count(), buffer->size() >> 20);
     }
-    if (!result.ok) {
-        if (err == "cancelled") {
-            if (wroteArchive) std::remove(outPath.c_str());
-            return result;
-        }
-        // A cached archive from an older/incomplete run: drop it and retry the
-        // helper once before giving up.
-        if (haveArchive) {
-            std::remove(outPath.c_str());
-            const int rc = runOnce();
-            if (rc != 0) {
-                if (rc == -2) {
-                    err = "cancelled";
-                    return result;
-                }
-                err = "OpenUSD helper failed (exit " + std::to_string(rc) + ")";
-                return result;
-            }
-            result = loadUsdNeutralArchive(outPath, err, progress);
-            if (!result.ok && err == "cancelled") {
-                std::remove(outPath.c_str());
-                return result;
-            }
-        }
+    if (result.ok) {
+        scheduleArchiveCacheWrite(outPath, buffer);
+        cleanupArchiveCache(outPath);
+    } else if (err.empty()) {
+        err = "OpenUSD helper produced no archive";
     }
-    if (!result.ok && err.empty()) err = "OpenUSD helper produced no archive";
     return result;
 }
 
@@ -1323,6 +1539,128 @@ evaluateUsdNeutralArchiveFrame(const GeoArchiveResult& data, double srcTime,
         bumpMeshVersion(*dm);
         out.deformed[m] = dm;
     }
+    return true;
+}
+
+namespace {
+
+struct UsdPrefetchState
+{
+    bool done = false;
+    bool failed = false;
+    std::string err;
+};
+
+std::mutex g_usdPrefetchMutex;
+std::map<std::string, UsdPrefetchState> g_usdPrefetch;
+
+} // namespace
+
+bool
+usdArchiveCacheExists(const std::string& sourcePath)
+{
+    std::string py, script, native;
+    resolveHelperPaths(py, script);
+    resolveNativeHelper(native);
+    if (native.empty()) return false;
+    const std::string outPath = tempDir() + "/natron_usd_" +
+        cacheKey(sourcePath, script, native) + ".usdarc";
+    struct stat st;
+    return stat(outPath.c_str(), &st) == 0;
+}
+
+void
+usdPrefetchArchive(const std::string& sourcePath)
+{
+    std::string py, script, native;
+    resolveHelperPaths(py, script);
+    resolveNativeHelper(native);
+    if (native.empty()) return;
+    const std::string outPath = tempDir() + "/natron_usd_" +
+        cacheKey(sourcePath, script, native) + ".usdarc";
+    struct stat st;
+    if (stat(outPath.c_str(), &st) == 0) {
+        std::lock_guard<std::mutex> lk(g_usdPrefetchMutex);
+        UsdPrefetchState s;
+        s.done = true;
+        g_usdPrefetch[sourcePath] = s;
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_usdPrefetchMutex);
+        std::map<std::string, UsdPrefetchState>::iterator it =
+            g_usdPrefetch.find(sourcePath);
+        if (it != g_usdPrefetch.end() && !it->second.done &&
+            !it->second.failed) {
+            return;
+        }
+        g_usdPrefetch[sourcePath] = UsdPrefetchState();
+    }
+    try {
+        std::thread([sourcePath, outPath, native]() {
+            UsdPrefetchState s;
+            std::vector<unsigned char> buf;
+            const std::string logPath = outPath + ".log";
+            const int rc = runNativeHelperStream(native, sourcePath, buf,
+                                                 logPath, nullptr);
+            if (rc == 0 && !buf.empty()) {
+                const std::string tmpPath = outPath + ".prefetch.usdarc";
+                FILE* f = std::fopen(tmpPath.c_str(), "wb");
+                bool wrote = false;
+                if (f) {
+                    wrote = (std::fwrite(buf.data(), 1, buf.size(), f) ==
+                             buf.size());
+                    std::fclose(f);
+                }
+                if (wrote) {
+#ifdef _WIN32
+                    MoveFileExA(tmpPath.c_str(), outPath.c_str(),
+                                MOVEFILE_REPLACE_EXISTING);
+#else
+                    std::rename(tmpPath.c_str(), outPath.c_str());
+#endif
+                    cleanupArchiveCache(outPath);
+                    s.done = true;
+                } else {
+                    std::remove(tmpPath.c_str());
+                    s.failed = true;
+                    s.err = "cannot write OpenUSD archive cache";
+                }
+            } else {
+                s.failed = true;
+                s.err = "OpenUSD helper failed (exit " +
+                        std::to_string(rc) + ")";
+            }
+            std::lock_guard<std::mutex> lk(g_usdPrefetchMutex);
+            g_usdPrefetch[sourcePath] = s;
+        }).detach();
+    } catch (...) {
+        std::lock_guard<std::mutex> lk(g_usdPrefetchMutex);
+        UsdPrefetchState s;
+        s.failed = true;
+        s.err = "cannot start OpenUSD prefetch";
+        g_usdPrefetch[sourcePath] = s;
+    }
+}
+
+bool
+usdPrefetchStatus(const std::string& sourcePath, bool& done, bool& failed,
+                  std::string& err)
+{
+    {
+        std::lock_guard<std::mutex> lk(g_usdPrefetchMutex);
+        std::map<std::string, UsdPrefetchState>::const_iterator it =
+            g_usdPrefetch.find(sourcePath);
+        if (it != g_usdPrefetch.end()) {
+            done = it->second.done;
+            failed = it->second.failed;
+            err = it->second.err;
+        } else {
+            done = failed = false;
+            err.clear();
+        }
+    }
+    if (!done && !failed && usdArchiveCacheExists(sourcePath)) done = true;
     return true;
 }
 

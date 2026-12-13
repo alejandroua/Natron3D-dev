@@ -466,6 +466,14 @@ GeoArchiveResult loadUsdNeutralArchive(const std::string& neutralPath,
                                        std::string& err,
                                        const std::function<bool(double)>* progress = nullptr);
 
+/** GUI async USD prefetch: true when the cached .usdarc already exists. */
+bool usdArchiveCacheExists(const std::string& sourcePath);
+/** Start (or join) a background helper run that writes the cache archive. */
+void usdPrefetchArchive(const std::string& sourcePath);
+/** Poll a prefetch: done/failed/err. Returns false when never requested. */
+bool usdPrefetchStatus(const std::string& sourcePath, bool& done, bool& failed,
+                       std::string& err);
+
 // --- USD cameras & lights (ReadGeo "Import Cameras" / "Import Lights") -----
 //
 // A separate read-only pass over the same USD hierarchy that collects the

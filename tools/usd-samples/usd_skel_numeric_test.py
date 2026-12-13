@@ -126,6 +126,18 @@ def newest_archive(match):
     return best
 
 
+def wait_archive(match, timeout=30.0):
+    # The cold load streams the archive and persists the cache in the
+    # background; give the writer a moment to land.
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        found = newest_archive(match)
+        if found:
+            return found
+        time.sleep(0.15)
+    return None
+
+
 def load_readgeo(path, tag, wait=180.0):
     geo = app.createNode("fr.inria.built-in.ReadGeo")
     geo.setScriptName("skel_" + tag)
@@ -177,7 +189,7 @@ def check_fixture(name, ref_entry):
     if "| USD" not in info:
         fail(name, "ReadGeo parse failed: %r" % info)
         return
-    found = newest_archive(lambda s: s.replace("\\", "/").endswith(name))
+    found = wait_archive(lambda s: s.replace("\\", "/").endswith(name))
     if not found:
         fail(name, "no neutral archive found for %s" % name)
         return
@@ -255,7 +267,7 @@ def check_walk(ref_entry):
     if "| USD" not in info:
         fail("walk", "ReadGeo parse failed: %r" % info)
         return
-    found = newest_archive(
+    found = wait_archive(
         lambda s: s.replace("\\", "/").endswith("HumanFemale.walk.usd"))
     if not found:
         fail("walk", "no neutral archive found")
@@ -266,7 +278,8 @@ def check_walk(ref_entry):
     version = str(gen.get("version", "")) if isinstance(gen, dict) else str(gen)
     if not (version.startswith("0.4") or version.startswith("0.5") or
             version.startswith("0.6") or
-            version.startswith("0.7")):
+            version.startswith("0.7") or
+            version.startswith("0.8")):
         fail("walk", "native helper generator %r (expected >= 0.4)" % version)
         return
 
@@ -388,4 +401,5 @@ def main():
 
 
 main()
+
 

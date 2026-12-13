@@ -51,6 +51,8 @@
 #include <vector>
 #ifdef _WIN32
 #include <windows.h>
+#include <io.h>
+#include <fcntl.h>
 #endif
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -79,7 +81,7 @@ struct Buffers {
         return json{{"offset", off}, {"count", count}, {"type", "i32"}};
     }
 
-    void writeTo(std::ofstream& out) const {
+    void writeTo(std::ostream& out) const {
         for (const std::string& c : chunks) out.write(c.data(), (std::streamsize)c.size());
     }
 };
@@ -2595,6 +2597,7 @@ int main(int argc, char** argv) {
     double timeCode = 0.0;
     bool haveTime = false;
     bool showVersion = false;
+    bool streamOut = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -2605,6 +2608,7 @@ int main(int argc, char** argv) {
         if (a == "--input") { if (!next(input)) return 2; }
         else if (a == "--out") { if (!next(output)) return 2; }
         else if (a == "--report") { if (!next(reportPath)) return 2; }
+        else if (a == "--stdout") { streamOut = true; }
         else if (a == "--time") {
             std::string v;
             if (!next(v)) return 2;
@@ -2613,16 +2617,16 @@ int main(int argc, char** argv) {
         } else if (a == "--version") {
             showVersion = true;
         } else if (a == "--help" || a == "-h") {
-            std::cout << "usdhelper_native --input <usd> --out <usdarc> [--time <tc>] [--report <json>]\n";
+            std::cout << "usdhelper_native --input <usd> --out <usdarc> [--time <tc>] [--report <json>] [--stdout]\n";
             return 0;
         }
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.7.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.8.0  usd 26.11\n";
         return 0;
     }
-    if (input.empty() || output.empty()) {
+    if (input.empty() || (output.empty() && !streamOut)) {
         std::cerr << "usdhelper_native: --input and --out are required\n";
         return 2;
     }
@@ -2750,7 +2754,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.7.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.8.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;
@@ -2763,6 +2767,7 @@ int main(int argc, char** argv) {
     manifest["animTimeBegin"] = animBegin;
     manifest["animTimeEnd"] = animEnd;
     manifest["reverseWinding"] = false;
+    manifest["bufferBytes"] = em.buffers.size;
     manifest["nodes"] = em.nodes;
     manifest["meshes"] = em.meshes;
     manifest["materials"] = em.materials;
@@ -2772,22 +2777,38 @@ int main(int argc, char** argv) {
     manifest["lights"] = em.lights;
 
     const std::string blob = manifest.dump();
-    std::ofstream out(output, std::ios::binary | std::ios::trunc);
-    if (!out) {
-        std::cerr << "usdhelper_native: cannot write " << output << "\n";
-        return 4;
-    }
     const char magic[8] = {'U','S','D','A','R','C','1','\n'};
-    out.write(magic, 8);
     const std::uint64_t jsonLen = (std::uint64_t)blob.size();
-    out.write(reinterpret_cast<const char*>(&jsonLen), 8);
-    out.write(blob.data(), (std::streamsize)blob.size());
-    em.buffers.writeTo(out);
-    out.close();
-    if (!out) {
-        std::remove(output.c_str());
-        std::cerr << "usdhelper_native: write failed\n";
-        return 4;
+    if (streamOut) {
+#ifdef _WIN32
+        _setmode(_fileno(stdout), _O_BINARY);
+#endif
+        std::ostream& out = std::cout;
+        out.write(magic, 8);
+        out.write(reinterpret_cast<const char*>(&jsonLen), 8);
+        out.write(blob.data(), (std::streamsize)blob.size());
+        em.buffers.writeTo(out);
+        out.flush();
+        if (!out) {
+            std::cerr << "usdhelper_native: stdout write failed\n";
+            return 4;
+        }
+    } else {
+        std::ofstream out(output, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            std::cerr << "usdhelper_native: cannot write " << output << "\n";
+            return 4;
+        }
+        out.write(magic, 8);
+        out.write(reinterpret_cast<const char*>(&jsonLen), 8);
+        out.write(blob.data(), (std::streamsize)blob.size());
+        em.buffers.writeTo(out);
+        out.close();
+        if (!out) {
+            std::remove(output.c_str());
+            std::cerr << "usdhelper_native: write failed\n";
+            return 4;
+        }
     }
 
     const auto t1 = std::chrono::steady_clock::now();
@@ -2831,6 +2852,8 @@ int main(int argc, char** argv) {
     std::cerr << "usdhelper_native: " << input << " -> " << output << "  " << stats.dump() << "\n";
     return 0;
 }
+
+
 
 
 

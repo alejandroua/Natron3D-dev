@@ -284,6 +284,11 @@ private:
     // per mesh part) and publishes the initial mesh; per-frame fetches go
     // through buildSceneMesh().
     void loadSceneGeo(const std::string& path, const std::function<bool(double)>* progress = nullptr);
+    // GUI-only async USD prefetch: the helper archive is produced on a worker
+    // and adopted by a timer once the cache is ready, so the caller returns
+    // immediately and the previous geometry stays visible meanwhile.
+    bool asyncUsdEnabled(const std::string& path) const;
+    void pollAsyncPrefetch();
     // Object-hierarchy (multi-emit) loader: the ReadGeoArchive::loadArchiveFile
     // behavior onto ReadGeo's own state (rt / visible / entryMaterials /
     // seqRt under _meshMutex — the caller holds it). The knob-visibility

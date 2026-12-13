@@ -105,7 +105,7 @@ and from `ReadGeo`. Like Blender, `usd_ms.dll` still imports `python314.dll`
 `usdhelper_native.exe`, `usd_ms.dll`, `python314.dll`, `tbb*`, `msvcp140` and the
 `pxr/pluginfo` resources â€” but no `python.exe`/script is used.
 
-Native coverage (v0.7.0): hierarchy, transforms, materials, UVs/vertex colors,
+Native coverage (v0.8.0): hierarchy, transforms, materials, UVs/vertex colors,
 cameras, lights, **Catmull-Clark subdivision**, **curves** (BasisCurves linear
 polylines plus cubic Bezier / B-spline / Catmull-Rom evaluation, periodic wrap,
 per-point/per-curve widths; non-rational NURBS via de Boor; 12-sided tubes by
@@ -122,6 +122,11 @@ driven by any `UsdPrimvarReader_float3` primvar (not just `displayColor`),
 texture UV-set selection via `UsdPrimvarReader_float2.varname`, and
 `UsdTransform2d` (scale/rotate/translate) baked into the entry's UVs.
 PointInstancer/curve/animation/skinning/subset no longer trigger any fallback.
+
+Archive transport: `--out <path>` writes a `.usdarc` file (tool/fallback
+mode); `--stdout` streams the same bytes to stdout instead, which the engine
+uses on cold loads so no intermediate file is written. The engine pipes it into
+memory, parses it, and persists the cache in the background.
 
 Curve knobs / report: `NATRON_USD_CURVE_SIDES` (3..16, default 12) sets the
 tube cross-section and `NATRON_USD_CURVE_SEGMENTS` (1..32, default 8) the

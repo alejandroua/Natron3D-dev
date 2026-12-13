@@ -1,4 +1,4 @@
-# OpenUSD import scope (ReadGeo)
+﻿# OpenUSD import scope (ReadGeo)
 
 _Status: scope started 2026-12-05. Follow-up to the "OpenUSD decision (2026-12-05)" in
 `RESEARCH_GAFFER_REUSE.md` (workspace root). This document scopes the work; it is not the
@@ -34,7 +34,7 @@ implementation. tinyusdz stays frozen as a legacy read-only bridge (see that dec
   OpenUSD path.
 - **Instancing:** PointInstancer is carried as a **native instancer provider** consumed
   by SceneGraph/ScanlineRender/Cycles (decided 2026-12-05), not baked to duplicate meshes.
-- **Start point:** the parity harness already proves the pipeline —
+- **Start point:** the parity harness already proves the pipeline â€”
   `Natron/tools/usd-scene-tests/scripts/flatten_usd.py` runs `pxr` out-of-process under
   Blender and already composes references/payloads, deinstances, bakes time samples,
   resolves inherited material bindings and rewrites texture paths. The production helper
@@ -54,7 +54,7 @@ MSYS2/MinGW Natron build. Options considered (from the strategy note):
 On-machine evidence gathered for this scope (2026-12-05):
 
 - Blender 5.2 ships **OpenUSD 0.26.3** (`pxr`, Python 3.13) and `usd_ms.dll` (47 MB).
-- `usd-core` **26.11** has a **cp314 Windows** wheel (13.7 MB) — matches Natron's bundled
+- `usd-core` **26.11** has a **cp314 Windows** wheel (13.7 MB) â€” matches Natron's bundled
   Python 3.14, so no extra interpreter is required to ship the helper.
 - The harness already runs every `pxr` operation as `blender -b --factory-startup
   --python <script>` (composition, flatten, deinstance, time bake), i.e. the exact
@@ -98,12 +98,12 @@ usdhelper --input <source.usd*> --out <temp.usdc> --time <default|frame> \
 
 - `pxr` opens and composes the full stage, samples at the requested time code,
   deinstances `instanceable` prims, and writes a **self-contained `.usdc`**.
-- `ReadGeoArchiveUsd.cpp` keeps its existing tinyusdz read of that `.usdc` — the frozen
+- `ReadGeoArchiveUsd.cpp` keeps its existing tinyusdz read of that `.usdc` â€” the frozen
   reader is retained purely as the final flatten-parser, exactly as today's harness does.
 - Closes: references/payloads/variants, `instanceable`, time-sampled enums, inherited
   material bindings, absolute/relative texture paths, `metersPerUnit`/`upAxis`
   normalization.
-- Does **not** by itself close PointInstancer, curves, skinning or GeomSubset — those
+- Does **not** by itself close PointInstancer, curves, skinning or GeomSubset â€” those
   must be baked to meshes by the helper (Phase 2) or read natively (Phase 3).
 
 ### Phase 2 output (geometry bakers, still flattened `.usdc`)
@@ -113,7 +113,7 @@ usdhelper --input <source.usd*> --out <temp.usdc> --time <default|frame> \
 - **BasisCurves / Curves / NurbsCurves** -> tessellated `UsdGeom.Mesh` (approximate).
 - **GeomSubset** -> per-subset material splits -> multiple mesh/material entries.
 - **UsdSkel** -> bake per-frame skinned + blend-shape points into meshes (done
-  2026-12-13 in the native helper; see §11.1).
+  2026-12-13 in the native helper; see Â§11.1).
 - Cameras/lights are already imported; the helper keeps them in the flattened output.
 
 ### Phase 3 output (neutral archive)
@@ -210,23 +210,23 @@ with tinyusdz fallback on failure.
 
 Shipped this session (opt-in, tinyusdz fallback intact):
 
-- **`tools/usdhelper/usdhelper.py`** — pxr helper: opens/composes the stage, samples a
+- **`tools/usdhelper/usdhelper.py`** â€” pxr helper: opens/composes the stage, samples a
   time code, deinstances `instanceable`, emits the hierarchy + meshes (per-corner `st`
   and `displayColor`, orientation flip) + `UsdPreviewSurface` materials + **native
   `PointInstancer` records** + cameras/lights metadata; tessellates
   `BasisCurves`/`NurbsCurves` to 4-sided tubes.
-- **`tools/usdhelper/NEUTRAL-ARCHIVE.md`** — `.usdarc` format (magic + JSON manifest +
+- **`tools/usdhelper/NEUTRAL-ARCHIVE.md`** â€” `.usdarc` format (magic + JSON manifest +
   buffers blob).
-- **`Engine/Dev/Scene3D/ReadGeoArchiveUsdNeutral.cpp`** — process launcher
+- **`Engine/Dev/Scene3D/ReadGeoArchiveUsdNeutral.cpp`** â€” process launcher
   (`CreateProcess`, clears inherited `PYTHONHOME/PYTHONPATH`, redirected log) + neutral
   archive parser into `GeoArchiveResult`.
-- **`ReadGeoImport.h/.cpp`** — `GeoArchiveInstancerData`/`GeoArchiveInstancerPrototype`,
+- **`ReadGeoImport.h/.cpp`** â€” `GeoArchiveInstancerData`/`GeoArchiveInstancerPrototype`,
   node `isInstancer`/`instancerIndex`/`isInstancerPrototype`, per-frame
   `instancerTransforms`, and the opt-in dispatch in `GeoArchiveRuntime::loadFile`
   (`NATRON_USD_OPENUSD=1`; fallback to tinyusdz on any failure).
 
 Verified end-to-end (helper enabled): `usd_read_test.py` 17/18 (only the animation leg
-fails — v1 is static); `city` loads 8 prototype meshes + 1 instancer / 40,000 instances;
+fails â€” v1 is static); `city` loads 8 prototype meshes + 1 instancer / 40,000 instances;
 `classroom` 894 meshes (incl. 112 curves) / 609,142 verts single; `humanfemale` 89 parts /
 73,664 verts (exact truth match).
 
@@ -240,7 +240,7 @@ fails — v1 is static); `city` loads 8 prototype meshes + 1 instancer / 40,000 
    draws once per instance (`GeoData::instanceTransforms`); Viewport3D draws prototype
    meshes per instance. Also fixed `tools/usd-scene-tests/scripts/flatten_usd.py`
    erasing PointInstancer arrays (it copied the empty default instead of the time
-   sample). Verified: `city` rig IoU 0.998–0.9998, EV ±0.03, PSNR ~72 dB vs Blender.
+   sample). Verified: `city` rig IoU 0.998â€“0.9998, EV Â±0.03, PSNR ~72 dB vs Blender.
    **Prototype rows + overrides DONE 2026-12-07**: the helper emits each
    prototype's USD prim path/name, per-mesh prim paths/names and instance count;
    the neutral parser stores them on `GeoArchiveInstancerPrototype`;
@@ -288,10 +288,10 @@ fails — v1 is static); `city` loads 8 prototype meshes + 1 instancer / 40,000 
 **2026-12-06 material fixes (helper parity):** once the helper became the default,
 classroom rendered plain white. Three helper bugs were fixed in `usdhelper.py`:
 (1) an unauthored/connected `emissiveColor` yielded `None`, and
-`to_float3(None, [1,1,1])` enabled white emission on every material — only a real
+`to_float3(None, [1,1,1])` enabled white emission on every material â€” only a real
 value may enable emission now; (2) newer `pxr` returns a `UsdShade.ConnectableAPI`
 from `GetConnectedSource()`, so `GetIdAttr()` threw and **all** texture maps were
-dropped — the source is now normalized to a `UsdShade.Shader` (classroom textures
+dropped â€” the source is now normalized to a `UsdShade.Shader` (classroom textures
 resolve again); (3) `inputs:normal` is filtered to real normal-map filenames (the
 classroom asset wires AO/albedo images there). Also the helper cache key now includes
 the helper script's size/mtime so a helper upgrade invalidates old `.usdarc` files.
@@ -316,22 +316,22 @@ stopgap; see **`USD-PERFORMANCE-PLAN.md`** for the compiled-helper, GPU-VBO view
 retained SceneGraph and persistent-Cycles-sync plan (with Blender/Gaffer/Hydra
 research).
 
-## 11. Outstanding work — first-priority plan (2026-12-13)
+## 11. Outstanding work â€” first-priority plan (2026-12-13)
 
 User decision 2026-12-13: the outstanding USD items below are the project's **first
 priority**; the general perf work (persistent Cycles sync, retained/dirty SceneGraph)
 continues after these phases. Order is value/dependency-driven: character rigging first
 (the largest functional gap), then material/geometry fidelity, then native-helper
-coverage and loading, cleanup last. Phase 1 shipped 2026-12-13 (§11.1).
+coverage and loading, cleanup last. Phase 1 shipped 2026-12-13 (Â§11.1).
 
 | # | Feature | Size | Depends on |
 |---|---|---|---|
-| 1 | UsdSkel skinning + blend shapes | L (8–12 d) | **DONE 2026-12-13** (helper-baked, native 0.4.1) |
-| 2 | GeomSubset multi-material splits | M (3–5 d) | **DONE 2026-12-13** (helper, native 0.5.0) |
-| 3 | Deeper UsdShade (UV sets/transforms, channel routing, primvars) | M (4–6 d) | **PARTIAL 2026-12-13** (primvar base color + UV set/transform baked; native 0.6.0) |
-| 4 | Subdivision surfaces + NURBS/curve fidelity | M/L (5–10 d, spike-gated) | **DONE 2026-12-13** (curve basis/NURBS evaluation + 12-sided tubes; native 0.7.0) |
-| 5 | Native-helper coverage + load perf | M (5–8 d) | 1–4 (so the native path is not behind) — **coverage DONE, zero-copy reader DONE 2026-12-13; streaming/async load remaining** |
-| 6 | Remove the frozen tinyusdz USD fallback | S (1–2 d) | bundle ships everywhere |
+| 1 | UsdSkel skinning + blend shapes | L (8â€“12 d) | **DONE 2026-12-13** (helper-baked, native 0.4.1) |
+| 2 | GeomSubset multi-material splits | M (3â€“5 d) | **DONE 2026-12-13** (helper, native 0.5.0) |
+| 3 | Deeper UsdShade (UV sets/transforms, channel routing, primvars) | M (4â€“6 d) | **PARTIAL 2026-12-13** (primvar base color + UV set/transform baked; native 0.6.0) |
+| 4 | Subdivision surfaces + NURBS/curve fidelity | M/L (5â€“10 d, spike-gated) | **DONE 2026-12-13** (curve basis/NURBS evaluation + 12-sided tubes; native 0.7.0) |
+| 5 | Native-helper coverage + load perf | M (5â€“8 d) | 1â€“4 (so the native path is not behind) â€” **coverage DONE, zero-copy reader DONE 2026-12-13; streaming/async load remaining** |
+| 6 | Remove the frozen tinyusdz USD fallback | S (1â€“2 d) | bundle ships everywhere |
 
 ### 11.1 UsdSkel skinning + blend shapes
 
@@ -361,11 +361,11 @@ are validated against the **USD standard** (pxr), never against Blender. See
 compares the neutral archive against a pxr reference generated by
 `usd_skel_pxr_ref.py`: for the fixtures, `UsdSkel.BakeSkinning` (which applies
 blend shapes) at all 11 time codes; for `HumanFemale.walk.usd`, the per-prim
-`UsdSkel.SkinningQuery.ComputeSkinnedPoints` path plus the skeleton-space →
+`UsdSkel.SkinningQuery.ComputeSkinnedPoints` path plus the skeleton-space â†’
 mesh-local conversion (`skelWorld * inv(meshWorld)`), because BakeSkinning does
 not bake meshes whose `skel:skeleton` binding is inherited (eyes/nails/hair stay
 in bind pose). PASS: cube/morph bbox+probes at 11 codes, walk 89 meshes /
-73664 cage verts × 4 frames (bbox, coord sums, vertex counts). Blender is not a
+73664 cage verts Ã— 4 frames (bbox, coord sums, vertex counts). Blender is not a
 valid reference for this rig (negative-determinant bone matrices; its importer
 skips the skeletal animation). `humanfemale_walk` is therefore `parity:
 "exclude"` in the render harness, and `humanfemale` (whose harness beauty has
@@ -402,7 +402,7 @@ Status 2026-12-13: **DONE in the native helper** (`usdhelper_native 0.5.0`).
   parents now carry multiple subset children with distinct materials (e.g.
   `base_metal` vs `base_PlastiqueNoir`). Parity draft re-run: classroom
   authored IoU 1.0, EV **-0.431 -> -0.286**, PSNR 41.07; rig unchanged
-  (the classroom residual is the known BasisCurves tessellation gap, §11.4).
+  (the classroom residual is the known BasisCurves tessellation gap, Â§11.4).
   `usd_read_test` 22/22 and the skinning numeric acceptance remain green.
 
 ### 11.3 Deeper UsdShade
@@ -441,7 +441,7 @@ material's UV choice into the mesh entry.
 
 Status 2026-12-13: **DONE in the native helper** (`usdhelper_native 0.7.0`).
 Catmull-Clark subdivision was already baked (creases, per-mesh budget,
-subdivide→skin); the gap was **curve evaluation**: the helper built a 4-sided
+subdivideâ†’skin); the gap was **curve evaluation**: the helper built a 4-sided
 tube straight through the authored control points, so cubic bases and NURBS
 were imported as coarse polylines.
 
@@ -479,14 +479,18 @@ Status 2026-12-13: **coverage DONE; load perf partial.**
   (the engine's USD path is native-only). Remaining coverage gaps: skinned
   curves (tessellated, not skinned), rational/periodic NURBS, per-map UV
   transforms distinct from the diffuse map.
-- **Load perf**: the neutral-archive reader is now **memory-mapped/zero-copy**
-  (no ~1 GB heap read of the `.usdarc`; `NATRON_USD_NO_MMAP=1` restores the
-  buffered path). Measured on `4004MooreLane...usda` (hierarchy mode): cold
-  3.51 s, warm 0.32 s; `[GEOIO] neutral read` 0.000 s, `parse-total` 0.286 s.
-- **Remaining**: remove the helper's archive write from the cold path
-  (direct-buffer/pipe streaming) and the true async node load (adopt on a
-  worker). The default single-mesh mode still OOMs on the MooreLane instance
-  grass (pre-existing flatten-every-instance blow-up; use hierarchy mode).
+- **Load perf**: the neutral-archive reader is **memory-mapped/zero-copy**
+  (`NATRON_USD_NO_MMAP=1` restores the buffered path), the helper streams the
+  archive over a pipe (`--stdout`) so the cold path has no intermediate write
+  (the cache is persisted in the background), and the GUI load is
+  **non-blocking**: a background prefetch + 150 ms timer adopts the archive
+  while the previous geometry stays visible (`NATRON_USD_ASYNC_LOAD=0`
+  disables; headless stays synchronous). Measured on `4004MooreLane...usda`
+  (hierarchy): cold 2.83 s (streamed), warm 0.37 s; GUI `filename` setValue
+  returns in ~2 ms.
+- **Remaining**: helper conversion is still serial before the stream; the
+  default single-mesh mode still OOMs on the MooreLane instance grass
+  (pre-existing flatten-every-instance blow-up; use hierarchy mode).
 
 ### 11.6 Remove the frozen tinyusdz fallback
 
@@ -506,3 +510,4 @@ city, MooreLane) must not regress at any phase.
 **Remaining polish (superseded by this plan):** remove the legacy tinyusdz USD reader once the helper bundle
 ships everywhere (it is now only a fallback). Temp `.usdarc` files (hundreds of MB for large scenes) currently persist in
 `%TEMP%` until the OS cleans them (bounded to ~4 GB by `cleanupArchiveCache`).
+

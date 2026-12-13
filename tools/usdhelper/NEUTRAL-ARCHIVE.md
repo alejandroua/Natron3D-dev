@@ -19,7 +19,11 @@ by `{ "offset": <bytes>, "count": <elements>, "type": "f32"|"i32"|"u32"|"f64" }`
 
 The engine reader memory-maps the file and decodes arrays straight from the
 mapping (zero copy; `NATRON_USD_NO_MMAP=1` forces a buffered read for
-diagnostics).
+diagnostics). On a cold load the helper writes the archive to stdout
+(`--stdout`), the engine reads it over a pipe into memory (no intermediate
+file), and only then persists the cache in the background. GUI loads prefetch
+asynchronously and adopt the cached archive on a timer
+(`NATRON_USD_ASYNC_LOAD=0` disables; headless runs are synchronous).
 
 ## Manifest
 

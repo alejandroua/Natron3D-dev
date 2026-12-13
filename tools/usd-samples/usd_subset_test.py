@@ -124,7 +124,7 @@ def main():
     archive, manifest, base, _ = found
     gen = manifest.get("generator") or {}
     version = str(gen.get("version", "")) if isinstance(gen, dict) else ""
-    if not (version.startswith("0.5") or version.startswith("0.6") or version.startswith("0.7")):
+    if not (version.startswith("0.5") or version.startswith("0.6") or version.startswith("0.7") or version.startswith("0.8")):
         fail("generator %r (expected >= 0.5)" % version)
 
     nodes = manifest.get("nodes") or []
@@ -234,5 +234,6 @@ def main():
 
 
 main()
+
 
 

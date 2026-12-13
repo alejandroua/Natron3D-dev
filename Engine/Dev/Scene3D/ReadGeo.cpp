@@ -19,6 +19,7 @@
 
 // ***** BEGIN PYTHON BLOCK *****
 #include <Python.h>
+#include <QTimer>
 // ***** END PYTHON BLOCK *****
 
 #include "ReadGeo.h"
@@ -752,6 +753,10 @@ struct ReadGeoPrivate
     // Re-entrancy guard: prevents recursive knobChanged calls
     // when we programmatically update knobs during loading.
     bool isLoading = false;
+    // GUI async USD prefetch state (see asyncUsdEnabled/pollAsyncPrefetch).
+    QTimer* asyncTimer = nullptr;
+    std::string asyncPath;
+    bool asyncAdopt = false;
 
     // Re-entrancy guard for the Re-build Materials button (a second trigger
     // while the batch is on the stack must not double-build).
@@ -1616,6 +1621,27 @@ ReadGeo::loadGeoFromFile(const std::string& path)
                 lk.lock();
                 return ok;
             };
+        }
+    }
+
+    // GUI-only USD async prefetch: kick the helper off on a worker and return
+    // immediately (previous geometry stays). A timer adopts the cached archive
+    // once ready; headless/script runs (no event loop) stay synchronous.
+    if (!_imp->asyncAdopt && asyncUsdEnabled(path)) {
+        if (!usdArchiveCacheExists(path)) {
+            _imp->asyncPath = path;
+            if (KnobStringPtr infoK = _imp->info.lock()) {
+                infoK->setValue(std::string("Loading geometry (background)..."));
+            }
+            usdPrefetchArchive(path);
+            if (!_imp->asyncTimer) {
+                _imp->asyncTimer = new QTimer(this);
+                _imp->asyncTimer->setInterval(150);
+                QObject::connect(_imp->asyncTimer, &QTimer::timeout, this,
+                                 [this]() { pollAsyncPrefetch(); });
+            }
+            _imp->asyncTimer->start();
+            return;
         }
     }
 
@@ -3685,6 +3711,64 @@ geoBuildSceneMeshCore(const GeoArchiveRuntime& rt,
 }
 
 } // anon
+
+namespace {
+
+bool
+envIsFalseAsync()
+{
+    const char* v = std::getenv("NATRON_USD_ASYNC_LOAD");
+    if (!v || !*v) return false;
+    return std::strcmp(v, "0") == 0 || std::strcmp(v, "false") == 0 ||
+           std::strcmp(v, "FALSE") == 0 || std::strcmp(v, "no") == 0;
+}
+
+} // namespace
+
+bool
+ReadGeo::asyncUsdEnabled(const std::string& path) const
+{
+    if (_imp->asyncAdopt) return false;
+    if (envIsFalseAsync()) return false;
+    if (path.empty() || path.find('#') != std::string::npos) return false;
+    const std::size_t dot = path.find_last_of('.');
+    if (dot == std::string::npos) return false;
+    std::string ext = path.substr(dot);
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return (char)std::tolower(c); });
+    if (ext != ".usd" && ext != ".usda" && ext != ".usdc" && ext != ".usdz") {
+        return false;
+    }
+    AppInstancePtr app = getApp();
+    if (!app || app->isBackground()) return false;
+    return true;
+}
+
+void
+ReadGeo::pollAsyncPrefetch()
+{
+    if (_imp->asyncPath.empty()) {
+        if (_imp->asyncTimer) _imp->asyncTimer->stop();
+        return;
+    }
+    bool done = false, failed = false;
+    std::string perr;
+    if (!usdPrefetchStatus(_imp->asyncPath, done, failed, perr)) return;
+    if (failed) {
+        if (_imp->asyncTimer) _imp->asyncTimer->stop();
+        _imp->asyncPath.clear();
+        setPersistentMessage(eMessageTypeError,
+            perr.empty() ? std::string("OpenUSD helper failed") : perr);
+        return;
+    }
+    if (!done && !usdArchiveCacheExists(_imp->asyncPath)) return;
+    if (_imp->asyncTimer) _imp->asyncTimer->stop();
+    const std::string path = _imp->asyncPath;
+    _imp->asyncPath.clear();
+    _imp->asyncAdopt = true;
+    loadGeoFromFile(path);
+    _imp->asyncAdopt = false;
+}
 
 void
 ReadGeo::loadSceneGeo(const std::string& path, const std::function<bool(double)>* progress)
