@@ -330,7 +330,7 @@ coverage and loading, cleanup last. Phase 1 shipped 2026-12-13 (§11.1).
 | 2 | GeomSubset multi-material splits | M (3–5 d) | **DONE 2026-12-13** (helper, native 0.5.0) |
 | 3 | Deeper UsdShade (UV sets/transforms, channel routing, primvars) | M (4–6 d) | **PARTIAL 2026-12-13** (primvar base color + UV set/transform baked; native 0.6.0) |
 | 4 | Subdivision surfaces + NURBS/curve fidelity | M/L (5–10 d, spike-gated) | **DONE 2026-12-13** (curve basis/NURBS evaluation + 12-sided tubes; native 0.7.0) |
-| 5 | Native-helper coverage + load perf | M (5–8 d) | 1–4 (so the native path is not behind) |
+| 5 | Native-helper coverage + load perf | M (5–8 d) | 1–4 (so the native path is not behind) — **coverage DONE, zero-copy reader DONE 2026-12-13; streaming/async load remaining** |
 | 6 | Remove the frozen tinyusdz USD fallback | S (1–2 d) | bundle ships everywhere |
 
 ### 11.1 UsdSkel skinning + blend shapes
@@ -471,16 +471,22 @@ were imported as coarse polylines.
 
 ### 11.5 Native-helper coverage + load perf
 
-- `usdhelper_native.exe` (0.4.1) already covers instancers, curves, animation,
-  skinning and blend shapes, so **all Tier-1 scenes load natively; there is no
-  Python-helper fallback left** (the engine's USD path is native-only). Remaining
-  coverage gaps: skinned curves (tessellated, not skinned), NURBS fidelity, deeper
-  `UsdShade`.
-- Remove the ~922 MB intermediate write (stream the neutral archive) and make the node
-  load genuinely non-blocking (the deferred milestone-3 item).
-- **Acceptance**: MooreLane/classroom/city/humanfemale all load through the native helper
-  (done: 22/22 `usd_read_test`, incl. skinned/morph legs); cold open < 2 s on the
-  measured assets; cancel still works.
+Status 2026-12-13: **coverage DONE; load perf partial.**
+
+- `usdhelper_native.exe` (0.7.0) covers instancers, curves, animation,
+  skinning, blend shapes, GeomSubset splits and the deeper-UsdShade subset, so
+  **all Tier-1 scenes load natively; there is no Python-helper fallback left**
+  (the engine's USD path is native-only). Remaining coverage gaps: skinned
+  curves (tessellated, not skinned), rational/periodic NURBS, per-map UV
+  transforms distinct from the diffuse map.
+- **Load perf**: the neutral-archive reader is now **memory-mapped/zero-copy**
+  (no ~1 GB heap read of the `.usdarc`; `NATRON_USD_NO_MMAP=1` restores the
+  buffered path). Measured on `4004MooreLane...usda` (hierarchy mode): cold
+  3.51 s, warm 0.32 s; `[GEOIO] neutral read` 0.000 s, `parse-total` 0.286 s.
+- **Remaining**: remove the helper's archive write from the cold path
+  (direct-buffer/pipe streaming) and the true async node load (adopt on a
+  worker). The default single-mesh mode still OOMs on the MooreLane instance
+  grass (pre-existing flatten-every-instance blow-up; use hierarchy mode).
 
 ### 11.6 Remove the frozen tinyusdz fallback
 

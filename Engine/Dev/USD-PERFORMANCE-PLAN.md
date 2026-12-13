@@ -21,6 +21,22 @@ scenes; exits 3 for instancers/curves/skinning/animation so `ReadGeo` falls back
 to Python). MooreLane and Kitchen `.usdarc` output is byte-identical to the
 Python helper.
 
+**Milestone 3 progress (2026-12-13):** the neutral-archive reader is now
+**zero-copy**: `ReadGeoArchiveUsdNeutral.cpp` memory-maps the `.usdarc`
+(`MappedFile`, `CreateFileMapping`/`mmap`) and decodes each mesh array straight
+out of the mapping, instead of first reading the whole archive (~1 GB on
+MooreLane) into a heap vector. `NATRON_USD_NO_MMAP=1` forces the old buffered
+read. Measured this box (staged 2.6 build, hierarchy mode):
+`4004MooreLane...usda` cold **3.51 s**, warm (cached archive) **0.32 s**;
+`[GEOIO] neutral read` is now 0.000 s (`json` 0.018 s, `meshes` 0.225 s,
+`parse-total` 0.286 s). Remaining for the phase: direct-buffer/pipe streaming
+(remove the helper's archive write from the cold path) and the true async node
+load (return previous/empty geometry, adopt on a worker). Note: the default
+single-mesh mode flattens every PointInstancer instance (MooreLane ≈ 145k
+instances) and still hits `std::bad_alloc`; hierarchy mode (`outputSingleMesh`
+OFF) loads fine. That merged-instance blow-up is pre-existing and unrelated to
+the reader change.
+
 **Milestone 3 (partial, 2026-12-07):** the neutral-archive mesh decode now runs
 on a thread pool (up to 8 workers for large archives; independent `meshes[]`
 entries are decoded in parallel, with the GUI progress callback pumped from the

@@ -1,4 +1,4 @@
-# Natron neutral geometry archive (`.usdarc`) v1
+﻿# Natron neutral geometry archive (`.usdarc`) v1
 
 Produced by `usdhelper.py` (OpenUSD/pxr) and read by
 `Engine/Dev/Scene3D/ReadGeoArchiveUsdNeutral.cpp`. It is the out-of-process
@@ -16,6 +16,10 @@ offset 16+n: buffers blob
 
 All numeric arrays live in the buffers blob and are referenced from the JSON
 by `{ "offset": <bytes>, "count": <elements>, "type": "f32"|"i32"|"u32"|"f64" }`.
+
+The engine reader memory-maps the file and decodes arrays straight from the
+mapping (zero copy; `NATRON_USD_NO_MMAP=1` forces a buffered read for
+diagnostics).
 
 ## Manifest
 
@@ -229,3 +233,4 @@ wrap, non-rational NURBS via de Boor) into `NATRON_USD_CURVE_SIDES`-sided tubes
 (default 12) with `NATRON_USD_CURVE_SEGMENTS` samples per cubic span; widths
 interpolate linearly along each span; deeper `UsdShade` deferred. See
 `Engine/Dev/OPENUSD-SCOPE.md`.
+

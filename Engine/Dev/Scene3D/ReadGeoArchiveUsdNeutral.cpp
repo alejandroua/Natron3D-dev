@@ -1,4 +1,4 @@
-/* ***** BEGIN LICENSE BLOCK *****
+﻿/* ***** BEGIN LICENSE BLOCK *****
  * This file is part of Natron <https://natrongithub.github.io/>,
  * (C) 2018-2023 The Natron developers
  *
@@ -34,6 +34,8 @@
 #  define NATRON_POPEN _popen
 #  define NATRON_PCLOSE _pclose
 #else
+#  include <fcntl.h>
+#  include <sys/mman.h>
 #  include <sys/stat.h>
 #  include <sys/wait.h>
 #  include <unistd.h>
@@ -376,29 +378,127 @@ bufCount(const json& d)
     return d.is_object() ? (std::size_t)d.value("count", 0) : 0;
 }
 
+// Read-only byte view over the archive's binary blob. Points either into a
+// read-only file mapping (the normal path, zero copy) or into a heap buffer
+// (mapping fallback).
+struct BufferView
+{
+    const unsigned char* data = nullptr;
+    std::size_t size = 0;
+};
+
+#ifdef _WIN32
+// Read-only memory mapping of the neutral archive. Decoding then copies the
+// mesh arrays straight out of the OS page cache instead of first reading the
+// whole archive (~1 GB on MooreLane) into a heap vector.
+class MappedFile
+{
+public:
+    ~MappedFile() { close(); }
+
+    bool open(const std::string& path)
+    {
+        close();
+        _handle = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (_handle == INVALID_HANDLE_VALUE) return false;
+        LARGE_INTEGER sz;
+        if (!GetFileSizeEx(_handle, &sz) || sz.QuadPart <= 0) {
+            close();
+            return false;
+        }
+        _map = CreateFileMappingA(_handle, NULL, PAGE_READONLY, 0, 0, NULL);
+        if (!_map) {
+            close();
+            return false;
+        }
+        _data = static_cast<const unsigned char*>(
+            MapViewOfFile(_map, FILE_MAP_READ, 0, 0, 0));
+        if (!_data) {
+            close();
+            return false;
+        }
+        _size = (std::size_t)sz.QuadPart;
+        return true;
+    }
+
+    const unsigned char* data() const { return _data; }
+    std::size_t size() const { return _size; }
+
+private:
+    void close()
+    {
+        if (_data) { UnmapViewOfFile(_data); _data = nullptr; }
+        if (_map) { CloseHandle(_map); _map = NULL; }
+        if (_handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(_handle);
+            _handle = INVALID_HANDLE_VALUE;
+        }
+        _size = 0;
+    }
+
+    HANDLE _handle = INVALID_HANDLE_VALUE;
+    HANDLE _map = NULL;
+    const unsigned char* _data = nullptr;
+    std::size_t _size = 0;
+};
+#else
+class MappedFile
+{
+public:
+    ~MappedFile() { close(); }
+    bool open(const std::string& path)
+    {
+        close();
+        _fd = ::open(path.c_str(), O_RDONLY);
+        if (_fd < 0) return false;
+        struct stat st;
+        if (::fstat(_fd, &st) != 0 || st.st_size <= 0) { close(); return false; }
+        void* p = ::mmap(nullptr, (std::size_t)st.st_size, PROT_READ,
+                         MAP_PRIVATE, _fd, 0);
+        if (p == MAP_FAILED) { close(); return false; }
+        _data = static_cast<const unsigned char*>(p);
+        _size = (std::size_t)st.st_size;
+        return true;
+    }
+    const unsigned char* data() const { return _data; }
+    std::size_t size() const { return _size; }
+private:
+    void close()
+    {
+        if (_data) { ::munmap((void*)_data, _size); _data = nullptr; }
+        if (_fd >= 0) { ::close(_fd); _fd = -1; }
+        _size = 0;
+    }
+    int _fd = -1;
+    const unsigned char* _data = nullptr;
+    std::size_t _size = 0;
+};
+#endif
+
 std::vector<float>
-getF32(const json& obj, const char* key, const std::vector<unsigned char>& bin)
+getF32(const json& obj, const char* key, const BufferView& bin)
 {
     std::vector<float> out;
     if (!obj.contains(key) || obj[key].is_null()) return out;
     const json& d = obj[key];
     const std::size_t off = bufOffset(d), cnt = bufCount(d);
-    if (off + cnt * sizeof(float) > bin.size()) return out;
+    if (!bin.data || off + cnt * sizeof(float) > bin.size) return out;
     out.resize(cnt);
-    if (cnt) std::memcpy(out.data(), bin.data() + off, cnt * sizeof(float));
+    if (cnt) std::memcpy(out.data(), bin.data + off, cnt * sizeof(float));
     return out;
 }
 
 std::vector<int>
-getI32(const json& obj, const char* key, const std::vector<unsigned char>& bin)
+getI32(const json& obj, const char* key, const BufferView& bin)
 {
     std::vector<int> out;
     if (!obj.contains(key) || obj[key].is_null()) return out;
     const json& d = obj[key];
     const std::size_t off = bufOffset(d), cnt = bufCount(d);
-    if (off + cnt * sizeof(int) > bin.size()) return out;
+    if (!bin.data || off + cnt * sizeof(int) > bin.size) return out;
     out.resize(cnt);
-    if (cnt) std::memcpy(out.data(), bin.data() + off, cnt * sizeof(int));
+    if (cnt) std::memcpy(out.data(), bin.data + off, cnt * sizeof(int));
     return out;
 }
 
@@ -563,44 +663,56 @@ loadUsdNeutralArchive(const std::string& neutralPath, std::string& err,
     };
     stamp("begin");
 
-    std::ifstream in(neutralPath.c_str(), std::ios::binary);
-    if (!in) {
-        err = "cannot open neutral archive " + neutralPath;
-        return result;
+    std::ifstream in;
+    MappedFile mapping;
+    std::vector<unsigned char> fallback;
+    const unsigned char* fileData = nullptr;
+    std::size_t fileSize = 0;
+    if (!envTruthy("NATRON_USD_NO_MMAP") && mapping.open(neutralPath)) {
+        fileData = mapping.data();
+        fileSize = mapping.size();
+    } else {
+        in.open(neutralPath.c_str(), std::ios::binary);
+        if (!in) {
+            err = "cannot open neutral archive " + neutralPath;
+            return result;
+        }
+        in.seekg(0, std::ios::end);
+        const std::streamoff endPos = in.tellg();
+        if (endPos <= 16) {
+            err = "truncated neutral archive header";
+            return result;
+        }
+        in.seekg(0, std::ios::beg);
+        fallback.resize((std::size_t)endPos);
+        in.read(reinterpret_cast<char*>(fallback.data()),
+                (std::streamsize)fallback.size());
+        if (!in) {
+            err = "cannot read neutral archive " + neutralPath;
+            return result;
+        }
+        fileData = fallback.data();
+        fileSize = fallback.size();
     }
-    char magic[8];
-    in.read(magic, 8);
-    if (!in || std::memcmp(magic, "USDARC1\n", 8) != 0) {
+
+    if (fileSize < 16 || std::memcmp(fileData, "USDARC1\n", 8) != 0) {
         err = "bad neutral archive magic";
         return result;
     }
     unsigned long long jsonLen = 0;
-    in.read(reinterpret_cast<char*>(&jsonLen), sizeof(jsonLen));
-    if (!in) {
-        err = "truncated neutral archive header";
-        return result;
-    }
-    std::vector<char> jsonBytes((std::size_t)jsonLen);
-    if (jsonLen && !in.read(jsonBytes.data(), (std::streamsize)jsonLen)) {
+    std::memcpy(&jsonLen, fileData + 8, sizeof(jsonLen));
+    if (jsonLen > fileSize - 16) {
         err = "truncated neutral archive JSON";
         return result;
     }
-    std::vector<unsigned char> bin;
-    {
-        in.seekg(0, std::ios::end);
-        const std::streamoff endPos = in.tellg();
-        in.seekg((std::streamoff)(16 + jsonLen), std::ios::beg);
-        const std::streamoff remain = endPos - (std::streamoff)(16 + jsonLen);
-        if (remain > 0) {
-            bin.resize((std::size_t)remain);
-            in.read(reinterpret_cast<char*>(bin.data()), (std::streamsize)remain);
-        }
-    }
+    BufferView bin;
+    bin.data = fileData + 16 + (std::size_t)jsonLen;
+    bin.size = fileSize - 16 - (std::size_t)jsonLen;
 
     stamp("read");
     json m;
     try {
-        m = json::parse(jsonBytes.begin(), jsonBytes.end());
+        m = json::parse(fileData + 16, fileData + 16 + (std::size_t)jsonLen);
     } catch (const std::exception& e) {
         err = std::string("neutral archive JSON parse failed: ") + e.what();
         return result;
@@ -698,7 +810,7 @@ loadUsdNeutralArchive(const std::string& neutralPath, std::string& err,
         const unsigned hw = std::thread::hardware_concurrency();
         std::size_t nthreads = (std::size_t)(hw ? hw : 4u);
         if (nthreads > 8) nthreads = 8;
-        if (meshCount < 16 || bin.size() < (16ull << 20)) nthreads = 1;
+        if (meshCount < 16 || bin.size < (16ull << 20)) nthreads = 1;
 
         if (nthreads <= 1) {
             for (std::size_t i = 0; i < meshCount; ++i) {
@@ -1215,3 +1327,5 @@ evaluateUsdNeutralArchiveFrame(const GeoArchiveResult& data, double srcTime,
 }
 
 NATRON_NAMESPACE_EXIT
+
+
