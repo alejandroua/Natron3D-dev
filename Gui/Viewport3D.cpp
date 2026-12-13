@@ -299,6 +299,63 @@ static void FPU_MatrixF_x_MatrixF(const float* a, const float* b, float* r)
    r[15] = a[12] * b[3] + a[13] * b[7] + a[14] * b[11] + a[15] * b[15];
 }
 
+// Extract the six world-space view-frustum planes from the GL projection and
+// modelview matrices (column-major, as returned by glGetFloatv). Planes are
+// (a,b,c,d) with the inside half-space `a*x + b*y + c*z + d >= 0`, matching the
+// OpenGL clip-space convention. Used by meshNodeInFrustum for AABB culling.
+// Returns false when the matrices produced a non-finite plane (degenerate
+// view/projection); the caller must then skip culling rather than risk dropping
+// visible geometry.
+static bool extractWorldFrustumPlanes(const float proj[16], const float mv[16],
+                                      float planes[6][4])
+{
+    // m = proj * mv (column-major, i.e. GL order). Computed explicitly because
+    // FPU_MatrixF_x_MatrixF above is a ROW-major helper (it returns b*a for
+    // GL-order arrays).
+    float m[16];
+    for (int col = 0; col < 4; ++col) {
+        for (int row = 0; row < 4; ++row) {
+            m[col * 4 + row] =
+                proj[row]      * mv[col * 4 + 0] +
+                proj[4 + row]  * mv[col * 4 + 1] +
+                proj[8 + row]  * mv[col * 4 + 2] +
+                proj[12 + row] * mv[col * 4 + 3];
+        }
+    }
+
+    // Rows of the column-major clip matrix (row i = m[i], m[i+4], m[i+8], m[i+12]).
+    const float r0[4] = { m[0], m[4], m[8],  m[12] };
+    const float r1[4] = { m[1], m[5], m[9],  m[13] };
+    const float r2[4] = { m[2], m[6], m[10], m[14] };
+    const float r3[4] = { m[3], m[7], m[11], m[15] };
+
+    for (int k = 0; k < 4; ++k) {
+        planes[0][k] = r3[k] + r0[k];   // left
+        planes[1][k] = r3[k] - r0[k];   // right
+        planes[2][k] = r3[k] + r1[k];   // bottom
+        planes[3][k] = r3[k] - r1[k];   // top
+        planes[4][k] = r3[k] + r2[k];   // near
+        planes[5][k] = r3[k] - r2[k];   // far
+    }
+
+    for (int p = 0; p < 6; ++p) {
+        const float len = std::sqrt(planes[p][0] * planes[p][0] +
+                                    planes[p][1] * planes[p][1] +
+                                    planes[p][2] * planes[p][2]);
+        if (len > 1e-12f) {
+            for (int k = 0; k < 4; ++k) {
+                planes[p][k] /= len;
+            }
+        }
+        for (int k = 0; k < 4; ++k) {
+            if (!std::isfinite(planes[p][k])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 
 // ============================================================================
 // Section 2: Minimal ImGui OpenGL2 renderer â€” copied from existing Viewport3D.cpp
@@ -951,6 +1008,136 @@ buildGpuMeshBuffers(const MeshData& m, GpuMeshBuffers& g)
     return true;
 }
 
+// Versioned lookup/build of the retained VBO set for one MeshData. Shared by the
+// single-mesh fast path and the instancer fast path (one prototype buffer,
+// many glDrawElements calls).
+static GpuMeshBuffers*
+ensureGpuMeshBuffers(std::map<const MeshData*, GpuMeshBuffers>& cache,
+                     const MeshDataPtr& mesh, int paintSerial, int& vboBuildCount)
+{
+    if (!mesh || mesh->numVertices == 0) return NULL;
+
+    const MeshData* key = mesh.get();
+    std::map<const MeshData*, GpuMeshBuffers>::iterator it = cache.find(key);
+    if (it != cache.end() &&
+        (!it->second.valid ||
+         it->second.version != mesh->version ||
+         it->second.vertexCount != (std::size_t)mesh->numVertices)) {
+        deleteGpuMeshBuffers(it->second);
+        cache.erase(it);
+        it = cache.end();
+    }
+    if (it == cache.end()) {
+        GpuMeshBuffers g;
+        if (!buildGpuMeshBuffers(*mesh, g)) {
+            return NULL;
+        }
+        ++vboBuildCount;
+        it = cache.insert(std::make_pair(key, g)).first;
+    }
+
+    GpuMeshBuffers& g = it->second;
+    if (!g.valid || g.indexCount == 0) return NULL;
+    g.lastUsedSerial = paintSerial;
+    return &g;
+}
+
+// Fixed-function state shared by the retained-VBO draws. Enabled once per
+// prototype in the instancer loop (not per instance).
+static void
+fastMeshBeginState(bool lit)
+{
+    glUseProgram(0);
+    glDisable(GL_TEXTURE_2D);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    if (lit) {
+        glEnable(GL_LIGHTING);
+        glEnable(GL_LIGHT0);
+        glEnable(GL_COLOR_MATERIAL);
+        glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
+        glEnable(GL_NORMALIZE);
+        GLfloat lpos[4] = { kViewportLightDirEye[0], kViewportLightDirEye[1],
+                            kViewportLightDirEye[2], 0.0f };
+        GLfloat ldif[4] = { 0.85f, 0.85f, 0.85f, 1.0f };
+        GLfloat lamb[4] = { 0.25f, 0.25f, 0.25f, 1.0f };
+        glLightfv(GL_LIGHT0, GL_POSITION, lpos);
+        glLightfv(GL_LIGHT0, GL_DIFFUSE, ldif);
+        glLightfv(GL_LIGHT0, GL_AMBIENT, lamb);
+        glEnableClientState(GL_NORMAL_ARRAY);
+    } else {
+        glDisable(GL_LIGHTING);
+    }
+}
+
+static void
+fastMeshBind(const GpuMeshBuffers& g, bool lit)
+{
+    glBindBuffer(GL_ARRAY_BUFFER, g.vbo);
+    glVertexPointer(3, GL_FLOAT, 0, 0);
+    if (lit) {
+        glBindBuffer(GL_ARRAY_BUFFER, g.nbo);
+        glNormalPointer(GL_FLOAT, 0, 0);
+    }
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g.ibo);
+}
+
+static void
+fastMeshEndState(bool lit)
+{
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    if (lit) {
+        glDisableClientState(GL_NORMAL_ARRAY);
+        glDisable(GL_NORMALIZE);
+        glDisable(GL_COLOR_MATERIAL);
+        glDisable(GL_LIGHT0);
+        glDisable(GL_LIGHTING);
+    }
+    glDisableClientState(GL_VERTEX_ARRAY);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    glDisable(GL_CULL_FACE);
+}
+
+// Issue the draw calls for one bound VBO set in the current shading mode.
+static void
+fastMeshDraw(const GpuMeshBuffers& g, Viewport3D::ShadingMode mode, bool edgeAllowed)
+{
+    if (mode == Viewport3D::eWireframe) {
+        glColor3f(0.75f, 0.75f, 0.75f);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+        glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_INT, 0);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    } else if (mode == Viewport3D::eShadedWire) {
+        glColor3f(0.72f, 0.74f, 0.78f);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(1.0f, 1.0f);
+        glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_INT, 0);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        if (edgeAllowed) {
+            glDisable(GL_LIGHTING);
+            glColor3f(0.32f, 0.32f, 0.32f);
+            glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+            glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_INT, 0);
+            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        }
+    } else if (mode == Viewport3D::eFaceOrientation) {
+        glDisable(GL_LIGHTING);
+        glEnable(GL_CULL_FACE);
+        glCullFace(GL_BACK);
+        glColor3f(0.25f, 0.45f, 1.0f);
+        glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_INT, 0);
+        glCullFace(GL_FRONT);
+        glColor3f(1.0f, 0.30f, 0.25f);
+        glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_INT, 0);
+        glCullFace(GL_BACK);
+        glDisable(GL_CULL_FACE);
+    } else {
+        const bool lit = (mode == Viewport3D::eShaded);
+        glColor3f(lit ? 0.72f : 0.55f, lit ? 0.74f : 0.58f, lit ? 0.78f : 0.62f);
+        glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_INT, 0);
+    }
+}
+
 struct Viewport3DPrivate
 {
     // Camera (ImGuizmo demo-style spherical coords)
@@ -1056,10 +1243,19 @@ struct Viewport3DPrivate
     static const std::size_t kMeshEdgeTriBudget = 1500000;
     std::size_t totalMeshFaces = 0;
     bool meshFastPath = false;          // true = use the retained GPU fast path
+    bool fastPathDisabled = false;      // env escape hatch (NO_FASTPATH/NO_PROXY)
     bool edgeBuildAllowed = true;
     std::map<const MeshData*, GpuMeshBuffers> meshGpuCache;
     std::size_t lastBudgetFaces = (std::size_t)-1;
     int vboBuildCount = 0;   // diagnostics: VBO builds since the last paint
+    int instFastDraws = 0;   // diagnostics: instanced VBO draws since last paint
+
+    // World-space view frustum (each plane (a,b,c,d); inside = dot >= 0),
+    // captured once per paint and used for AABB culling of scene meshes.
+    // Invalid = draw everything (the safe fallback).
+    bool frustumValid;
+    float frustumPlanes[6][4];
+    int culledMeshCount;     // diagnostics: mesh nodes skipped this paint
 
     // GL preview textures reused across paints (see bindPreviewTextureCached).
     mutable PreviewGlTextureCache previewGlTextures;
@@ -1149,12 +1345,15 @@ struct Viewport3DPrivate
         , paused(false)
         , particleShaderProgram(0)
         , particleShaderReady(false)
+        , frustumValid(false)
+        , culledMeshCount(0)
     {
         camTarget[0] = 0.0f;
         camTarget[1] = 0.0f;
         camTarget[2] = 0.0f;
         std::memset(cameraView, 0, sizeof(cameraView));
         std::memset(cameraProjection, 0, sizeof(cameraProjection));
+        std::memset(frustumPlanes, 0, sizeof(frustumPlanes));
     }
 };
 
@@ -2070,6 +2269,7 @@ Viewport3D::paintGL()
                 const bool fastDisabled =
                     (std::getenv("NATRON_VP3D_NO_FASTPATH") != NULL) ||
                     (std::getenv("NATRON_VP3D_NO_PROXY") != NULL);
+                _imp->fastPathDisabled = fastDisabled;
                 _imp->meshFastPath = !fastDisabled &&
                     (totalFaces > Viewport3DPrivate::kMeshFastPathTriBudget);
                 _imp->edgeBuildAllowed =
@@ -2215,6 +2415,14 @@ Viewport3D::paintGL()
     glGetIntegerv(GL_VIEWPORT, locatorVP);
     const int locatorViewportH = locatorVP[3];
 
+    // Capture the world-space view frustum once per paint (base view/projection,
+    // before any per-node matrix push) so the mesh loop can skip nodes whose
+    // cached AABB lies fully outside it. Falls back to drawing everything if the
+    // matrices are degenerate.
+    _imp->frustumValid = extractWorldFrustumPlanes(locatorProj, locatorBaseMV, _imp->frustumPlanes);
+    _imp->culledMeshCount = 0;
+    _imp->instFastDraws = 0;
+
     // 6. Render scene nodes using ImGuizmo::RecomposeMatrixFromComponents for transforms
     // Particles are DEFERRED to a second pass after all opaque geometry:
     // they blend with depth-write off, so they must be drawn last for the
@@ -2259,6 +2467,16 @@ Viewport3D::paintGL()
         if (sn.type == eSceneNodeGroup) {
             drawGroupBounds(sn, sceneNodes);   // world space: before the push
         }
+        // Frustum culling: an AABB fully outside the view cannot contribute
+        // pixels, so skip the draw. Only mesh nodes (the heavy geometry) are
+        // tested; gizmos / locators / particles are cheap and stay unconditional.
+        if (sn.type == eSceneNodeMesh && !meshNodeInFrustum(sn)) {
+            ++_imp->culledMeshCount;
+            if (vpStats) {
+                std::fprintf(stderr, "[VP3D-CULL] %s\n", sn.name.c_str());
+            }
+            continue;
+        }
         glPushMatrix();
         glMultMatrixf(sn.worldMatrix);
 
@@ -2283,26 +2501,77 @@ Viewport3D::paintGL()
                 ArchiveProvider* instAp = instEff
                     ? dynamic_cast<ArchiveProvider*>(instEff.get()) : nullptr;
                 GeoArchiveInstancerData inst;
-                if (instAp && instAp->getInstancerAt(sn.archiveEntryIdx, inst)) {
-                    for (std::size_t pi = 0; pi < inst.prototypes.size(); ++pi) {
+                if (!instAp || !instAp->getInstancerAt(sn.archiveEntryIdx, inst)) {
+                    break;
+                }
+
+                // Retained-VBO instance path: one glDrawElements per instance
+                // instead of re-submitting every vertex in immediate mode
+                // (the 40k-instance city scene). Only kicks in for real
+                // instance counts; small instancers keep the rich path with
+                // per-corner colors.
+                std::size_t totalInstances = 0;
+                for (std::size_t pi = 0; pi < inst.prototypes.size(); ++pi) {
+                    totalInstances += inst.prototypes[pi].restTransforms.size() / 16;
+                }
+                if (!_imp->fastPathDisabled && totalInstances >= 32) {
+                    std::vector<GpuMeshBuffers*> protoBufs;
+                    bool allReady = true;
+                    for (std::size_t pi = 0; pi < inst.prototypes.size() && allReady; ++pi) {
                         const GeoArchiveInstancerPrototype& proto = inst.prototypes[pi];
                         for (std::size_t mi = 0; mi < proto.meshIndices.size(); ++mi) {
                             MeshDataPtr pm = instAp->getMeshDataByMeshIndex(proto.meshIndices[mi], -1.0);
-                            if (!pm || pm->numVertices == 0) continue;
-                            SceneNode tmp = sn;
-                            tmp.type = eSceneNodeMesh;
-                            tmp.meshData = pm;
-                            tmp.archiveEntryIdx = -1;
-                            if (pi < sn.instancerPrototypeMaterial.size()) {
-                                tmp.materialNode = sn.instancerPrototypeMaterial[pi];
-                            }
+                            GpuMeshBuffers* g = ensureGpuMeshBuffers(_imp->meshGpuCache, pm,
+                                                                    _imp->paintSerial,
+                                                                    _imp->vboBuildCount);
+                            if (!g) { allReady = false; break; }
+                            protoBufs.push_back(g);
+                        }
+                    }
+                    if (allReady && !protoBufs.empty()) {
+                        const ShadingMode mode = _imp->shadingMode;
+                        const bool lit = (mode == eShaded || mode == eShadedWire);
+                        fastMeshBeginState(lit);
+                        std::size_t bufIdx = 0;
+                        for (std::size_t pi = 0; pi < inst.prototypes.size(); ++pi) {
+                            const GeoArchiveInstancerPrototype& proto = inst.prototypes[pi];
                             const std::size_t nInst = proto.restTransforms.size() / 16;
-                            for (std::size_t k = 0; k < nInst; ++k) {
-                                glPushMatrix();
-                                glMultMatrixf(&proto.restTransforms[k * 16]);
-                                drawMeshNode(tmp);
-                                glPopMatrix();
+                            for (std::size_t mi = 0; mi < proto.meshIndices.size(); ++mi, ++bufIdx) {
+                                const GpuMeshBuffers& g = *protoBufs[bufIdx];
+                                fastMeshBind(g, lit);
+                                for (std::size_t k = 0; k < nInst; ++k) {
+                                    glPushMatrix();
+                                    glMultMatrixf(&proto.restTransforms[k * 16]);
+                                    fastMeshDraw(g, mode, /*edgeAllowed*/ false);
+                                    glPopMatrix();
+                                }
+                                _imp->instFastDraws += (int)nInst;
                             }
+                        }
+                        fastMeshEndState(lit);
+                        break;
+                    }
+                }
+
+                // Immediate-mode fallback (also the small-instancer path).
+                for (std::size_t pi = 0; pi < inst.prototypes.size(); ++pi) {
+                    const GeoArchiveInstancerPrototype& proto = inst.prototypes[pi];
+                    for (std::size_t mi = 0; mi < proto.meshIndices.size(); ++mi) {
+                        MeshDataPtr pm = instAp->getMeshDataByMeshIndex(proto.meshIndices[mi], -1.0);
+                        if (!pm || pm->numVertices == 0) continue;
+                        SceneNode tmp = sn;
+                        tmp.type = eSceneNodeMesh;
+                        tmp.meshData = pm;
+                        tmp.archiveEntryIdx = -1;
+                        if (pi < sn.instancerPrototypeMaterial.size()) {
+                            tmp.materialNode = sn.instancerPrototypeMaterial[pi];
+                        }
+                        const std::size_t nInst = proto.restTransforms.size() / 16;
+                        for (std::size_t k = 0; k < nInst; ++k) {
+                            glPushMatrix();
+                            glMultMatrixf(&proto.restTransforms[k * 16]);
+                            drawMeshNode(tmp);
+                            glPopMatrix();
                         }
                     }
                 }
@@ -2671,8 +2940,9 @@ Viewport3D::paintGL()
     if (vpStats) {
         const double ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - vpT0).count();
-        std::fprintf(stderr, "[VP3D-STATS] serial=%d total=%.2fms thisPaintVboBuilds=%d\n",
-                     _imp->paintSerial, ms, _imp->vboBuildCount);
+        std::fprintf(stderr, "[VP3D-STATS] serial=%d total=%.2fms thisPaintVboBuilds=%d culledMeshes=%d instDraws=%d\n",
+                     _imp->paintSerial, ms, _imp->vboBuildCount, _imp->culledMeshCount,
+                     _imp->instFastDraws);
     }
 }
 
@@ -6667,6 +6937,58 @@ Viewport3D::drawGroupNode(const SceneNode& sn, const std::vector<SceneNode>& sce
 }
 
 bool
+Viewport3D::meshNodeInFrustum(const SceneNode& sn) const
+{
+    // No frustum this paint (degenerate matrices) or no cached bounds for this
+    // mesh: keep it — a false cull would blank visible geometry.
+    if (!_imp->frustumValid || !sn.hasBounds) {
+        return true;
+    }
+
+    // Transform the 8 local-space AABB corners into world space.
+    const float* M = sn.worldMatrix;
+    float corners[8][3];
+    const float xs[2] = { sn.boundsMin[0], sn.boundsMax[0] };
+    const float ys[2] = { sn.boundsMin[1], sn.boundsMax[1] };
+    const float zs[2] = { sn.boundsMin[2], sn.boundsMax[2] };
+    int n = 0;
+    for (int i = 0; i < 2; ++i) {
+        for (int j = 0; j < 2; ++j) {
+            for (int k = 0; k < 2; ++k) {
+                corners[n][0] = M[0] * xs[i] + M[4] * ys[j] + M[8]  * zs[k] + M[12];
+                corners[n][1] = M[1] * xs[i] + M[5] * ys[j] + M[9]  * zs[k] + M[13];
+                corners[n][2] = M[2] * xs[i] + M[6] * ys[j] + M[10] * zs[k] + M[14];
+                // A non-finite bound or transform must never be culled (NaN
+                // comparisons would read as "outside every plane").
+                if (!std::isfinite(corners[n][0]) || !std::isfinite(corners[n][1]) ||
+                    !std::isfinite(corners[n][2])) {
+                    return true;
+                }
+                ++n;
+            }
+        }
+    }
+
+    // Reject only when ALL corners are on the outside of one plane (separating
+    // plane test). Straddling boxes stay visible.
+    for (int p = 0; p < 6; ++p) {
+        const float* pl = _imp->frustumPlanes[p];
+        bool allOutside = true;
+        for (int v = 0; v < 8; ++v) {
+            if (pl[0] * corners[v][0] + pl[1] * corners[v][1] +
+                pl[2] * corners[v][2] + pl[3] >= 0.0f) {
+                allOutside = false;
+                break;
+            }
+        }
+        if (allOutside) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool
 Viewport3D::sceneNodeLocalBounds(const SceneNode& sn, float bmin[3], float bmax[3]) const
 {
     // Meshes (ReadGeo, GeoBuilder, archive entries, Zap3D...): scan the
@@ -6794,115 +7116,20 @@ Viewport3D::drawGroupBounds(const SceneNode& sn, const std::vector<SceneNode>& s
 bool
 Viewport3D::drawMeshNodeFast(const SceneNode& sn) const
 {
-    MeshDataPtr mesh = sn.meshData;
-    if (!mesh || mesh->numVertices == 0) return false;
-
-    const MeshData* key = mesh.get();
-    std::map<const MeshData*, GpuMeshBuffers>::iterator it =
-        _imp->meshGpuCache.find(key);
-    if (it == _imp->meshGpuCache.end() ||
-        (it->second.valid &&
-         (it->second.version != mesh->version ||
-          it->second.vertexCount != (std::size_t)mesh->numVertices)) ||
-        !it->second.valid) {
-        if (it != _imp->meshGpuCache.end()) {
-            deleteGpuMeshBuffers(it->second);
-            _imp->meshGpuCache.erase(it);
-        }
-        GpuMeshBuffers g;
-        if (!buildGpuMeshBuffers(*mesh, g)) {
-            return false;
-        }
-        ++_imp->vboBuildCount;
-        it = _imp->meshGpuCache.insert(std::make_pair(key, g)).first;
-    }
-
-    GpuMeshBuffers& g = it->second;
-    if (!g.valid || g.indexCount == 0) return false;
-    g.lastUsedSerial = _imp->paintSerial;
+    const MeshDataPtr mesh = sn.meshData;
+    GpuMeshBuffers* gp = ensureGpuMeshBuffers(_imp->meshGpuCache, mesh,
+                                              _imp->paintSerial, _imp->vboBuildCount);
+    if (!gp) return false;
+    const GpuMeshBuffers& g = *gp;
 
     // One-shot state setup (no per-mesh glGet/glIsEnabled queries) and the
     // full shading ladder. Previously every mode drew the same lit fill.
     const ShadingMode mode = _imp->shadingMode;
-    glUseProgram(0);
-    glDisable(GL_TEXTURE_2D);
-    glEnableClientState(GL_VERTEX_ARRAY);
-    glBindBuffer(GL_ARRAY_BUFFER, g.vbo);
-    glVertexPointer(3, GL_FLOAT, 0, 0);
-
     const bool lit = (mode == eShaded || mode == eShadedWire);
-    if (lit) {
-        glEnable(GL_LIGHTING);
-        glEnable(GL_LIGHT0);
-        glEnable(GL_COLOR_MATERIAL);
-        glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
-        glEnable(GL_NORMALIZE);
-        GLfloat lpos[4] = { kViewportLightDirEye[0], kViewportLightDirEye[1],
-                            kViewportLightDirEye[2], 0.0f };
-        GLfloat ldif[4] = { 0.85f, 0.85f, 0.85f, 1.0f };
-        GLfloat lamb[4] = { 0.25f, 0.25f, 0.25f, 1.0f };
-        glLightfv(GL_LIGHT0, GL_POSITION, lpos);
-        glLightfv(GL_LIGHT0, GL_DIFFUSE, ldif);
-        glLightfv(GL_LIGHT0, GL_AMBIENT, lamb);
-        glEnableClientState(GL_NORMAL_ARRAY);
-        glBindBuffer(GL_ARRAY_BUFFER, g.nbo);
-        glNormalPointer(GL_FLOAT, 0, 0);
-    } else {
-        glDisable(GL_LIGHTING);
-    }
-
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g.ibo);
-    if (mode == eWireframe) {
-        glColor3f(0.75f, 0.75f, 0.75f);
-        glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
-        glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_INT, 0);
-        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-    } else if (mode == eShadedWire) {
-        glColor3f(0.72f, 0.74f, 0.78f);
-        glEnable(GL_POLYGON_OFFSET_FILL);
-        glPolygonOffset(1.0f, 1.0f);
-        glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_INT, 0);
-        glDisable(GL_POLYGON_OFFSET_FILL);
-        // Above the edge budget the per-triangle wire overlay is both very
-        // dense and a second full pass over millions of triangles (MooreLane:
-        // 21M). Keep Shaded+Wire as a clean shaded fill there; Wireframe still
-        // draws the lines explicitly.
-        if (_imp->edgeBuildAllowed) {
-            glDisable(GL_LIGHTING);
-            glColor3f(0.32f, 0.32f, 0.32f);
-            glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
-            glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_INT, 0);
-            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-        }
-    } else if (mode == eFaceOrientation) {
-        glDisable(GL_LIGHTING);
-        glEnable(GL_CULL_FACE);
-        glCullFace(GL_BACK);
-        glColor3f(0.25f, 0.45f, 1.0f);
-        glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_INT, 0);
-        glCullFace(GL_FRONT);
-        glColor3f(1.0f, 0.30f, 0.25f);
-        glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_INT, 0);
-        glCullFace(GL_BACK);
-        glDisable(GL_CULL_FACE);
-    } else {
-        // eFlat / eShaded
-        glColor3f(lit ? 0.72f : 0.55f, lit ? 0.74f : 0.58f, lit ? 0.78f : 0.62f);
-        glDrawElements(GL_TRIANGLES, g.indexCount, GL_UNSIGNED_INT, 0);
-    }
-
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-    if (lit) {
-        glDisableClientState(GL_NORMAL_ARRAY);
-        glDisable(GL_NORMALIZE);
-        glDisable(GL_COLOR_MATERIAL);
-        glDisable(GL_LIGHT0);
-        glDisable(GL_LIGHTING);
-    }
-    glDisableClientState(GL_VERTEX_ARRAY);
-    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-    glDisable(GL_CULL_FACE);
+    fastMeshBeginState(lit);
+    fastMeshBind(g, lit);
+    fastMeshDraw(g, mode, _imp->edgeBuildAllowed);
+    fastMeshEndState(lit);
     return true;
 }
 

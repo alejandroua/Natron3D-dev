@@ -202,9 +202,24 @@ Replace the proxy with retained GPU geometry:
    - Draw with `glDrawElements` (client arrays / VBO); no per-vertex calls.
 2. **Frustum culling** using the cached local AABB transformed by
    `SceneNode::worldMatrix` (plane extraction from the current proj*view).
+   **DONE 2026-12-12** — `Viewport3D::paintGL` extracts the six world planes
+   from the locator base proj*view (`extractWorldFrustumPlanes`) and the scene
+   loop skips `eSceneNodeMesh` nodes whose cached AABB is fully outside
+   (`meshNodeInFrustum`, separating-plane test). Conservative: no cached bounds
+   or a degenerate matrix (non-finite plane) keeps the node. `[VP3D-STATS]`
+   prints `culledMeshes=`. Verified: Cube3D + Sphere3D at ±3 X both render.
 3. **Native instancing draw**: one prototype VBO + `glDrawElementsInstanced` or
    per-instance matrix uniforms for PointInstancers (already native in Cycles/
-   Scanline).
+   Scanline). **DONE 2026-12-12** (fixed-function variant): the viewport
+   instancer case builds one retained `GpuMeshBuffers` set per prototype
+   (`ensureGpuMeshBuffers`, shared with the mesh fast path) and issues one
+   `glDrawElements` per instance transform instead of the per-vertex immediate
+   loop, with fixed-function state (lighting/arrays) set once per paint and
+   one `glPushMatrix/glMultMatrixf` per instance. Applies when an instancer
+   has ≥ 32 instances (`NATRON_VP3D_NO_FASTPATH` disables it); small
+   instancers keep the rich per-corner-color path. `[VP3D-STATS]` prints
+   `instDraws=`. Verified with the 40k-instance city scene: 8 prototype VBO
+   builds, `instDraws=40000`, paint 5.5 ms (was immediate-mode per vertex).
 4. **Wire overlay**: separate edge IBO built lazily only when the wire shading
    mode is selected and under a face budget.
 5. **Remove the automatic AABB proxy.** Keep the proxy only as a last-resort

@@ -213,6 +213,12 @@ private:
     // Local-space bounds of one scene node's geometry (mesh space, i.e. before
     // the node's own transform). False for lights / cameras / point clouds.
     bool sceneNodeLocalBounds(const SceneNode& sn, float bmin[3], float bmax[3]) const;
+
+    // Conservative world-space AABB-vs-view-frustum test for a mesh node.
+    // Returns true (keep drawing) when bounds or the frustum are unavailable.
+    // Uses the per-paint frustum planes captured in paintGL; the AABB is the
+    // SceneGraph-cached local box transformed by `sn.worldMatrix`.
+    bool meshNodeInFrustum(const SceneNode& sn) const;
     // Dashed bbox around one mesh node's own geometry (ReadGeo single/merged),
     // gated by the node's Show Bounding Box knob; silent without the knob.
     void drawMeshBBoxIfNeeded(const SceneNode& sn) const;
