@@ -86,6 +86,34 @@ test checks the copies carry the right part (1 part / 8 verts / 6 faces), have
 Bake Transforms forced on, and that a `Group3d_RebuiltMaterials_*` root was
 built. Rebuilt parts are static (rest pose).
 
+## Skinning / blend shapes - spec acceptance (no Blender)
+
+Blender's USD importer is not a reference for rigs it cannot represent (the
+HumanFemale skeleton has negative-determinant bone matrices, so Blender skips
+its skeletal animation; it also fails to bake meshes with inherited
+`skel:skeleton` bindings). The acceptance path for UsdSkel therefore compares
+the neutral archive against **OpenUSD's own evaluation**:
+
+```bat
+:: 1) reference from pxr (bundled helper interpreter has usd-core)
+set PYTHONPATH=Natron-install\bin\usdhelper\python\Lib\site-packages
+Natron-install\bin\usdhelper\python\python.exe Natron\tools\usd-samples\usd_skel_pxr_ref.py ^
+    --walk C:\path\to\HumanFemale.walk.usd
+
+:: 2) archive vs reference inside Natron
+set NATRON_USD_WALK=C:\path\to\HumanFemale.walk.usd
+Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_skel_numeric_test.py
+```
+
+`usd_skel_pxr_ref.py` writes `usd_skel_ref.json` into the (gitignored) asset
+directory. Fixtures use `UsdSkel.BakeSkinning` (includes blend shapes) at all
+11 time codes; the walk uses the per-prim `SkinningQuery.ComputeSkinnedPoints`
+path with the skeleton→mesh-local conversion, because BakeSkinning does not
+bake inherited skin bindings. The test checks bbox, probe vertices, coordinate
+sums, vertex counts and per-frame variation, printing
+`SKEL RESULT DONE_OK`. The render-parity policy (Blender only on the shared
+feature set) is documented in `Natron/tools/usd-scene-tests/README.md`.
+
 ## Test
 
 ```bat
