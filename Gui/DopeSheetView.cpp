@@ -2853,6 +2853,19 @@ DopeSheetView::centerOnSelection()
         range.second += diffRange;
     }
 
+    // The key icons are centred on the key time: fitting [firstKey, lastKey]
+    // exactly centres the end keys on the widget border, so they are cut in
+    // half (or look absent on a narrow pane, e.g. two keys at frame 1 and 130).
+    // Leave a small horizontal margin so every key is fully inside the view.
+    actualRange = range.second - range.first;
+    {
+        double pad = actualRange * 0.04;
+        if (pad < 1.0) {
+            pad = 1.0;
+        }
+        range.first -= pad;
+        range.second += pad;
+    }
 
     _imp->zoomContext.fill( range.first, range.second,
                             _imp->zoomContext.bottom(), _imp->zoomContext.top() );
@@ -3045,6 +3058,10 @@ DopeSheetView::onNodeAdded(DSNode *dsNode)
             _imp->computeGroupRange( parentGroupDSNode.get() );
         }
     }
+
+    if (!_imp->zoomOrPannedSinceLastFit) {
+        centerOnSelection();
+    }
 } // DopeSheetView::onNodeAdded
 
 void
@@ -3095,6 +3112,28 @@ DopeSheetView::onKeyframeChanged()
         if (parentGroupDSNode) {
             _imp->computeGroupRange( parentGroupDSNode.get() );
         }
+    }
+
+    // Keys added interactively (or by a script) after the view was opened:
+    // while the user has not zoomed/panned, keep the view fitted to the keys,
+    // otherwise a new key can land outside the current zoom range.
+    if (!_imp->zoomOrPannedSinceLastFit) {
+        centerOnSelection();
+    } else {
+        redraw();
+    }
+}
+
+void
+DopeSheetView::onKeyframeSetOrRemoved()
+{
+    // A knob gained or lost keyframes from the UI or a script. As long as the
+    // user has not zoomed/panned the view, re-fit so new keys are visible
+    // (including keys added to a node whose rows were already displayed).
+    if (!_imp->zoomOrPannedSinceLastFit) {
+        centerOnSelection();
+    } else {
+        redraw();
     }
 }
 

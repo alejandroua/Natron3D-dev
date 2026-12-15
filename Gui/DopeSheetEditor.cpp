@@ -130,6 +130,9 @@ DopeSheetEditor::DopeSheetEditor(Gui *gui,
     connect( _imp->model, SIGNAL(modelChanged()),
              _imp->dopeSheetView, SLOT(redraw()) );
 
+    connect( _imp->model, SIGNAL(keyframeSetOrRemoved(DSKnob*)),
+             _imp->dopeSheetView, SLOT(onKeyframeSetOrRemoved()) );
+
     connect( _imp->model->getSelectionModel(), SIGNAL(keyframeSelectionChangedFromModel(bool)),
              _imp->dopeSheetView, SLOT(onKeyframeSelectionChanged()) );
 

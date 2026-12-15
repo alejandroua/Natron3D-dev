@@ -221,6 +221,9 @@ public Q_SLOTS:
      */
     void onKeyframeChanged();
 
+    /// Called when the model reports that a knob gained or lost keyframes.
+    void onKeyframeSetOrRemoved();
+
     /**
      * @brief Updates the range of the node associated with the modified knob
      * that emitted the signal.
