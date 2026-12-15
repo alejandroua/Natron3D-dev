@@ -149,7 +149,7 @@ $implIn = Get-Content (Join-Path $OpenUsdSrc "pxr\base\work\impl.h.in") -Raw
 $implIn = $implIn.Replace("@PXR_WORK_IMPL_HEADER@", '"pxr/base/work/workTBB/impl.h"')
 Set-Content -LiteralPath (Join-Path $include "pxr\base\work\impl.h") -Value $implIn -Encoding ASCII
 
-$jsonDir = Join-Path $natron "libs\tinyusdz\src\external\jsonhpp"
+$jsonDir = Join-Path $natron "libs\nlohmann_json"
 $source = Join-Path $here "usdhelper_native.cpp"
 $exe = Join-Path $build "usdhelper_native.exe"
 $bat = Join-Path $build "compile.bat"

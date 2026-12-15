@@ -135,10 +135,10 @@ if [ -f "$USDH_PYZIP" ] && [ -f "$USDH_WHEEL" ]; then
   if [ -n "$usdver" ]; then
     ok "OpenUSD helper staged (usd $usdver)"
   else
-    warn "OpenUSD helper staged but pxr import failed — ReadGeo falls back to tinyusdz"
+    warn "OpenUSD helper staged but pxr import failed — ReadGeo USD import will be unavailable"
   fi
 else
-  warn "OpenUSD helper vendor files missing (tools/usdhelper/vendor) — skipping; ReadGeo USD uses tinyusdz"
+  warn "OpenUSD helper vendor files missing (tools/usdhelper/vendor) — skipping; ReadGeo USD import will be unavailable"
 fi
 
 # --- OFX plugins into .ofx.bundle/Contents/Win64 ---

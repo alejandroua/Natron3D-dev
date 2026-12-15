@@ -81,12 +81,10 @@ readGeoInputFileExtensions()
     exts.push_back("fbx");
     exts.push_back("glb");
     exts.push_back("gltf");
-#ifdef NATRON_HAVE_USD
     exts.push_back("usd");
     exts.push_back("usda");
     exts.push_back("usdc");
     exts.push_back("usdz");
-#endif
 #ifdef NATRON_HAVE_ALEMBIC
     exts.push_back("abc");
 #endif
@@ -3925,6 +3923,39 @@ ReadGeo::loadSceneGeo(const std::string& path, const std::function<bool(double)>
         }
     }
 
+    // Single-mesh mode materialises one copy per PointInstancer instance. On
+    // huge instanced scenes (MooreLane's ~145k instances) that merge can exceed
+    // RAM and die with std::bad_alloc. Estimate the final buffers and refuse
+    // with a clear, actionable message instead of crashing.
+    if (chosenIdx == 0 && instanceTotal > 0) {
+        const double estBytes =
+            (double)totalVerts * 12.0 +   // positions (3 * float)
+            (double)totalFaces * 96.0;    // indices, counts, UVs, face colors
+        const std::size_t avail = geoAvailableMemoryBytes();
+        double limitBytes = (avail > 0) ? (double)avail * 0.8 : 8.0 * 1024.0 * 1024.0 * 1024.0;
+        if (const char* mv = std::getenv("NATRON_USD_SINGLE_MAX_GB")) {
+            const double d = std::atof(mv);
+            if (d > 0.0) {
+                const double envBytes = d * 1024.0 * 1024.0 * 1024.0;
+                if (envBytes < limitBytes) limitBytes = envBytes;
+            }
+        }
+        if (limitBytes > 0.0 && estBytes > limitBytes) {
+            const double estGB = estBytes / (1024.0 * 1024.0 * 1024.0);
+            const double limGB = limitBytes / (1024.0 * 1024.0 * 1024.0);
+            char msg[640];
+            std::snprintf(msg, sizeof(msg),
+                "%s: single-mesh mode would flatten %llu instances into %llu "
+                "verts (~%.1f GB, budget %.1f GB). Turn off 'Output Single "
+                "Mesh' (hierarchy mode) or raise NATRON_USD_SINGLE_MAX_GB.",
+                fmtName,
+                (unsigned long long)instanceTotal,
+                (unsigned long long)totalVerts, estGB, limGB);
+            setPersistentMessage(eMessageTypeError, msg);
+            return;
+        }
+    }
+
     AppInstancePtr progressApp = getApp();
     NodePtr progressNode = getNode();
     const bool showProgress = heavyMerged && chosenIdx == 0 &&
@@ -6101,20 +6132,8 @@ ReadGeo::importUsdSceneObjects(bool wantCameras)
     std::vector<GeoArchiveCameraData> cameras;
     std::vector<GeoArchiveLightData> lights;
     std::string err;
-    bool listed = false;
-    if (usdOpenUsdHelperEnabled()) {
-        listed = listUsdSceneObjectsViaHelper(filePath, &cameras, &lights, err);
-        if (!listed && std::getenv("NATRON_DEBUG_GEOIO")) {
-            std::fprintf(stderr, "[GEOIO] Import Cameras/Lights: OpenUSD helper "
-                                 "unavailable, falling back to tinyusdz: %s\n",
-                         err.c_str());
-        }
-    }
-    if (!listed) {
-        cameras.clear();
-        lights.clear();
-        listed = listUsdSceneObjects(filePath, &cameras, &lights, err);
-    }
+    const bool listed =
+        listUsdSceneObjectsViaHelper(filePath, &cameras, &lights, err);
     if (!listed) {
         setPersistentMessage(eMessageTypeError,
             std::string("Import Cameras/Lights: ") + err);
@@ -6460,7 +6479,6 @@ ReadGeo::adoptSharedArchivePart(const GeoArchiveResult& partArchive,
     _imp->rt.data = partArchive;
     _imp->rt.isUsd = true;
     _imp->rt.isFbx = false;
-    _imp->rt.usdStage = NULL;
     _imp->rt.fbxScene = NULL;
     _imp->rt.hasAnimation = false;
     _imp->rt.animTimeBegin = 0.0;

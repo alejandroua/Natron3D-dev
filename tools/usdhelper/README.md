@@ -12,47 +12,47 @@ writes a self-contained neutral archive that Natron reads into its
 ## Run
 
 ```powershell
-# Development: Blender 5.2's bundled Python already ships pxr.
+# Production helper (staged by 06-install): MSVC + the wheel's usd_ms.dll.
+Natron-install\bin\usdhelper\usdhelper_native.exe `
+  --input scene.usd --out scene.usdarc --report scene.report.json
+
+# Development: the Python parity wrapper (not staged; needs Blender's Python
+# or any Python with usd-core).
 & "C:\Program Files\Blender Foundation\Blender 5.2\5.2\python\bin\python.exe" `
   usdhelper.py --input scene.usd --out scene.usdarc --report scene.report.json
-
-# Production: any Python with the usd-core wheel (e.g. 3.14 cp314).
-python usdhelper.py --input scene.usd --out scene.usdarc
 ```
 
 Options: `--time <code>` (default: authored start / default), `--widths-scale`,
-`--report <json>`, `--version`.
+`--report <json>`, `--stdout`, `--version`.
 
 ## Natron integration
 
-The helper is **on by default** when a staged bundle exists. `06-install` stages
-a self-contained CPython 3.14 embeddable + `usd-core` 26.11 wheel (plus the
-optional NumPy wheel used to accelerate large meshes) at
-`Natron-install/bin/usdhelper/` (the MSYS2 Python cannot load the MSVC wheel, so
-the official embeddable runtime is shipped). `ReadGeo` discovers
-`<exe>/../bin/usdhelper/{python/python.exe, usdhelper.py}` automatically - no
-environment variables needed. `07-verify` runs `usdhelper --version` and a tiny
-round-trip.
+The native helper is **on by default** when a staged bundle exists and is the
+**only** USD import path (there is no in-process reader). `06-install` stages
+the `usdhelper_native.exe` plus the `usd_ms.dll`/`tbb*` runtime and the
+`pxr/pluginfo` resources at `Natron-install/bin/usdhelper/` (the embeddable
+Python + `usd-core` wheel supply those DLLs/resources; no interpreter is
+launched). `ReadGeo` discovers `<exe>/../bin/usdhelper/usdhelper_native.exe`
+automatically - no environment variables needed. `07-verify` runs
+`usdhelper_native --version` and a tiny round-trip.
 
 Environment overrides (development / custom builds):
 
 ```powershell
-$env:NATRON_USD_OPENUSD = "1"   # force on; "0" forces tinyusdz
-$env:NATRON_USD_HELPER_PY = "<python.exe>"
+$env:NATRON_USD_HELPER_NATIVE = "...\usdhelper_native.exe"  # explicit helper
+$env:NATRON_USD_HELPER_PY = "<python.exe>"                  # dev parity wrapper only
 $env:NATRON_USD_HELPER_SCRIPT = "...\Natron\tools\usdhelper\usdhelper.py"
 $env:NATRON_DEBUG_GEOIO = "1"   # optional: prints the helper's report
 ```
 
-When neither the bundle nor the env vars are present (e.g. a dev `build-qt6`
-tree), `ReadGeo` falls back to tinyusdz. The helper runs as a child process with
-`PYTHONHOME`/`PYTHONPATH` cleared. The vendored runtime/wheel live in
-`tools/usdhelper/vendor/` (gitignored); `06-install` skips the helper with a
-warning when they are absent.
+When no helper is staged/configured (e.g. a dev `build-qt6` tree without one),
+`ReadGeo` reports the USD import as unavailable; there is no fallback reader.
+The vendored runtime/wheel live in `tools/usdhelper/vendor/` (gitignored);
+`06-install` skips the helper with a warning when they are absent.
 
-**Import Cameras / Import Lights** also go through the helper when it is
-enabled: the archive carries full `cameras[]`/`lights[]` records (see
-`NEUTRAL-ARCHIVE.md`) and `ReadGeo` reuses the already-written `.usdarc`, so the
-buttons do not re-parse. tinyusdz remains the fallback.
+**Import Cameras / Import Lights** also go through the helper: the archive
+carries full `cameras[]`/`lights[]` records (see `NEUTRAL-ARCHIVE.md`) and
+`ReadGeo` reuses the already-written `.usdarc`, so the buttons do not re-parse.
 
 The `.usdarc` is cached in `%TEMP%` keyed by the normalized absolute source path
 (size/mtime) and a hash of the helper script content, so a **reload or reopen
@@ -214,8 +214,8 @@ for ArDefaultResolver" (OpenUSD traps into `ArchDebuggerAttach`).
 ## v1 limits
 
 Xform and mesh-point animation are carried as time samples and evaluated
-in-process by the neutral path (`evaluateUsdNeutralArchiveFrame`); verified
-pixel-identical to the tinyusdz path on `usd_anim_cube.usda`. `UsdSkel`
+in-process by the neutral path (`evaluateUsdNeutralArchiveFrame`); verified on
+`usd_anim_cube.usda`. `UsdSkel`
 skinning and blend shapes are baked into the mesh `anim.points` at export
 (native), so the engine needs no skin evaluation. Not carried: topology
 animation, animated instancer transforms, deeper `UsdShade`. Native instancer

@@ -396,37 +396,11 @@ bool evaluateFbxArchiveFrame(void* scene,
  *  ReadGeoArchiveFbx.cpp (keeps ufbx.h out of this header). */
 void freeFbxArchiveScene(void* scene);
 
-/** USD (.usd / .usda / .usdc / .usdz) archive import via the vendored
- *  tinyusdz reader. Implemented in ReadGeoArchiveUsd.cpp.
- *
- *  READ-ONLY. The prim hierarchy is walked once into GeoArchiveResult (node
- *  entries + one mesh child per GeomMesh, bound UsdPreviewSurface factors).
- *  On success *outStage receives the live tinyusdz::Stage — the archive node
- *  owns it (free with freeUsdStage) because per-frame animation evaluation
- *  (time-sampled xformOps and mesh points) runs against it at render time.
- *  When Natron is built without NATRON_HAVE_USD the implementation returns
- *  ok=false with an explanatory error. */
-GeoArchiveResult loadUsdArchiveImport(const std::string& path, void** outStage);
-
-/** Free a Stage handed out by loadUsdArchiveImport. Implemented in
- *  ReadGeoArchiveUsd.cpp (keeps tinyusdz.hh out of this header). */
-void freeUsdStage(void* stage);
-
-/** Evaluate one frame of the USD archive: per-node local matrices from the
- *  time-sampled xformOps and per-mesh vertex positions from time-sampled
- *  `points`, sampled at `srcTime` (seconds; converted to USD time codes via
- *  the stage's timeCodesPerSecond). Static prims replay their rest pose.
- *  Returns false on evaluation failure (err filled). The morph override is
- *  not consumed yet (USD blend shapes are a later phase). */
-bool evaluateUsdArchiveFrame(void* stage,
-                             const GeoArchiveResult& data,
-                             double srcTime,
-                             GeoArchiveFrameEval& out,
-                             std::string& err,
-                             const GeoArchiveMorphOverride* morphOverride = NULL);
+// USD (.usd / .usda / .usdc / .usdz) is imported exclusively through the
+// OpenUSD out-of-process helper (see below). There is no in-process USD reader.
 
 /** Evaluate one frame of a USD archive loaded through the OpenUSD helper
- *  (neutral `.usdarc`, no live Stage / no tinyusdz). Uses the per-node matrix
+ *  (neutral `.usdarc`, no live Stage / no USD library). Uses the per-node matrix
  *  samples and per-mesh point samples carried in the archive; static entries
  *  replay their rest pose. `srcTime` is relative to `data.animTimeBegin` and
  *  the samples are in absolute source seconds. Implemented in
@@ -439,22 +413,22 @@ bool evaluateUsdNeutralArchiveFrame(const GeoArchiveResult& data,
 
 // --- OpenUSD out-of-process helper (Engine/Dev/OPENUSD-SCOPE.md) -----------
 //
-// The pxr-backed helper (tools/usdhelper/usdhelper.py) composes the stage,
-// samples the requested time, expands PointInstancer into native instancer
-// records and writes a neutral `.usdarc` (tools/usdhelper/NEUTRAL-ARCHIVE.md).
-// Natron parses that into GeoArchiveResult; it never links pxr.
+// The pxr-backed helper (tools/usdhelper, compiled native helper preferred)
+// composes the stage, samples the requested time, expands PointInstancer into
+// native instancer records and writes a neutral `.usdarc`
+// (tools/usdhelper/NEUTRAL-ARCHIVE.md). Natron parses that into
+// GeoArchiveResult; it never links pxr and has no other USD reader.
 //
-// Enabled by setting NATRON_USD_OPENUSD=1. The interpreter/script are located
-// from NATRON_USD_HELPER_PY / NATRON_USD_HELPER_SCRIPT (or a bundled default).
-// When disabled/unavailable callers fall back to tinyusdz.
+// The helper is located from NATRON_USD_HELPER_NATIVE (or a bundled
+// <exe>/../bin/usdhelper). NATRON_USD_OPENUSD=0 forces the "helper
+// unavailable" error.
 
-/** True when the OpenUSD helper path is enabled by the environment. */
+/** True when an OpenUSD helper is staged/configured. */
 bool usdOpenUsdHelperEnabled();
 
 /** Run the helper on `sourcePath` and load its neutral archive. Returns
  *  ok=false with `err` set on any failure (missing helper, process error,
- *  malformed archive); callers then fall back to tinyusdz. Implemented in
- *  ReadGeoArchiveUsdNeutral.cpp. */
+ *  malformed archive). Implemented in ReadGeoArchiveUsdNeutral.cpp. */
 GeoArchiveResult loadUsdArchiveViaOpenUsdHelper(const std::string& sourcePath,
                                                 std::string& err,
                                                 const std::function<bool(double)>* progress = nullptr);
@@ -527,27 +501,21 @@ struct GeoArchiveLightData
     std::string textureFile;       // DomeLight inputs:texture:file (resolved)
 };
 
-/** Parse `path` and collect its UsdGeomCamera prims + UsdLux light prims.
- *  The Stage is opened and freed inside the call (the caller only wants the
- *  rest-pose objects). Returns false with `err` filled on parse failure; a
- *  valid file with no cameras/lights returns true with empty vectors.
- *  When Natron is built without NATRON_HAVE_USD this returns false with an
- *  explanatory error. */
-bool listUsdSceneObjects(const std::string& path,
-                         std::vector<GeoArchiveCameraData>* cameras,
-                         std::vector<GeoArchiveLightData>* lights,
-                         std::string& err);
-
-/** Helper-backed variant of listUsdSceneObjects(). Runs (or reuses) the OpenUSD
- *  pxr helper for `sourcePath` and reads the cameras/lights it emitted, so
- *  Import Cameras/Lights matches the geometry the helper imported (composed
- *  references, deinstanced, stage-normalized). Returns false with `err` set
- *  when the helper is disabled/unavailable; callers then fall back to
- *  listUsdSceneObjects(). Implemented in ReadGeoArchiveUsdNeutral.cpp. */
+/** Collect `sourcePath`'s UsdGeomCamera prims + UsdLux light prims. Runs (or
+ *  reuses) the OpenUSD pxr helper for `sourcePath` and reads the cameras/lights
+ *  it emitted, so Import Cameras/Lights matches the geometry the helper
+ *  imported (composed references, deinstanced, stage-normalized). Returns false
+ *  with `err` set when the helper is unavailable. Implemented in
+ *  ReadGeoArchiveUsdNeutral.cpp. */
 bool listUsdSceneObjectsViaHelper(const std::string& sourcePath,
                                   std::vector<GeoArchiveCameraData>* cameras,
                                   std::vector<GeoArchiveLightData>* lights,
                                   std::string& err);
+
+/** Best-effort available physical memory in bytes (0 when unknown). Used to
+ *  gate the single-mesh flatten of huge instanced USD scenes before it hits
+ *  std::bad_alloc. Implemented in ReadGeoMemory.cpp. */
+std::size_t geoAvailableMemoryBytes();
 
 // --- shared per-frame runtime (GeoArchiveRuntime, ReadGeoImport.cpp) -------
 //
@@ -566,7 +534,6 @@ struct GeoArchiveRuntime
     // Archive data + format backend. Guarded by the owning node's data mutex.
     GeoArchiveResult data;
     void* fbxScene = NULL;    // live ufbx_scene when the file is .fbx (owned)
-    void* usdStage = NULL;    // live tinyusdz::Stage when the file is .usd* (owned)
     bool isFbx = false;
     bool isUsd = false;       // file is .usd/.usda/.usdc/.usdz
     bool hasAnimation = false;
@@ -637,7 +604,7 @@ private:
     mutable std::map<int, std::shared_ptr<const GeoArchiveFrameEval>> frameCache;
     // Serializes the ACTUAL evaluation (not just the cache map). The GUI
     // (viewport) and the render thread can request the same/other frames at
-    // the same time; the underlying parsers (tinyusdz Stage lookups,
+    // the same time; the underlying evaluators (glTF samplers,
     // ufbx_evaluate_scene) are NOT thread-safe, so two concurrent evaluations
     // on one runtime crashed. Order: acquire evalMutex first, then re-check
     // frameMutex/cache (never the other way round).

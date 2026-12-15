@@ -2,7 +2,9 @@
 
 _Status: scope started 2026-12-05. Follow-up to the "OpenUSD decision (2026-12-05)" in
 `RESEARCH_GAFFER_REUSE.md` (workspace root). This document scopes the work; it is not the
-implementation. tinyusdz stays frozen as a legacy read-only bridge (see that decision)._
+implementation. **Status 2026-12-15: complete — the native OpenUSD helper is the sole USD
+import path; the frozen tinyusdz bridge and the `NATRON_HAVE_USD` build gate have been
+removed (§11.6).**_
 
 ## 1. Decision summary
 
@@ -330,8 +332,8 @@ coverage and loading, cleanup last. Phase 1 shipped 2026-12-13 (Â§11.1).
 | 2 | GeomSubset multi-material splits | M (3â€“5 d) | **DONE 2026-12-13** (helper, native 0.5.0) |
 | 3 | Deeper UsdShade (UV sets/transforms, channel routing, primvars) | M (4â€“6 d) | **PARTIAL 2026-12-13** (primvar base color + UV set/transform baked; native 0.6.0) |
 | 4 | Subdivision surfaces + NURBS/curve fidelity | M/L (5â€“10 d, spike-gated) | **DONE 2026-12-13** (curve basis/NURBS evaluation + 12-sided tubes; native 0.7.0) |
-| 5 | Native-helper coverage + load perf | M (5â€“8 d) | 1â€“4 (so the native path is not behind) â€” **coverage DONE, zero-copy reader DONE 2026-12-13; streaming/async load remaining** |
-| 6 | Remove the frozen tinyusdz USD fallback | S (1â€“2 d) | bundle ships everywhere |
+| 5 | Native-helper coverage + load perf | M (5â€“8 d) | 1â€“4 (so the native path is not behind) — **coverage DONE, zero-copy reader DONE 2026-12-13, streaming/async DONE 2026-12-14; single-mesh OOM guard DONE 2026-12-15; serial helper conversion remaining** |
+| 6 | Remove the frozen tinyusdz USD fallback | S (1â€“2 d) | **DONE 2026-12-15** (reader + `NATRON_HAVE_USD` gate removed; native helper is the sole path; `07-verify` green without overrides) |
 
 ### 11.1 UsdSkel skinning + blend shapes
 
@@ -488,17 +490,31 @@ Status 2026-12-13: **coverage DONE; load perf partial.**
   disables; headless stays synchronous). Measured on `4004MooreLane...usda`
   (hierarchy): cold 2.83 s (streamed), warm 0.37 s; GUI `filename` setValue
   returns in ~2 ms.
-- **Remaining**: helper conversion is still serial before the stream; the
-  default single-mesh mode still OOMs on the MooreLane instance grass
-  (pre-existing flatten-every-instance blow-up; use hierarchy mode).
+- **Single-mesh OOM guard DONE 2026-12-15:** `ReadGeo::loadSceneGeo` estimates the
+  flatten-every-instance cost (`totalVerts*12 + totalFaces*96` bytes) and, when it
+  exceeds 80% of the available physical memory (`geoAvailableMemoryBytes()`, new
+  `Engine/Dev/Scene3D/ReadGeoMemory.cpp`; override with `NATRON_USD_SINGLE_MAX_GB`),
+  refuses the load with a persistent error telling the user to switch off
+  "Output Single Mesh" (hierarchy mode), instead of exhausting RAM. Small instancer
+  fixtures and hierarchy mode are unaffected.
+- **Remaining**: helper conversion is still serial before the stream.
 
 ### 11.6 Remove the frozen tinyusdz fallback
 
-- Delete the legacy tinyusdz USD reader path and `NATRON_HAVE_USD` fallback once the
-  staged helper bundle is universal (dev builds included); keep the format filters and
-  the "USD support not built" messaging for bundles without the helper.
+**DONE 2026-12-15.** The legacy in-process tinyusdz reader was deleted
+(`Engine/Dev/Scene3D/ReadGeoArchiveUsd.cpp`) along with `NATRON_HAVE_USD` (CMake
+option/define) and the tinyusdz library build/link block (`Natron/libs/CMakeLists.txt`).
+The `GeoArchiveRuntime::usdStage` member and the tinyusdz entry points
+(`loadUsdArchiveImport`, `freeUsdStage`, `evaluateUsdArchiveFrame`,
+`listUsdSceneObjects`) are gone; USD extensions are always listed and USD dispatch
+goes only through `loadUsdArchiveViaOpenUsdHelper` / `listUsdSceneObjectsViaHelper`.
+The helper bridge now vendors `nlohmann/json` under
+`Natron/libs/nlohmann_json/nlohmann/` (previously it came from the tinyusdz tree).
+Bundles without a staged helper report USD import as unavailable; there is no
+fallback reader.
 - **Acceptance**: no code path imports USD through tinyusdz; `07-verify` green without
-  `NATRON_USD_OPENUSD` overrides; docs/README updated.
+  `NATRON_USD_OPENUSD` overrides; docs/README updated. All USD test scripts
+  (`usd_read_test` 24 legs, curve/subset/shade/camlight/skel-numeric) `DONE_OK`.
 
 ### Verification harness
 

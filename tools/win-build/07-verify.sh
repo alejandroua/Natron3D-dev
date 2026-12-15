@@ -92,6 +92,6 @@ if [ -f "$USDH/usdhelper_native.exe" ]; then
     log "SKIP OpenUSD helper round-trip (usd_cube fixture absent)"
   fi
 else
-  warn "OpenUSD helper not staged — ReadGeo USD uses tinyusdz fallback"
+  warn "OpenUSD helper not staged — ReadGeo USD import will be unavailable"
 fi
 ok "Phase 07 (verify) complete — install at $I is good"

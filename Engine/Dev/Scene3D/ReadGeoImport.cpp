@@ -317,7 +317,6 @@ GeoArchiveRuntime::GeoArchiveRuntime() = default;
 GeoArchiveRuntime::~GeoArchiveRuntime()
 {
     if (fbxScene) freeFbxArchiveScene(fbxScene);
-    if (usdStage) freeUsdStage(usdStage);
 }
 
 void
@@ -326,10 +325,6 @@ GeoArchiveRuntime::clear()
     if (fbxScene) {
         freeFbxArchiveScene(fbxScene);
         fbxScene = NULL;
-    }
-    if (usdStage) {
-        freeUsdStage(usdStage);
-        usdStage = NULL;
     }
     isFbx = false;
     isUsd = false;
@@ -415,7 +410,7 @@ GeoArchiveRuntime::ensureFrameState(double fps, int key) const
         if (it != frameCache.end()) return it->second;
     }
 
-    // Serialize the evaluation itself: tinyusdz Stage lookups and
+    // Serialize the evaluation itself: the neutral USD sampler and
     // ufbx_evaluate_scene are not thread-safe, yet the GUI (viewport) and the
     // render thread can both call here for the same runtime. Re-check the cache
     // after taking the lock so a racing thread's result is reused.
@@ -454,9 +449,7 @@ GeoArchiveRuntime::ensureFrameState(double fps, int key) const
         }
     } else if (isUsd) {
         std::string err;
-        const bool ok = usdStage
-            ? evaluateUsdArchiveFrame(usdStage, data, srcTime, *st, err, &ovr)
-            : evaluateUsdNeutralArchiveFrame(data, srcTime, *st, err, &ovr);
+        const bool ok = evaluateUsdNeutralArchiveFrame(data, srcTime, *st, err, &ovr);
         if (!ok) {
             // Evaluation failure: identity locals + rest meshes — never a
             // half-evaluated scene.
@@ -627,27 +620,16 @@ GeoArchiveRuntime::loadFile(const std::string& path, bool reverseWinding, std::s
         data = loadFbxArchiveImport(path, &fbxScene);
     } else if (ext == ".usd" || ext == ".usda" || ext == ".usdc" || ext == ".usdz") {
         isUsd = true;
-        // OpenUSD (pxr) out-of-process helper when enabled; tinyusdz otherwise
-        // and as the fallback when the helper is missing/fails.
-        if (usdOpenUsdHelperEnabled()) {
-            std::string helperErr;
-            data = loadUsdArchiveViaOpenUsdHelper(path, helperErr, progress);
-            if (!data.ok) {
-                // A user cancellation is not a helper failure: never fall back
-                // to the (also blocking) tinyusdz parse.
-                if (helperErr == "cancelled") {
-                    err = "cancelled";
-                    return false;
-                }
-                if (std::getenv("NATRON_DEBUG_GEOIO") && !helperErr.empty()) {
-                    std::fprintf(stderr, "[GEOIO] OpenUSD helper unavailable, "
-                                         "falling back to tinyusdz: %s\n",
-                                 helperErr.c_str());
-                }
-                data = loadUsdArchiveImport(path, &usdStage);
-            }
-        } else {
-            data = loadUsdArchiveImport(path, &usdStage);
+        // USD is imported exclusively through the out-of-process OpenUSD
+        // helper (Engine/Dev/OPENUSD-SCOPE.md); there is no in-process reader.
+        std::string helperErr;
+        data = loadUsdArchiveViaOpenUsdHelper(path, helperErr, progress);
+        if (!data.ok) {
+            // A user cancellation is not a failure worth a fallback message.
+            err = (helperErr == "cancelled")
+                ? std::string("cancelled")
+                : (helperErr.empty() ? std::string("USD import failed") : helperErr);
+            return false;
         }
     } else {
         err = "Unsupported file extension for the scene-format reader. "

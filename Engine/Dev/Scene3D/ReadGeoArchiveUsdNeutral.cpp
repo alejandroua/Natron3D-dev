@@ -13,7 +13,7 @@
 
 #include "ReadGeoImport.h"
 
-#include "../../../libs/tinyusdz/src/external/jsonhpp/nlohmann/json.hpp"
+#include "../../../libs/nlohmann_json/nlohmann/json.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -847,9 +847,8 @@ resolveNativeHelper(std::string& native)
 bool
 usdOpenUsdHelperEnabled()
 {
-    // Explicit NATRON_USD_OPENUSD wins (1/0). Otherwise enable automatically
-    // when the helper is staged/configured - fresh installs get OpenUSD by
-    // default, dev builds without a staged helper keep using tinyusdz.
+    // Explicit NATRON_USD_OPENUSD wins (1/0). Otherwise the path is enabled
+    // when the native helper is staged/configured (there is no fallback).
     const char* v = std::getenv("NATRON_USD_OPENUSD");
     if (v && *v) return envTruthy("NATRON_USD_OPENUSD");
     std::string py, script, native;
@@ -1272,10 +1271,6 @@ listUsdSceneObjectsViaHelper(const std::string& sourcePath,
     if (cameras) cameras->clear();
     if (lights) lights->clear();
 
-    if (!usdOpenUsdHelperEnabled()) {
-        err = "OpenUSD helper is not enabled";
-        return false;
-    }
     std::string py, script, native;
     resolveHelperPaths(py, script);
     resolveNativeHelper(native);
