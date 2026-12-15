@@ -99,27 +99,37 @@ def main():
     if not os.path.isdir(app_src):
         sys.exit("no %s - build first" % app_src)
 
-    if os.path.isdir(args.out):
+    # Never delete --out itself: only the previous Natron.app inside it is
+    # replaced. This used to rmtree(args.out), so passing the wrong --out wiped
+    # an unrelated directory. Refuse an --out that would replace the build's own
+    # app bundle or that points at a filesystem/user root.
+    out_abs = os.path.abspath(args.out)
+    app_abs = os.path.abspath(app)
+    if app_abs == os.path.abspath(app_src) or app_abs == out_abs:
+        sys.exit("--out would replace the build's own Natron.app (%s)" % app)
+    if out_abs in (os.path.abspath(os.sep), os.path.abspath(os.path.expanduser("~"))):
+        sys.exit("refusing to bundle into %s" % args.out)
+    os.makedirs(args.out, exist_ok=True)
+    if os.path.isdir(app):
         # Finder and Spotlight recreate .DS_Store inside the tree as fast as
         # rmtree deletes it, so its final rmdir dies with ENOTEMPTY ("Directory
         # not empty") before anything is bundled. Retry, clearing whatever came
         # back, and fail with a readable message instead of a traceback.
         for _ in range(3):
-            shutil.rmtree(args.out, ignore_errors=True)
-            if not os.path.isdir(args.out):
+            shutil.rmtree(app, ignore_errors=True)
+            if not os.path.isdir(app):
                 break
-            for name in os.listdir(args.out):
+            for name in os.listdir(app):
                 try:
-                    os.remove(os.path.join(args.out, name))
+                    os.remove(os.path.join(app, name))
                 except OSError:
                     pass
             try:
-                os.rmdir(args.out)
+                os.rmdir(app)
             except OSError:
                 pass
-        if os.path.isdir(args.out):
-            sys.exit("cannot clear %s - something keeps writing into it" % args.out)
-    os.makedirs(args.out)
+        if os.path.isdir(app):
+            sys.exit("cannot clear %s - something keeps writing into it" % app)
     copy_tree(app_src, app)
     # stale intermediate binary from older builds (the real one is Natron)
     stale = os.path.join(contents, "MacOS", "Natron-bin")
