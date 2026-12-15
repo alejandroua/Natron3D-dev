@@ -40,11 +40,11 @@ JOBS="${JOBS:-auto}"             # "auto" = sysctl -n hw.ncpu
 NATRON_JOBS="${NATRON_JOBS:-}"   # empty = JOBS, capped at 8 (moc/autogen race)
 
 # ---- Source refs -----------------------------------------------------
-# The macOS work lives on branches, not tags — see patches/macos/README.md.
+# Pinned commits (previously branch tips); see patches/macos/README.md.
 CYCLES_REPO="https://github.com/Niik-l/cycles.git"
-CYCLES_REF="macos-debug"          # 5e561ff: NanoVDB 32.x fix + NATRON_*_DEBUG reports
+CYCLES_REF="5e561fff0086fa72ec637dd22e7689be6262c9a3"  # macos-debug: NanoVDB 32.x fix + NATRON_*_DEBUG reports
 OPENFX_MISC_REPO="https://github.com/alejandroua/openfx-misc.git"
-OPENFX_MISC_REF="macos"           # 2f0629fc: -Wl,-exported_symbols_list, no -bundle
+OPENFX_MISC_REF="3ca4afdfa465bfd7bafcc4158e7e5191b409cb1f"  # macos: -Wl,-exported_symbols_list, no -bundle
 OPENFX_IO_REPO="https://github.com/NatronGitHub/openfx-io.git"
 OPENFX_IO_REF="407918b0ae12e1644c9b789f80a5a2aae2d322a6"
 OPENPGL_VERSION="v0.7.0"
