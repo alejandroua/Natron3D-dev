@@ -3682,6 +3682,67 @@ Viewport3D::drawPointCloud() const
     glEnable(GL_DEPTH_TEST);
 }
 
+// Feed the application shaders their matrices. On macOS GLCompat::drawArrays
+// sets u_mvp/u_normalMatrix on the bound program from the compat matrix state;
+// on the native Windows/Linux path nothing did, so every custom-shader draw
+// collapsed to w = 0 (no splat cloud, no mesh fill). glGetFloatv is mapped to
+// GLCompat::getFloatv on macOS and is the real GL call elsewhere, so the same
+// helper reads the right projection/modelview on both paths.
+static void
+uploadShaderMatrices(GLuint prog)
+{
+    GLfloat proj[16];
+    GLfloat mv[16];
+    glGetFloatv(GL_PROJECTION_MATRIX, proj);
+    glGetFloatv(GL_MODELVIEW_MATRIX, mv);
+
+    GLfloat mvp[16];
+    for (int c = 0; c < 4; ++c) {
+        for (int r = 0; r < 4; ++r) {
+            mvp[c * 4 + r] = proj[0 * 4 + r] * mv[c * 4 + 0]
+                           + proj[1 * 4 + r] * mv[c * 4 + 1]
+                           + proj[2 * 4 + r] * mv[c * 4 + 2]
+                           + proj[3 * 4 + r] * mv[c * 4 + 3];
+        }
+    }
+    GLint loc = glGetUniformLocation(prog, "u_mvp");
+    if (loc >= 0) {
+        glUniformMatrix4fv(loc, 1, GL_FALSE, mvp);
+    }
+
+    loc = glGetUniformLocation(prog, "u_normalMatrix");
+    if (loc < 0) {
+        return;
+    }
+    // inverse-transpose of the upper-left 3x3 of the modelview
+    const GLfloat a00 = mv[0], a01 = mv[4], a02 = mv[8];
+    const GLfloat a10 = mv[1], a11 = mv[5], a12 = mv[9];
+    const GLfloat a20 = mv[2], a21 = mv[6], a22 = mv[10];
+    const GLfloat det = a00 * (a11 * a22 - a12 * a21)
+                      - a01 * (a10 * a22 - a12 * a20)
+                      + a02 * (a10 * a21 - a11 * a20);
+    GLfloat out[9];
+    if (std::fabs(det) < 1e-12f) {
+        out[0] = out[4] = out[8] = 1.0f;
+        out[1] = out[2] = out[3] = out[5] = out[6] = out[7] = 0.0f;
+    } else {
+        const GLfloat inv = 1.0f / det;
+        const GLfloat i00 =  (a11 * a22 - a12 * a21) * inv;
+        const GLfloat i01 = -(a01 * a22 - a02 * a21) * inv;
+        const GLfloat i02 =  (a01 * a12 - a02 * a11) * inv;
+        const GLfloat i10 = -(a10 * a22 - a12 * a20) * inv;
+        const GLfloat i11 =  (a00 * a22 - a02 * a20) * inv;
+        const GLfloat i12 = -(a00 * a12 - a02 * a10) * inv;
+        const GLfloat i20 =  (a10 * a21 - a11 * a20) * inv;
+        const GLfloat i21 = -(a00 * a21 - a01 * a20) * inv;
+        const GLfloat i22 =  (a00 * a11 - a01 * a10) * inv;
+        out[0] = i00; out[1] = i10; out[2] = i20;
+        out[3] = i01; out[4] = i11; out[5] = i21;
+        out[6] = i02; out[7] = i12; out[8] = i22;
+    }
+    glUniformMatrix3fv(loc, 1, GL_FALSE, out);
+}
+
 // Cached-buffer fill pass: one glDrawArrays over the corner array through the
 // mesh shader. Client arrays feed gl_Vertex / gl_Normal / gl_MultiTexCoord0.
 // baseColor carries the fallback tint (classic grey, or an archive entry's
@@ -3692,19 +3753,43 @@ drawCachedMeshFill(const Viewport3DMeshCache::Entry& E, GLuint prog, bool lit, b
                    const float baseColor[3])
 {
     glUseProgram(prog);
+    uploadShaderMatrices(prog);
     glUniform1i(glGetUniformLocation(prog, "u_tex"), 0);
     glUniform1i(glGetUniformLocation(prog, "u_mode"),
                 (lit ? 1 : 0) | (textured ? 2 : 0) | (!textured && E.hasVColor ? 4 : 0));
     glUniform3f(glGetUniformLocation(prog, "u_baseColor"), baseColor[0], baseColor[1], baseColor[2]);
+    // Feed the shader attributes explicitly by looked-up location. Legacy
+    // client arrays alone only feed the compat layer on macOS; on the native
+    // Windows/Linux path they do not reach the shader's attributes (see
+    // Gui/GLAttribLocations.h), which made coloured splats/particles black.
+    const GLint aPos = glGetAttribLocation(prog, "aPos");
+    const GLint aColor = glGetAttribLocation(prog, "aColor");
+    const GLint aUV = glGetAttribLocation(prog, "aUV");
+    const GLint aNormal = glGetAttribLocation(prog, "aNormal");
+    const GLsizei cs = (GLsizei)Viewport3DMeshCache::kCornerStride;
     glBindBuffer(GL_ARRAY_BUFFER, E.cornerVbo);
     glEnableClientState(GL_VERTEX_ARRAY);
     glVertexPointer(3, GL_FLOAT, Viewport3DMeshCache::kCornerStride, (const void*)0);
+    if (aPos >= 0) {
+        glEnableVertexAttribArray((GLuint)aPos);
+        glVertexAttribPointer((GLuint)aPos, 3, GL_FLOAT, GL_FALSE, cs, (const void*)0);
+    }
     glEnableClientState(GL_NORMAL_ARRAY);
     glNormalPointer(GL_BYTE, Viewport3DMeshCache::kCornerStride, (const void*)(std::ptrdiff_t)Viewport3DMeshCache::kNormalOffset);
+    if (aNormal >= 0) {
+        glEnableVertexAttribArray((GLuint)aNormal);
+        glVertexAttribPointer((GLuint)aNormal, 3, GL_BYTE, GL_TRUE, cs,
+                              (const void*)(std::ptrdiff_t)Viewport3DMeshCache::kNormalOffset);
+    }
     if (textured) {
         glClientActiveTexture(GL_TEXTURE0);
         glEnableClientState(GL_TEXTURE_COORD_ARRAY);
         glTexCoordPointer(2, GL_FLOAT, Viewport3DMeshCache::kCornerStride, (const void*)(std::ptrdiff_t)Viewport3DMeshCache::kUVOffset);
+        if (aUV >= 0) {
+            glEnableVertexAttribArray((GLuint)aUV);
+            glVertexAttribPointer((GLuint)aUV, 2, GL_FLOAT, GL_FALSE, cs,
+                                  (const void*)(std::ptrdiff_t)Viewport3DMeshCache::kUVOffset);
+        }
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     }
@@ -3712,14 +3797,30 @@ drawCachedMeshFill(const Viewport3DMeshCache::Entry& E, GLuint prog, bool lit, b
         glBindBuffer(GL_ARRAY_BUFFER, E.colorVbo);
         glEnableClientState(GL_COLOR_ARRAY);
         glColorPointer(3, GL_UNSIGNED_BYTE, 4, (const void*)0);
+        if (aColor >= 0) {
+            glEnableVertexAttribArray((GLuint)aColor);
+            glVertexAttribPointer((GLuint)aColor, 3, GL_UNSIGNED_BYTE, GL_TRUE, 4, (const void*)0);
+        }
     }
     glDrawArrays(GL_TRIANGLES, 0, E.cornerCount);
     if (!textured && E.hasVColor) {
+        if (aColor >= 0) {
+            glDisableVertexAttribArray((GLuint)aColor);
+        }
         glDisableClientState(GL_COLOR_ARRAY);
     }
     if (textured) {
+        if (aUV >= 0) {
+            glDisableVertexAttribArray((GLuint)aUV);
+        }
         glDisable(GL_BLEND);
         glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    }
+    if (aNormal >= 0) {
+        glDisableVertexAttribArray((GLuint)aNormal);
+    }
+    if (aPos >= 0) {
+        glDisableVertexAttribArray((GLuint)aPos);
     }
     glDisableClientState(GL_NORMAL_ARRAY);
     glDisableClientState(GL_VERTEX_ARRAY);
@@ -5441,6 +5542,7 @@ drawSoftSplatBuffer(const std::vector<float>& buf, GLuint shaderProg, bool shade
 
     if (shaderReady) {
         glUseProgram(shaderProg);
+        uploadShaderMatrices(shaderProg);
         // Volume splats keep the historical fixed scale (their "size" is a
         // preview splat radius, not a geometric diameter).
         glUniform1f(glGetUniformLocation(shaderProg, "u_pxPerUnit"), 500.0f);
@@ -5451,6 +5553,18 @@ drawSoftSplatBuffer(const std::vector<float>& buf, GLuint shaderProg, bool shade
         glEnableClientState(GL_COLOR_ARRAY);
         glVertexPointer(3, GL_FLOAT, stride, (void*)0);
         glColorPointer(4, GL_FLOAT, stride, (void*)(3 * sizeof(float)));
+        // Bind every attribute explicitly (looked up by name): the legacy client
+        // arrays above only feed the compat layer on macOS.
+        const GLint aPosLoc = glGetAttribLocation(shaderProg, "aPos");
+        const GLint aColorLoc = glGetAttribLocation(shaderProg, "aColor");
+        if (aPosLoc >= 0) {
+            glEnableVertexAttribArray(aPosLoc);
+            glVertexAttribPointer(aPosLoc, 3, GL_FLOAT, GL_FALSE, stride, (void*)0);
+        }
+        if (aColorLoc >= 0) {
+            glEnableVertexAttribArray(aColorLoc);
+            glVertexAttribPointer(aColorLoc, 4, GL_FLOAT, GL_FALSE, stride, (void*)(3 * sizeof(float)));
+        }
         GLint psizeLoc = glGetAttribLocation(shaderProg, "psize");
         if (psizeLoc >= 0) {
             glEnableVertexAttribArray(psizeLoc);
@@ -5458,6 +5572,8 @@ drawSoftSplatBuffer(const std::vector<float>& buf, GLuint shaderProg, bool shade
         }
         glDrawArrays(GL_POINTS, 0, count);
         if (psizeLoc >= 0) glDisableVertexAttribArray(psizeLoc);
+        if (aColorLoc >= 0) glDisableVertexAttribArray(aColorLoc);
+        if (aPosLoc >= 0) glDisableVertexAttribArray(aPosLoc);
         glDisableClientState(GL_COLOR_ARRAY);
         glDisableClientState(GL_VERTEX_ARRAY);
         glDisable(GL_POINT_SPRITE);
@@ -6101,6 +6217,7 @@ Viewport3D::drawParticlesNode(const SceneNode& sn) const
     if (_imp->particleShaderReady) {
         // Shader path: per-particle size via gl_PointSize + soft circle
         glUseProgram(_imp->particleShaderProgram);
+        uploadShaderMatrices(_imp->particleShaderProgram);
         // Particle size is a world-space diameter (ScanlineRender / Cycles /
         // ParticleInstance all use size * 0.5 as the radius), so project it
         // exactly: pixels = size * (viewH / (2 tan(fov/2))) / depth. The
@@ -6122,6 +6239,20 @@ Viewport3D::drawParticlesNode(const SceneNode& sn) const
         glVertexPointer(3, GL_FLOAT, stride, (void*)0);
         glColorPointer(4, GL_FLOAT, stride, (void*)(3 * sizeof(float)));
 
+        // Bind every attribute explicitly by looked-up location: legacy client
+        // arrays alone only feed the compat layer on macOS (see
+        // Gui/GLAttribLocations.h), so the native Windows/Linux path drew the
+        // particles with zero colour/position.
+        const GLint aPosLoc = glGetAttribLocation(_imp->particleShaderProgram, "aPos");
+        const GLint aColorLoc = glGetAttribLocation(_imp->particleShaderProgram, "aColor");
+        if (aPosLoc >= 0) {
+            glEnableVertexAttribArray(aPosLoc);
+            glVertexAttribPointer(aPosLoc, 3, GL_FLOAT, GL_FALSE, stride, (void*)0);
+        }
+        if (aColorLoc >= 0) {
+            glEnableVertexAttribArray(aColorLoc);
+            glVertexAttribPointer(aColorLoc, 4, GL_FLOAT, GL_FALSE, stride, (void*)(3 * sizeof(float)));
+        }
         // Bind psize attribute
         GLint psizeLoc = glGetAttribLocation(_imp->particleShaderProgram, "psize");
         if (psizeLoc >= 0) {
@@ -6132,6 +6263,8 @@ Viewport3D::drawParticlesNode(const SceneNode& sn) const
         glDrawArrays(GL_POINTS, 0, count);
 
         if (psizeLoc >= 0) glDisableVertexAttribArray(psizeLoc);
+        if (aColorLoc >= 0) glDisableVertexAttribArray(aColorLoc);
+        if (aPosLoc >= 0) glDisableVertexAttribArray(aPosLoc);
         glDisableClientState(GL_COLOR_ARRAY);
         glDisableClientState(GL_VERTEX_ARRAY);
 
@@ -6343,6 +6476,7 @@ Viewport3D::drawSplatsNode(const SceneNode& sn) const
         // GL_POINT_SPRITE in a compatibility context - macOS has no such enum
         // on core, where GLCompat swallows the enable.
         glUseProgram(_imp->particleShaderProgram);
+        uploadShaderMatrices(_imp->particleShaderProgram);
         GLint vp[4] = {0, 0, 0, 0};
         glGetIntegerv(GL_VIEWPORT, vp);
         // Stored diameters are in the file's units: world size = diameter * the
@@ -6353,6 +6487,20 @@ Viewport3D::drawSplatsNode(const SceneNode& sn) const
         glUniform1f(glGetUniformLocation(_imp->particleShaderProgram, "u_maxPx"), 96.0f);
         glEnable(GL_PROGRAM_POINT_SIZE);
         glEnable(GL_POINT_SPRITE);
+        // Feed the attributes explicitly by looked-up location: the legacy
+        // client arrays only feed the compat layer on macOS, on the native
+        // Windows/Linux path aColor read zeros (black splats) without these.
+        const GLint aPosLoc = glGetAttribLocation(_imp->particleShaderProgram, "aPos");
+        const GLint aColorLoc = glGetAttribLocation(_imp->particleShaderProgram, "aColor");
+        if (aPosLoc >= 0) {
+            glEnableVertexAttribArray(aPosLoc);
+            glVertexAttribPointer(aPosLoc, 3, GL_FLOAT, GL_FALSE, Viewport3DSplatCache::kStride, (void*)0);
+        }
+        if (aColorLoc >= 0) {
+            glEnableVertexAttribArray(aColorLoc);
+            glVertexAttribPointer(aColorLoc, 4, GL_UNSIGNED_BYTE, GL_TRUE, Viewport3DSplatCache::kStride,
+                                  (void*)(size_t)Viewport3DSplatCache::kColorOffset);
+        }
         const GLint psizeLoc = glGetAttribLocation(_imp->particleShaderProgram, "psize");
         if (psizeLoc >= 0) {
             glEnableVertexAttribArray(psizeLoc);
@@ -6361,6 +6509,8 @@ Viewport3D::drawSplatsNode(const SceneNode& sn) const
         }
         glDrawArrays(GL_POINTS, 0, E->count);
         if (psizeLoc >= 0) glDisableVertexAttribArray(psizeLoc);
+        if (aColorLoc >= 0) glDisableVertexAttribArray(aColorLoc);
+        if (aPosLoc >= 0) glDisableVertexAttribArray(aPosLoc);
         glDisable(GL_POINT_SPRITE);
         glDisable(GL_PROGRAM_POINT_SIZE);
         glUseProgram(0);
