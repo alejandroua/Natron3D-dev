@@ -123,9 +123,14 @@ CustomParamInteract::paintGL()
     {
         GLProtectAttrib a(GL_TRANSFORM_BIT);
         GLProtectMatrix p(GL_PROJECTION);
+        // GLProtectMatrix's glMatrixMode is compiled against the real GL entry
+        // points and does not select the compat layer's stack: select it here
+        // or the ortho lands on the modelview stack.
+        glMatrixMode(GL_PROJECTION);
         glLoadIdentity();
         glOrtho(-0.5, width() - 0.5, -0.5, height() - 0.5, 1, -1);
         GLProtectMatrix m(GL_MODELVIEW);
+        glMatrixMode(GL_MODELVIEW);
         glLoadIdentity();
 
         /*A parameter's interact draw function will have full responsibility for drawing the interact, including clearing the background and swapping buffers.*/

@@ -3270,12 +3270,16 @@ DopeSheetView::paintGL()
     {
         GLProtectAttrib a(GL_TRANSFORM_BIT | GL_COLOR_BUFFER_BIT);
         GLProtectMatrix p(GL_PROJECTION);
-
+        // GLProtectMatrix is compiled against the real GL entry points, so its
+        // glMatrixMode is a no-op for the compat layer. Select the stacks
+        // explicitly (as Histogram.cpp does); otherwise glOrtho lands on the
+        // modelview stack and the dope sheet draws nothing.
+        glMatrixMode(GL_PROJECTION);
         glLoadIdentity();
         glOrtho(zoomLeft, zoomRight, zoomBottom, zoomTop, 1, -1);
 
         GLProtectMatrix m(GL_MODELVIEW);
-
+        glMatrixMode(GL_MODELVIEW);
         glLoadIdentity();
 
         glCheckError();
