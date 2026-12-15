@@ -1461,6 +1461,25 @@ CyclesRender::render(const RenderActionArgs& args)
         CyclesRenderer* const wTarget = _imp->activeRenderer.get();
         std::atomic<bool> wDone(false);
         std::thread wWatcher;
+
+        // Joins the watcher on every exit path: a joinable std::thread destroyed
+        // on early return calls std::terminate, and !ok is what a successful
+        // cancel returns. stop() must also run before the renderer is destroyed,
+        // because the watcher dereferences wTarget.
+        struct WatcherStop
+        {
+            std::atomic<bool>& done;
+            std::thread& thread;
+            WatcherStop(std::atomic<bool>& d, std::thread& t) : done(d), thread(t) {}
+            void stop()
+            {
+                done.store(true);
+                if (thread.joinable()) {
+                    thread.join();
+                }
+            }
+            ~WatcherStop() { stop(); }
+        } wWatcherStop(wDone, wWatcher);
         if (std::getenv("NATRON_RENDER_TIMING")) {
             std::fprintf(stderr, "[CYCABORT] watcher=%d abortable=%d\n",
                          wAbortInfo ? 1 : 0, dynamic_cast<AbortableThread*>(QThread::currentThread()) ? 1 : 0);
@@ -1496,6 +1515,7 @@ CyclesRender::render(const RenderActionArgs& args)
             // — invalidate them so a later hash match can't serve torn data.
             _imp->cachedPassBuffers.clear();
             _imp->cachedHash = 0;
+            wWatcherStop.stop();
             _imp->activeRenderer.reset();
             return eStatusFailed;
         }
@@ -1535,10 +1555,7 @@ CyclesRender::render(const RenderActionArgs& args)
             }
         }
 
-        wDone.store(true);
-        if (wWatcher.joinable()) {
-            wWatcher.join();
-        }
+        wWatcherStop.stop();
 
         _imp->cachedHash = sceneHash;
         _imp->cachedWidth = renderW;
