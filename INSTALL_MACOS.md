@@ -93,7 +93,8 @@ sudo launchctl asuser $(id -u) sudo -u $USER env <VARS ABOVE> \
   Every shader involved is `#version 410 core`.
 - **Cycles is CPU-only.** `CyclesRenderer` selects devices with
   `DEVICE_MASK_CUDA`; there is no Metal backend, and the deep port does not
-  compile for Metal.  Deep output, OpenSubdiv and path guiding work.
+  compile for Metal.  Deep output and OpenSubdiv work; path guiding is built in
+  but off by default — set `NATRON_CYCLES_GUIDING=1` to enable it at run time.
 - **wgpu/Metal** covers SplatRender (3D Gaussian splats), FastVolumeRender and
   the LensDefocus GPU scatter through wgpu-native v27.
 - **OFX plugins must be `.ofx.bundle/Contents/MacOS/...`** — the scanner does

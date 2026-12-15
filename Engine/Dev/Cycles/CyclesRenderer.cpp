@@ -2131,9 +2131,14 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
         scene->integrator->set_use_light_tree(true);
 
     // Path guiding (OpenPGL). Compiled into these Cycles libs when
-    // WITH_CYCLES_PATH_GUIDING is on; Cycles keeps it off by default, so turn it
-    // on here or the library is linked but never used. GPU devices ignore it.
-    scene->integrator->set_use_guiding(true);
+    // WITH_CYCLES_PATH_GUIDING is on; Cycles keeps it off by default. Opt-in
+    // only (NATRON_CYCLES_GUIDING=1, same style as NATRON_CYCLES_NOTREE): it
+    // changes render output and costs memory/training time, so it must not be
+    // switched on for every platform that happens to link OpenPGL. GPU devices
+    // ignore it.
+    if (getenv("NATRON_CYCLES_GUIDING")) {
+        scene->integrator->set_use_guiding(true);
+    }
 
     // Motion blur
     if (motionBlur && motionBlur->enabled) {
