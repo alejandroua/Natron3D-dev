@@ -586,12 +586,16 @@ CurveWidget::resizeGL(int width,
     if (height == 0) {
         height = 1;
     }
-    glViewport (0, 0, width, height);
+    // Qt hands resizeGL the device-independent size while the FBO is at the
+    // device-pixel size. The viewport must cover the physical FBO, but the zoom
+    // context stays in logical pixels like the mouse events and the fit code.
+    // Dividing the zoom context by the DPR as well made drawing 1.25x larger
+    // than hit-testing on a 125% Windows screen (curve editor / dope sheet:
+    // clicking a key selected at a different place).
+    const double dpr = getScreenPixelRatio();
+    glViewport(0, 0, (GLsizei)((double)width * dpr + 0.5), (GLsizei)((double)height * dpr + 0.5));
     double zoomWidth = width;
     double zoomHeight = height;
-    double screenPixelRatio = getScreenPixelRatio();
-    zoomWidth /= screenPixelRatio;
-    zoomHeight /= screenPixelRatio;
 
     // Width and height may be 0 when tearing off a viewer tab to another panel
     if ( (width > 0) && (height > 0) ) {

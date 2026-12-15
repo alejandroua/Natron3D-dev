@@ -3199,12 +3199,13 @@ DopeSheetView::resizeGL(int w,
         h = 1;
     }
 
-    glViewport(0, 0, w, h);
+    // Qt hands resizeGL the device-independent size while the FBO is at the
+    // device-pixel size: scale the viewport, keep the zoom context in logical
+    // pixels (mouse events, row rects and fit all use logical coordinates).
+    const double dpr = getScreenPixelRatio();
+    glViewport(0, 0, (GLsizei)((double)w * dpr + 0.5), (GLsizei)((double)h * dpr + 0.5));
     double zoomWidth = w;
     double zoomHeight = h;
-    double screenPixelRatio = getScreenPixelRatio();
-    zoomWidth /= screenPixelRatio;
-    zoomHeight /= screenPixelRatio;
 
     _imp->zoomContext.setScreenSize(zoomWidth, zoomHeight);
 
