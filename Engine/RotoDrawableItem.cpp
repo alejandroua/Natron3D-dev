@@ -73,8 +73,10 @@ namespace {
 /// Maps a Roto item's compositing operator to the internal Merge operation.
 /// The Roto "Minus" is a hole cutter. The stock Merge plugin has no B-A
 /// operation, so use Out (A*(1-B)) with the inputs swapped (A = upstream,
-/// B = this shape): upstream * (1 - shape). The first item has no upstream,
-/// so it is the base layer (Copy) regardless of its operator.
+/// B = this shape): upstream * (1 - shape). Only an item with no upstream at
+/// all (first shape of a Roto with no input) is the base layer (Copy)
+/// regardless of its operator; a RotoPaint with a plate plugged in is the
+/// bottom shape's upstream and must not be dropped.
 int
 mergeOperationForItem(int op, bool hasUpstream)
 {
@@ -719,17 +721,23 @@ RotoDrawableItem::refreshNodesConnections()
     RotoDrawableItem* previous = findPreviousInHierarchy();
     NodePtr rotoPaintInput =  getContext()->getNode()->getInput(0);
     NodePtr upstreamNode = previous ? previous->getMergeNode() : rotoPaintInput;
+    // The bottom item's upstream is the RotoPaint input (plate) when no shape
+    // is below it. Testing `previous != 0` alone forced that item to Copy and
+    // threw the plate away (RotoPaint with a plate connected: black
+    // background once the tree takes the per-item merge path, i.e. with more
+    // than 64 shapes or with operators that cannot be concatenated).
+    const bool hasUpstream = (upstreamNode != 0);
 
     // Keep the internal merge operation in sync with the item operator. This
-    // also applies the first-item base rule and the Minus -> Out mapping.
+    // also applies the base-item rule and the Minus -> Out mapping.
     bool swapMergeInputs = false;
     {
         KnobChoicePtr compOp = getOperatorKnob();
         KnobIPtr mergeOperatorKnob = _imp->mergeNode->getKnobByName(kMergeOFXParamOperation);
         KnobChoice* mergeOp = dynamic_cast<KnobChoice*>( mergeOperatorKnob.get() );
         if ( mergeOp && compOp ) {
-            swapMergeInputs = (compOp->getValue() == Natron::eMergeMinus) && (previous != 0);
-            const int op = mergeOperationForItem(compOp->getValue(), previous != 0);
+            swapMergeInputs = (compOp->getValue() == Natron::eMergeMinus) && hasUpstream;
+            const int op = mergeOperationForItem(compOp->getValue(), hasUpstream);
             if ( mergeOp->getValue() != op ) {
                 mergeOp->setValueFromID( Merge::getOperatorString((Natron::MergingFunctionEnum)op), 0 );
             }
