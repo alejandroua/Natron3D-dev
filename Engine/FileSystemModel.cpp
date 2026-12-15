@@ -501,25 +501,32 @@ FileSystemItem::addChild(const SequenceParsing::SequenceFromFilesPtr& sequence,
     }
 
 
-    // If a child with this name is already there, keep it: the view may still
-    // hold a QModelIndex whose internalPointer is this item, and erasing it here
-    // (from the gatherer thread, without begin/endRemoveRows) left the delegate
-    // painting freed memory - the use-after-free AddressSanitizer reports in
-    // FileSystemItem::isDir() when a folder is re-scanned (e.g. sequences, where
-    // every frame maps to the same pattern).
-    for (std::vector<FileSystemItemPtr>::iterator it = _imp->children.begin(); it != _imp->children.end(); ++it) {
-        if ( (*it)->fileName() == filename ) {
-            return;
-        }
-    }
-
-
     bool isDir = sequence ? false : info.isDir();
     qint64 size;
     if (sequence) {
         size = sequence->getEstimatedTotalSize();
     } else {
         size = isDir ? 0 : info.size();
+    }
+
+    // If a child with this name is already there, keep the item but refresh
+    // its metadata in place: the view may still hold a QModelIndex whose
+    // internalPointer is this item, and erasing it here (from the gatherer
+    // thread, without begin/endRemoveRows) left the delegate painting freed
+    // memory - the use-after-free AddressSanitizer reports in
+    // FileSystemItem::isDir() when a folder is re-scanned (e.g. sequences, where
+    // every frame maps to the same pattern). Returning without updating it
+    // instead made revisited folders show stale sizes and dates.
+    for (std::vector<FileSystemItemPtr>::iterator it = _imp->children.begin(); it != _imp->children.end(); ++it) {
+        if ( (*it)->fileName() == filename ) {
+            FileSystemItemPrivate* existing = (*it)->_imp.get();
+            existing->isDir = isDir;
+            existing->userFriendlySequenceName = userFriendlyFilename;
+            existing->sequence = sequence;
+            existing->dateModified = info.lastModified();
+            existing->size = size;
+            return;
+        }
     }
 
 
@@ -1349,7 +1356,9 @@ FileSystemModel::setRootPath(const QString& path)
         if ( !previousRootPath.isEmpty() ) {
             _imp->watcher->removePath(previousRootPath);
         }
+#ifdef __APPLE__
         _imp->lastWatchMtime = QFileInfo( item->absoluteFilePath() ).lastModified();
+#endif
         _imp->watcher->removePath( QDir::rootPath() );
         const QStringList watched = _imp->watcher->directories();
         if ( !watched.contains( item->absoluteFilePath() ) ) {
@@ -1414,6 +1423,7 @@ FileSystemModel::onDirectoryLoadedByGatherer(const QString& directory)
 void
 FileSystemModel::onWatchedDirectoryChanged(const QString& directory)
 {
+#ifdef __APPLE__
     // macOS FSEvents reports the directory accesses the refresh itself performs,
     // so handling every notification synchronously refreshed forever (the file
     // dialog flickered and re-scanned ~1500 times).  Coalesce a burst into one
@@ -1429,6 +1439,9 @@ FileSystemModel::onWatchedDirectoryChanged(const QString& directory)
         });
     }
     _imp->watchDebounce->start(250);
+#else
+    onWatchedDirectoryChangedNow(directory);
+#endif
 
     return;
 }
@@ -1436,6 +1449,7 @@ FileSystemModel::onWatchedDirectoryChanged(const QString& directory)
 void
 FileSystemModel::onWatchedDirectoryChangedNow(const QString& directory)
 {
+#ifdef __APPLE__
     // A directory's modification time only changes when its entries change;
     // reading it (which the refresh itself does) does not.  Ignoring events with
     // an unchanged mtime breaks the refresh -> event -> refresh loop and keeps a
@@ -1447,6 +1461,7 @@ FileSystemModel::onWatchedDirectoryChangedNow(const QString& directory)
         }
         _imp->lastWatchMtime = mtime;
     }
+#endif
     FileSystemItemPtr item = _imp->getItemFromPath(directory);
 
     if (item) {
