@@ -1110,6 +1110,8 @@ TabWidget::removeTab(int index,
 
     ViewerTab* isViewer = dynamic_cast<ViewerTab*>(tab);
     Histogram* isHisto = dynamic_cast<Histogram*>(tab);
+    Viewport3DTab* isViewport3D = dynamic_cast<Viewport3DTab*>(tab);
+    ViewportVRTab* isViewportVR = dynamic_cast<ViewportVRTab*>(tab);
     NodeGraph* isGraph = dynamic_cast<NodeGraph*>(tab);
     Natron::Python::PyPanel* isPyPanel = dynamic_cast<Natron::Python::PyPanel*>(tab);
     int newIndex = -1;
@@ -1199,6 +1201,18 @@ TabWidget::removeTab(int index,
             _imp->gui->removeHistogram(isHisto);
 
             //Return because at this point isHisto is invalid
+            return;
+        } else if (isViewport3D && _imp->gui) {
+            // Drop it from the registered list too; otherwise it is saved as
+            // part of the project and comes back on reopen.
+            _imp->gui->removeViewport3D(isViewport3D);
+
+            //Return because at this point isViewport3D is invalid
+            return;
+        } else if (isViewportVR && _imp->gui) {
+            _imp->gui->removeViewportVR(isViewportVR);
+
+            //Return because at this point isViewportVR is invalid
             return;
         } else {
             ///Do not delete unique widgets such as the properties bin, node graph or curve editor

@@ -602,6 +602,12 @@ ProjectGui::load<boost::archive::xml_iarchive>(bool isAutosave,  boost::archive:
     ///restored they simply stay in the anchor viewer pane, like histograms do.
     ///The VR viewports do NOT need this — a VRViewer node opens its bound
     ///pane through the createNodeGui hook while the project's nodes are loaded.
+    // 3D viewports from the previously loaded project are registered tabs too;
+    // drop them before recreating the saved ones or reloading a project
+    // registers a second viewport3d1 next to the old one. VR viewports are not
+    // touched here: the project's VRViewer nodes have already opened theirs.
+    _gui->clearViewport3Ds();
+
     const std::list<std::string> & viewport3Ds = obj.getViewport3Ds();
     const bool layoutDebug = qEnvironmentVariableIsSet("NATRON_LAYOUT_DEBUG");
     if (layoutDebug) {

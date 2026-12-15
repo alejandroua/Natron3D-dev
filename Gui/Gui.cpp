@@ -503,6 +503,7 @@ Gui::abortProject(bool quitApp,
         }
         centerAllNodeGraphsWithTimer();
         restoreDefaultLayout();
+        clearViewports();
         setGuiAboutToClose(false);
     }
 
