@@ -1102,11 +1102,20 @@ enable(GLenum cap)
         case GL_ALPHA_TEST:      ctx().state.alphaTest = true; return;
         case GL_LINE_STIPPLE:    ctx().state.lineStipple = true; return;
         case GL_LIGHTING:
-        case GL_POINT_SMOOTH:
-        case GL_LINE_SMOOTH:
         case GL_COLOR_MATERIAL:
         case GL_NORMALIZE:
-            return; // no fixed-function lighting / smoothing in core
+            return; // no fixed-function lighting in core
+        case GL_POINT_SMOOTH:
+        case GL_LINE_SMOOTH:
+            // Core profiles have no point/line smoothing enums to enable;
+            // compatibility contexts still do, so forward them off Apple the
+            // same way as GL_POINT_SPRITE.
+#if defined(__APPLE__)
+            return;
+#else
+            ::glEnable(cap);
+            return;
+#endif
         case GL_POINT_SPRITE:
             // Not fixed-function decoration: in a compatibility context this is
             // what defines gl_PointCoord. The particle/splat preview shaders
@@ -1134,11 +1143,11 @@ disable(GLenum cap)
         case GL_ALPHA_TEST:      ctx().state.alphaTest = false; return;
         case GL_LINE_STIPPLE:    ctx().state.lineStipple = false; return;
         case GL_LIGHTING:
-        case GL_POINT_SMOOTH:
-        case GL_LINE_SMOOTH:
         case GL_COLOR_MATERIAL:
         case GL_NORMALIZE:
             return;
+        case GL_POINT_SMOOTH:
+        case GL_LINE_SMOOTH:
         case GL_POINT_SPRITE:
 #if defined(__APPLE__)
             return;
