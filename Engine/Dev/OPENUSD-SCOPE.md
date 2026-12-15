@@ -516,7 +516,27 @@ fallback reader.
   `NATRON_USD_OPENUSD` overrides; docs/README updated. All USD test scripts
   (`usd_read_test` 24 legs, curve/subset/shade/camlight/skel-numeric) `DONE_OK`.
 
+### 11.7 Fidelity batch (2026-12-15)
+
+DONE: purpose proxy/guide + inherited `visibility=invisible` filtering;
+primitive gprims (Sphere/Cube/Cylinder/Cone/Capsule/Plane tessellated into mesh
+entries with UVs); UsdGeomPoints (octahedron-splat mesh, per-point widths);
+emissive texture (`emissiveMapPath` -> `GeoImportMaterial` -> MaterialProvider
+-> Cycles emission map); camera DoF (`fStop` + `focusDistance` mpu-scaled ->
+Camera3D knobs). Fixture `usd_fidelity_batch.usda` + `usd_fidelity_test.py`;
+all USD suites DONE_OK.
+
+Deferred (not cheap): authored per-vertex normals (`MeshData` carries no
+normals; consumers derive from winding), per-map UV sets (one UV channel per
+mesh entry), `UsdUVTexture` scale/bias/wrap (no engine-side fields), animated
+PointInstancer transforms (helper samples one time code; archive has no
+instancer animation channel), preserved `instanceable` native instancing
+(helper deinstances by design), IES light profiles (no Light3D IES knob).
+doubleSided needs no change: viewport/Scanline do not cull regular meshes and
+Cycles is two-sided by default.
+
 ### Verification harness
+
 
 Each phase lands with fixtures added to `Natron/tools/geoio-tests/` + `usd_read_test.py`
 legs and a parity leg in the Blender harness (draft image, EV/PSNR thresholds as used by

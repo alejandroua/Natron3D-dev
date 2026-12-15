@@ -8,6 +8,13 @@
 #include "pxr/usd/usdGeom/basisCurves.h"
 #include "pxr/usd/usdGeom/nurbsCurves.h"
 #include "pxr/usd/usdGeom/pointInstancer.h"
+#include "pxr/usd/usdGeom/points.h"
+#include "pxr/usd/usdGeom/sphere.h"
+#include "pxr/usd/usdGeom/cube.h"
+#include "pxr/usd/usdGeom/cylinder.h"
+#include "pxr/usd/usdGeom/cone.h"
+#include "pxr/usd/usdGeom/capsule.h"
+#include "pxr/usd/usdGeom/plane.h"
 #include "pxr/usd/usdGeom/xformCache.h"
 #include "pxr/usd/usdGeom/metrics.h"
 #include "pxr/usd/usdGeom/primvarsAPI.h"
@@ -802,9 +809,16 @@ struct Emitter {
         localMatrixValid = true;
     }
 
+    bool isPrimitiveGprim(const UsdPrim& prim) {
+        return prim.IsA<UsdGeomSphere>() || prim.IsA<UsdGeomCube>() ||
+               prim.IsA<UsdGeomCylinder>() || prim.IsA<UsdGeomCone>() ||
+               prim.IsA<UsdGeomCapsule>() || prim.IsA<UsdGeomPlane>();
+    }
+
     bool subtreeHasGeo(const UsdPrim& prim) {
         if (prim.IsA<UsdGeomMesh>() || prim.IsA<UsdGeomPointInstancer>() ||
-            prim.IsA<UsdGeomBasisCurves>() || prim.IsA<UsdGeomNurbsCurves>()) {
+            prim.IsA<UsdGeomBasisCurves>() || prim.IsA<UsdGeomNurbsCurves>() ||
+            prim.IsA<UsdGeomPoints>() || isPrimitiveGprim(prim)) {
             return true;
         }
         for (const UsdPrim& c : prim.GetChildren()) {
@@ -1153,9 +1167,19 @@ struct Emitter {
                 m["opacity"] = d;
             }
             float c[3];
+            UsdShadeInput emisIn = shader.GetInput(TfToken("emissiveColor"));
             if (getVec3("emissiveColor", c)) {
                 m["emission"] = json::array({c[0], c[1], c[2]});
                 if (c[0] > 0.0f || c[1] > 0.0f || c[2] > 0.0f) m["emissionStrength"] = 1.0;
+            } else {
+                uvSet.clear();
+                uvXf = json();
+                if (texturePath(emisIn, p, ch, &uvSet, &uvXf)) {
+                    m["emissiveMapPath"] = p;
+                    m["emission"] = json::array({1.0, 1.0, 1.0});
+                    m["emissionStrength"] = 1.0;
+                    storeUV("emissive", uvSet, uvXf);
+                }
             }
             std::string npath;
             int nch = -1;
@@ -1865,6 +1889,8 @@ struct Emitter {
         c["shiftX"] = 0.0;
         c["shiftY"] = 0.0;
         c["sensorFit"] = 1;
+        c["fStop"] = 0.0;
+        c["focusDistance"] = 0.0;
 
         double focal = 0.0, ha = 0.0, va = 0.0;
         const bool af = attrNum(prim, "focalLength", focal) && focal > 1e-9;
@@ -1904,6 +1930,14 @@ struct Emitter {
         TfToken projection;
         if (attrValue(prim, "projection", projection)) {
             c["orthographic"] = (projection == UsdGeomTokens->orthographic);
+        }
+        double fstop = 0.0, focusDist = 0.0;
+        if (attrNum(prim, "fStop", fstop) && fstop > 0.0) {
+            c["fStop"] = fstop;
+        }
+        if (attrNum(prim, "focusDistance", focusDist) && focusDist > 0.0) {
+            const double mpu = metersPerUnit > 1e-9 ? metersPerUnit : 1.0;
+            c["focusDistance"] = focusDist * mpu;
         }
         cameras.push_back(c);
     }
@@ -1985,10 +2019,23 @@ struct Emitter {
     }
 
     bool skipGuideSubtree(const UsdPrim& prim) {
-        if (keepGuides) return false;
-        const std::string name = lowerStr(prim.GetName().GetString());
-        if (name.rfind("wgt", 0) == 0) return true;
-        if (name.find("fog") != std::string::npos) return true;
+        if (!keepGuides) {
+            const std::string name = lowerStr(prim.GetName().GetString());
+            if (name.rfind("wgt", 0) == 0) return true;
+            if (name.find("fog") != std::string::npos) return true;
+        }
+        if (prim.IsA<UsdGeomImageable>()) {
+            UsdGeomImageable img(prim);
+            if (!keepGuides) {
+                TfToken purpose;
+                if (img.GetPurposeAttr().Get(&purpose) &&
+                    (purpose == UsdGeomTokens->proxy ||
+                     purpose == UsdGeomTokens->guide)) {
+                    return true;
+                }
+            }
+            if (img.ComputeVisibility(tc) == UsdGeomTokens->invisible) return true;
+        }
         return false;
     }
 
@@ -2358,6 +2405,7 @@ struct Emitter {
         matIdentity(ident);
         std::function<void(const UsdPrim&, const float*)> rec =
             [&](const UsdPrim& prim, const float* acc) {
+                if (skipGuideSubtree(prim)) return;
                 float m[16];
                 matIdentity(m);
                 UsdGeomXformable x(prim);
@@ -2378,11 +2426,344 @@ struct Emitter {
                     const int mi = emitMeshImpl(prim, combined);
                     if (mi >= 0) out.push_back(std::make_tuple(
                         mi, prim.GetPath().GetString(), prim.GetName().GetString()));
+                } else if (isPrimitiveGprim(prim)) {
+                    std::vector<double> V;
+                    std::vector<int> FI, FC;
+                    std::vector<float> UV;
+                    if (buildPrimitiveGeometry(prim, V, FI, FC, UV)) {
+                        for (std::size_t vi = 0; vi + 2 < V.size(); vi += 3) {
+                            const double x = V[vi], y = V[vi + 1], z = V[vi + 2];
+                            V[vi] = (double)combined[0] * x + (double)combined[4] * y +
+                                    (double)combined[8] * z + (double)combined[12];
+                            V[vi + 1] = (double)combined[1] * x + (double)combined[5] * y +
+                                        (double)combined[9] * z + (double)combined[13];
+                            V[vi + 2] = (double)combined[2] * x + (double)combined[6] * y +
+                                        (double)combined[10] * z + (double)combined[14];
+                        }
+                        const int mi = emitRawMesh(prim, V, FI, FC, UV);
+                        if (mi >= 0) out.push_back(std::make_tuple(
+                            mi, prim.GetPath().GetString(), prim.GetName().GetString()));
+                    }
                 }
                 for (const UsdPrim& c : prim.GetChildren()) rec(c, combined);
             };
         rec(protoPrim, ident);
         return out;
+    }
+
+    int emitRawMesh(const UsdPrim& prim, const std::vector<double>& verts,
+                    const std::vector<int>& fi, const std::vector<int>& fc,
+                    const std::vector<float>& uvs = std::vector<float>()) {
+        if (fc.empty() || verts.empty()) return -1;
+        json md;
+        md["material"] = materialFor(prim);
+        md["skin"] = -1;
+        md["numVertices"] = (int)(verts.size() / 3);
+        md["numFaces"] = (int)fc.size();
+        std::vector<float> vf(verts.size());
+        for (std::size_t i = 0; i < verts.size(); ++i) vf[i] = (float)verts[i];
+        md["vertices"] = buffers.addF32(vf.data(), vf.size());
+        md["faceIndices"] = buffers.addI32(fi.data(), fi.size());
+        md["faceCounts"] = buffers.addI32(fc.data(), fc.size());
+        if (!uvs.empty() && uvs.size() == fi.size() * 2) {
+            md["uvs"] = buffers.addF32(uvs.data(), uvs.size());
+            md["hasUVs"] = true;
+            md["texCoordComponents"] = 2;
+        } else {
+            md["hasUVs"] = false;
+            md["texCoordComponents"] = 0;
+        }
+        md["hasVertexColors"] = false;
+        md["vertexColorsAreMaterial"] = false;
+        const int idx = (int)meshes.size();
+        meshes.push_back(md);
+        return idx;
+    }
+
+    // Rotate canonical Y-up primitive coordinates onto the requested USD
+    // `axis` (orientation-preserving, so windings stay outward).
+    static void axisFromY(const TfToken& axis, double x, double y, double z,
+                          double& ox, double& oy, double& oz) {
+        if (axis == UsdGeomTokens->x) { ox = y; oy = -x; oz = z; }
+        else if (axis == UsdGeomTokens->z) { ox = x; oy = -z; oz = y; }
+        else { ox = x; oy = y; oz = z; }
+    }
+
+    bool buildPrimitiveGeometry(const UsdPrim& prim, std::vector<double>& V,
+                                std::vector<int>& FI, std::vector<int>& FC,
+                                std::vector<float>& UV) {
+        const double PI = 3.14159265358979323846;
+        auto addV = [&](double x, double y, double z) -> int {
+            const int i = (int)(V.size() / 3);
+            V.push_back(x); V.push_back(y); V.push_back(z);
+            return i;
+        };
+        auto addQuad = [&](int a, int b, int c, int d,
+                           float ua, float va, float ub, float vb,
+                           float uc, float vc, float ud, float vd) {
+            FI.push_back(a); FI.push_back(b); FI.push_back(c); FI.push_back(d);
+            FC.push_back(4);
+            UV.push_back(ua); UV.push_back(va);
+            UV.push_back(ub); UV.push_back(vb);
+            UV.push_back(uc); UV.push_back(vc);
+            UV.push_back(ud); UV.push_back(vd);
+        };
+        auto addTri = [&](int a, int b, int c,
+                          float ua, float va, float ub, float vb,
+                          float uc, float vc) {
+            FI.push_back(a); FI.push_back(b); FI.push_back(c);
+            FC.push_back(3);
+            UV.push_back(ua); UV.push_back(va);
+            UV.push_back(ub); UV.push_back(vb);
+            UV.push_back(uc); UV.push_back(vc);
+        };
+
+        if (prim.IsA<UsdGeomCube>()) {
+            double sz = 2.0;
+            UsdGeomCube(prim).GetSizeAttr().Get(&sz, tc);
+            const double h = sz * 0.5;
+            const double c[8][3] = {
+                {-h, -h, -h}, {h, -h, -h}, {h, h, -h}, {-h, h, -h},
+                {-h, -h, h}, {h, -h, h}, {h, h, h}, {-h, h, h}
+            };
+            for (const auto& p : c) addV(p[0], p[1], p[2]);
+            static const int q[6][4] = {
+                {1, 2, 6, 5}, {3, 0, 4, 7}, {2, 3, 7, 6},
+                {0, 1, 5, 4}, {4, 5, 6, 7}, {3, 2, 1, 0}
+            };
+            for (const auto& f : q) {
+                addQuad(f[0], f[1], f[2], f[3],
+                        0.f, 0.f, 1.f, 0.f, 1.f, 1.f, 0.f, 1.f);
+            }
+        } else if (prim.IsA<UsdGeomPlane>()) {
+            UsdGeomPlane pl(prim);
+            double w = 2.0, l = 2.0;
+            pl.GetWidthAttr().Get(&w, tc);
+            pl.GetLengthAttr().Get(&l, tc);
+            TfToken axis = UsdGeomTokens->z;
+            pl.GetAxisAttr().Get(&axis, tc);
+            const double hw = w * 0.5, hl = l * 0.5;
+            auto put = [&](double u, double v) -> int {
+                if (axis == UsdGeomTokens->x) return addV(0.0, u, v);
+                if (axis == UsdGeomTokens->y) return addV(u, 0.0, -v);
+                return addV(u, v, 0.0);
+            };
+            const int a = put(-hw, -hl), b = put(hw, -hl),
+                      c = put(hw, hl), d = put(-hw, hl);
+            addQuad(a, b, c, d, 0.f, 0.f, 1.f, 0.f, 1.f, 1.f, 0.f, 1.f);
+        } else if (prim.IsA<UsdGeomSphere>()) {
+            double r = 1.0;
+            UsdGeomSphere(prim).GetRadiusAttr().Get(&r, tc);
+            const int stacks = 16, slices = 24;
+            std::vector<std::vector<int>> idx(
+                (std::size_t)stacks + 1, std::vector<int>((std::size_t)slices + 1));
+            for (int i = 0; i <= stacks; ++i) {
+                const double phi = PI * (double)i / stacks;
+                for (int j = 0; j <= slices; ++j) {
+                    const double th = 2.0 * PI * (double)j / slices;
+                    idx[(std::size_t)i][(std::size_t)j] = addV(
+                        r * std::sin(phi) * std::cos(th),
+                        r * std::cos(phi),
+                        r * std::sin(phi) * std::sin(th));
+                }
+            }
+            for (int i = 0; i < stacks; ++i) {
+                const float v0 = 1.0f - (float)i / stacks;
+                const float v1 = 1.0f - (float)(i + 1) / stacks;
+                for (int j = 0; j < slices; ++j) {
+                    const float u0 = (float)j / slices;
+                    const float u1 = (float)(j + 1) / slices;
+                    const int a = idx[(std::size_t)i][(std::size_t)j];
+                    const int b = idx[(std::size_t)i][(std::size_t)j + 1];
+                    const int c = idx[(std::size_t)i + 1][(std::size_t)j + 1];
+                    const int d = idx[(std::size_t)i + 1][(std::size_t)j];
+                    if (i == 0) {
+                        addTri(a, c, d, u0, v0, u1, v1, u0, v1);
+                    } else if (i == stacks - 1) {
+                        addTri(a, b, c, u0, v0, u1, v0, u1, v1);
+                    } else {
+                        addQuad(a, b, c, d, u0, v0, u1, v0, u1, v1, u0, v1);
+                    }
+                }
+            }
+        } else if (prim.IsA<UsdGeomCylinder>()) {
+            UsdGeomCylinder cy(prim);
+            double r = 1.0, h = 2.0;
+            cy.GetRadiusAttr().Get(&r, tc);
+            cy.GetHeightAttr().Get(&h, tc);
+            TfToken axis = UsdGeomTokens->y;
+            cy.GetAxisAttr().Get(&axis, tc);
+            const int slices = 24;
+            std::vector<int> bot((std::size_t)slices), top((std::size_t)slices);
+            for (int j = 0; j < slices; ++j) {
+                const double th = 2.0 * PI * (double)j / slices;
+                double x, y, z;
+                axisFromY(axis, r * std::cos(th), -h * 0.5, r * std::sin(th), x, y, z);
+                bot[(std::size_t)j] = addV(x, y, z);
+                axisFromY(axis, r * std::cos(th), h * 0.5, r * std::sin(th), x, y, z);
+                top[(std::size_t)j] = addV(x, y, z);
+            }
+            double x, y, z;
+            axisFromY(axis, 0.0, h * 0.5, 0.0, x, y, z);
+            const int ct = addV(x, y, z);
+            axisFromY(axis, 0.0, -h * 0.5, 0.0, x, y, z);
+            const int cb = addV(x, y, z);
+            for (int j = 0; j < slices; ++j) {
+                const int j2 = (j + 1) % slices;
+                const float u0 = (float)j / slices;
+                const float u1 = (float)(j + 1) / slices;
+                addQuad(bot[(std::size_t)j], top[(std::size_t)j],
+                        top[(std::size_t)j2], bot[(std::size_t)j2],
+                        u0, 0.f, u0, 1.f, u1, 1.f, u1, 0.f);
+                addTri(ct, top[(std::size_t)j2], top[(std::size_t)j],
+                       0.5f, 0.5f, u1, 0.5f, u0, 0.5f);
+                addTri(cb, bot[(std::size_t)j], bot[(std::size_t)j2],
+                       0.5f, 0.5f, u0, 0.5f, u1, 0.5f);
+            }
+        } else if (prim.IsA<UsdGeomCone>()) {
+            UsdGeomCone co(prim);
+            double r = 1.0, h = 2.0;
+            co.GetRadiusAttr().Get(&r, tc);
+            co.GetHeightAttr().Get(&h, tc);
+            TfToken axis = UsdGeomTokens->y;
+            co.GetAxisAttr().Get(&axis, tc);
+            const int slices = 24;
+            std::vector<int> ring((std::size_t)slices);
+            for (int j = 0; j < slices; ++j) {
+                const double th = 2.0 * PI * (double)j / slices;
+                double x, y, z;
+                axisFromY(axis, r * std::cos(th), -h * 0.5, r * std::sin(th), x, y, z);
+                ring[(std::size_t)j] = addV(x, y, z);
+            }
+            double x, y, z;
+            axisFromY(axis, 0.0, h * 0.5, 0.0, x, y, z);
+            const int apex = addV(x, y, z);
+            axisFromY(axis, 0.0, -h * 0.5, 0.0, x, y, z);
+            const int cb = addV(x, y, z);
+            for (int j = 0; j < slices; ++j) {
+                const int j2 = (j + 1) % slices;
+                const float u0 = (float)j / slices;
+                const float u1 = (float)(j + 1) / slices;
+                addTri(ring[(std::size_t)j2], ring[(std::size_t)j], apex,
+                       u1, 0.f, u0, 0.f, 0.5f * (u0 + u1), 1.f);
+                addTri(cb, ring[(std::size_t)j], ring[(std::size_t)j2],
+                       0.5f, 0.5f, u0, 0.5f, u1, 0.5f);
+            }
+        } else if (prim.IsA<UsdGeomCapsule>()) {
+            UsdGeomCapsule cap(prim);
+            double r = 1.0, h = 2.0;
+            cap.GetRadiusAttr().Get(&r, tc);
+            cap.GetHeightAttr().Get(&h, tc);
+            TfToken axis = UsdGeomTokens->y;
+            cap.GetAxisAttr().Get(&axis, tc);
+            const int hemi = 8, slices = 24;
+            struct Row { double y, rad; float v; };
+            std::vector<Row> rows;
+            for (int i = 0; i <= hemi; ++i) {
+                const double phi = (PI * 0.5) * i / hemi;
+                rows.push_back({ h * 0.5 + r * std::cos(phi), r * std::sin(phi),
+                                 (float)(1.0 - 0.5 * (double)i / hemi) });
+            }
+            for (int i = 0; i <= hemi; ++i) {
+                const double phi = PI * 0.5 + (PI * 0.5) * i / hemi;
+                rows.push_back({ -h * 0.5 + r * std::cos(phi), r * std::sin(phi),
+                                 (float)(0.5 - 0.5 * (double)i / hemi) });
+            }
+            const int nr = (int)rows.size();
+            std::vector<std::vector<int>> idx(
+                (std::size_t)nr, std::vector<int>((std::size_t)slices + 1));
+            for (int i = 0; i < nr; ++i) {
+                for (int j = 0; j <= slices; ++j) {
+                    const double th = 2.0 * PI * (double)j / slices;
+                    double x, yy, z;
+                    axisFromY(axis, rows[(std::size_t)i].rad * std::cos(th),
+                              rows[(std::size_t)i].y,
+                              rows[(std::size_t)i].rad * std::sin(th), x, yy, z);
+                    idx[(std::size_t)i][(std::size_t)j] = addV(x, yy, z);
+                }
+            }
+            for (int i = 0; i + 1 < nr; ++i) {
+                const bool topPole = rows[(std::size_t)i].rad <= 1e-12;
+                const bool botPole = rows[(std::size_t)i + 1].rad <= 1e-12;
+                const float v0 = rows[(std::size_t)i].v;
+                const float v1 = rows[(std::size_t)i + 1].v;
+                for (int j = 0; j < slices; ++j) {
+                    const float u0 = (float)j / slices;
+                    const float u1 = (float)(j + 1) / slices;
+                    const int a = idx[(std::size_t)i][(std::size_t)j];
+                    const int b = idx[(std::size_t)i][(std::size_t)j + 1];
+                    const int c = idx[(std::size_t)i + 1][(std::size_t)j + 1];
+                    const int d = idx[(std::size_t)i + 1][(std::size_t)j];
+                    if (topPole) {
+                        addTri(a, c, d, u0, v0, u1, v1, u0, v1);
+                    } else if (botPole) {
+                        addTri(a, b, c, u0, v0, u1, v0, u1, v1);
+                    } else {
+                        addQuad(a, b, c, d, u0, v0, u1, v0, u1, v1, u0, v1);
+                    }
+                }
+            }
+        } else {
+            return false;
+        }
+        return !FC.empty();
+    }
+
+    bool emitPrimitiveGprim(const UsdPrim& prim, int parent) {
+        std::vector<double> V;
+        std::vector<int> FI, FC;
+        std::vector<float> UV;
+        if (!buildPrimitiveGeometry(prim, V, FI, FC, UV)) return false;
+        const int mi = emitRawMesh(prim, V, FI, FC, UV);
+        if (mi < 0) return false;
+        const int ni = addNode(prim, parent, true, mi);
+        for (const UsdPrim& c : prim.GetChildren()) walk(c, ni);
+        return true;
+    }
+
+    bool emitPoints(const UsdPrim& prim, int parent) {
+        UsdGeomPoints pts(prim);
+        VtArray<GfVec3f> P;
+        if (!pts.GetPointsAttr().Get(&P, tc) || P.empty()) return false;
+        VtFloatArray W;
+        pts.GetWidthsAttr().Get(&W, tc);
+        static const int tris[8][3] = {
+            {0, 2, 4}, {0, 5, 2}, {0, 4, 3}, {0, 3, 5},
+            {1, 4, 2}, {1, 2, 5}, {1, 3, 4}, {1, 5, 3}
+        };
+        std::vector<double> V;
+        std::vector<int> FI, FC;
+        V.reserve(P.size() * 18);
+        FI.reserve(P.size() * 24);
+        FC.reserve(P.size() * 8);
+        for (std::size_t i = 0; i < P.size(); ++i) {
+            const double w = (i < W.size() && W[i] > 0.0f)
+                ? (double)W[i] : 0.01;
+            const double r = w * 0.5;
+            if (r <= 0.0) continue;
+            const int base = (int)(V.size() / 3);
+            const double off[6][3] = {
+                { r, 0, 0}, {-r, 0, 0}, {0, r, 0},
+                {0, -r, 0}, {0, 0, r}, {0, 0, -r}
+            };
+            for (int k = 0; k < 6; ++k) {
+                V.push_back((double)P[i][0] + off[k][0]);
+                V.push_back((double)P[i][1] + off[k][1]);
+                V.push_back((double)P[i][2] + off[k][2]);
+            }
+            for (int t = 0; t < 8; ++t) {
+                FI.push_back(base + tris[t][0]);
+                FI.push_back(base + tris[t][1]);
+                FI.push_back(base + tris[t][2]);
+                FC.push_back(3);
+            }
+        }
+        if (FC.empty()) return false;
+        const int mi = emitRawMesh(prim, V, FI, FC, std::vector<float>());
+        if (mi < 0) return false;
+        const int ni = addNode(prim, parent, true, mi);
+        for (const UsdPrim& c : prim.GetChildren()) walk(c, ni);
+        return true;
     }
 
     int emitPointInstancer(const UsdPrim& prim, int parent) {
@@ -2452,6 +2833,14 @@ struct Emitter {
         if (!subtreeHasGeo(prim)) return;
         if (prim.IsA<UsdGeomPointInstancer>()) {
             emitPointInstancer(prim, parent);
+            return;
+        }
+        if (prim.IsA<UsdGeomPoints>()) {
+            emitPoints(prim, parent);
+            return;
+        }
+        if (isPrimitiveGprim(prim)) {
+            emitPrimitiveGprim(prim, parent);
             return;
         }
         if (prim.IsA<UsdGeomMesh>()) {

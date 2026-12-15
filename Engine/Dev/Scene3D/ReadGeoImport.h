@@ -93,6 +93,9 @@ struct GeoImportMaterial
     int roughnessMapChannel = 1;
     int metallicMapChannel = 2;
     std::string normalMapPath;
+    // Emission color texture (UsdPreviewSurface emissiveColor -> UsdUVTexture).
+    // Empty = the file carries none (emission is the scalar/color above).
+    std::string emissiveMapPath;
     // UsdPreviewSurface diffuseColor driven by a UsdPrimvarReader_float3
     // (varname="displayColor"): the base color is the mesh's per-corner
     // displayColor primvar, NOT the scalar above. Cycles links the mesh's
@@ -482,6 +485,9 @@ struct GeoArchiveCameraData
     double shiftX = 0.0;
     double shiftY = 0.0;
     int sensorFit = 0;
+    // Depth of field (UsdGeomCamera fStop / focusDistance). 0 = not authored.
+    double fStop = 0.0;
+    double focusDistance = 0.0;
 };
 
 struct GeoArchiveLightData

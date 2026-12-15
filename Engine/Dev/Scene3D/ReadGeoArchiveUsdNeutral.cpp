@@ -942,6 +942,7 @@ parseUsdNeutralArchive(const unsigned char* fileData, std::size_t fileSize,
             mat.roughnessMapChannel = (int)jnum(jm, "roughnessMapChannel", mat.roughnessMapChannel);
             mat.metallicMapChannel = (int)jnum(jm, "metallicMapChannel", mat.metallicMapChannel);
             mat.normalMapPath = jstr(jm, "normalMapPath");
+            mat.emissiveMapPath = jstr(jm, "emissiveMapPath");
             mat.baseColorFromVertexColor = jbool(jm, "baseColorFromVertexColor", false);
             mat.ormMetallicEnabled = jbool(jm, "ormMetallicEnabled", true);
             result.materials.push_back(mat);
@@ -1318,6 +1319,8 @@ listUsdSceneObjectsViaHelper(const std::string& sourcePath,
             c.shiftX = jnum(jc, "shiftX", c.shiftX);
             c.shiftY = jnum(jc, "shiftY", c.shiftY);
             c.sensorFit = (int)jnum(jc, "sensorFit", c.sensorFit);
+            c.fStop = jnum(jc, "fStop", c.fStop);
+            c.focusDistance = jnum(jc, "focusDistance", c.focusDistance);
             cameras->push_back(c);
         }
     }

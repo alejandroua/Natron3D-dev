@@ -154,6 +154,7 @@ public:
     virtual std::string getMaterialRoughnessMapFile() const OVERRIDE;
     virtual std::string getMaterialMetallicMapFile() const OVERRIDE;
     virtual std::string getMaterialOpacityMapFile() const OVERRIDE;
+    virtual std::string getMaterialEmissionMapFile() const OVERRIDE;
     virtual bool hasMaterialInput() const OVERRIDE;
     virtual MaterialProvider* getConnectedMaterial() const OVERRIDE;
 

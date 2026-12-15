@@ -400,6 +400,7 @@ struct RGEntryMaterialAdapter : public MaterialProvider
     int getMaterialRoughnessMapChannel() const OVERRIDE { return mat->roughnessMapChannel; }
     int getMaterialMetallicMapChannel() const OVERRIDE { return mat->metallicMapChannel; }
     std::string getMaterialNormalMapFile() const OVERRIDE { return mat->normalMapPath; }
+    std::string getMaterialEmissionMapFile() const OVERRIDE { return mat->emissiveMapPath; }
     std::string getMaterialOpacityMapFile() const OVERRIDE { return mat->opacityMapPath; }
     double getMaterialOpacity(double) const OVERRIDE { return mat->opacity; }
     bool getMaterialTextureUsesAlpha() const OVERRIDE { return mat->textureUsesAlpha; }
@@ -459,6 +460,7 @@ struct RGMergedSlotMaterialAdapter : public MaterialProvider
     int getMaterialRoughnessMapChannel() const OVERRIDE { return file.getMaterialRoughnessMapChannel(); }
     int getMaterialMetallicMapChannel() const OVERRIDE { return file.getMaterialMetallicMapChannel(); }
     std::string getMaterialNormalMapFile() const OVERRIDE { return file.getMaterialNormalMapFile(); }
+    std::string getMaterialEmissionMapFile() const OVERRIDE { return file.getMaterialEmissionMapFile(); }
     std::string getMaterialOpacityMapFile() const OVERRIDE { return file.getMaterialOpacityMapFile(); }
     double getMaterialOpacity(double time) const OVERRIDE { return file.getMaterialOpacity(time); }
     bool getMaterialTextureUsesAlpha() const OVERRIDE { return file.getMaterialTextureUsesAlpha(); }
@@ -561,6 +563,7 @@ setRebuildMaterialKnobs(NodePtr matNode, const GeoImportMaterial& m)
     setFileKnob("metallicMapFile",
                 m.ormMetallicEnabled ? m.metallicRoughnessMapPath : std::string());
     setFileKnob("normalMapFile", m.normalMapPath);
+    setFileKnob("emissionMapFile", m.emissiveMapPath);
     setFileKnob("opacityMapFile", m.opacityMapPath);
     // glTF BLEND/MASK materials: tick the albedo's own alpha so the rebuilt
     // Material3D keeps the cutout 1:1.
@@ -6305,6 +6308,8 @@ ReadGeo::importUsdSceneObjects(bool wantCameras)
             rgSetDouble(cam, "nearClip", c.nearClip);
             rgSetDouble(cam, "farClip", c.farClip);
             rgSetChoice(cam, "projectionType", c.orthographic ? 1 : 0);
+            if (c.fStop > 0.0) rgSetDouble(cam, "fStop", c.fStop);
+            if (c.focusDistance > 0.0) rgSetDouble(cam, "focusDistance", c.focusDistance);
             // Cameras sit lower-left of the ReadGeo, packed in a grid.
             const int gcol = (int)i / rowsPerCol;
             const int grow = (int)i % rowsPerCol;
@@ -7636,6 +7641,12 @@ std::string ReadGeo::getMaterialOpacityMapFile() const
 {
     const GeoImportMaterial* m = activeFileMaterial();
     return m ? m->opacityMapPath : std::string();
+}
+
+std::string ReadGeo::getMaterialEmissionMapFile() const
+{
+    const GeoImportMaterial* m = activeFileMaterial();
+    return m ? m->emissiveMapPath : std::string();
 }
 
 bool ReadGeo::hasMaterialInput() const

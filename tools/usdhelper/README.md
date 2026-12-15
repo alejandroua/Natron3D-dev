@@ -122,6 +122,14 @@ driven by any `UsdPrimvarReader_float3` primvar (not just `displayColor`),
 texture UV-set selection via `UsdPrimvarReader_float2.varname`, and
 `UsdTransform2d` (scale/rotate/translate) baked into the entry's UVs.
 PointInstancer/curve/animation/skinning/subset no longer trigger any fallback.
+Fidelity batch (2026-12-15): subtrees with purpose `proxy`/`guide` or inherited
+visibility `invisible` are skipped; **primitive gprims** (UsdGeomSphere/Cube/
+Cylinder/Cone/Capsule/Plane) are tessellated helper-side into mesh entries with
+UVs; **UsdGeomPoints** become an octahedron-splat mesh (per-point `widths`,
+fallback width 0.01); **emissiveColor textures** resolve to `emissiveMapPath`
+(GeoImportMaterial -> MaterialProvider -> Cycles emission map, emissionStrength
+1.0); and **camera DoF** carries `fStop` + `focusDistance` (meters, mpu-scaled)
+into Camera3D's knobs.
 
 Archive transport: `--out <path>` writes a `.usdarc` file (tool/fallback
 mode); `--stdout` streams the same bytes to stdout instead, which the engine
@@ -238,7 +246,9 @@ only the `.usdc` was copied out of a texture package.
 Helper geometry: rig-widget proxies whose prim name starts with `WGT_` and
 fog/atmosphere domain boxes named `*fog*` are skipped (they are authoring aids
 that otherwise render as a scatter of overlapping shapes or a giant opaque
-slab). Set `NATRON_USD_KEEP_GUIDES=1` to keep them.
+slab). Set `NATRON_USD_KEEP_GUIDES=1` to keep them. The same filter skips
+`purpose=proxy` / `purpose=guide` subtrees (also disabled by KEEP_GUIDES) and
+any subtree whose inherited `visibility` is `invisible` (always honored).
 
 ## Material fixes (2026-12-06)
 
