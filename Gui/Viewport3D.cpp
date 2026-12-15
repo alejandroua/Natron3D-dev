@@ -23,6 +23,7 @@
 
 #include "Viewport3D.h"
 #include "Gui/GLCompat.h"
+#include "Gui/GLAttribLocations.h"
 
 #include <cmath>
 #include <cfloat>
@@ -1221,10 +1222,10 @@ Viewport3D::initializeGL()
         _imp->meshShaderReady = false;
         const char* vtx =
             "#version 410 core\n"
-            "layout(location = 0) in vec3 aPos;\n"
-            "layout(location = 1) in vec4 aColor;\n"
-            "layout(location = 2) in vec2 aUV;\n"
-            "layout(location = 3) in vec3 aNormal;\n"
+            "layout(location = " NATRON_GLSL_ATTR_POS ") in vec3 aPos;\n"
+            "layout(location = " NATRON_GLSL_ATTR_COLOR ") in vec4 aColor;\n"
+            "layout(location = " NATRON_GLSL_ATTR_TEXCOORD ") in vec2 aUV;\n"
+            "layout(location = " NATRON_GLSL_ATTR_NORMAL ") in vec3 aNormal;\n"
             "uniform mat4 u_mvp;\n"
             "uniform mat3 u_normalMatrix;\n"
             "out vec2 vUV;\n"
@@ -1295,14 +1296,14 @@ Viewport3D::initializeGL()
     // Compile particle point-sprite shader. Also a per-context GL resource, so
     // drop any program from a previous context before rebuilding.
     //
-    // Attribute locations are fixed by Gui/GLCompat.h's contract: GLCompat binds
-    // the application's legacy client arrays to locations 0 (position) .. 3
-    // (normal) inside its draw call, and feeds anything else from the arrays the
-    // application registered with glVertexAttribPointer (recorded per location,
-    // re-applied at draw time). So aColor MUST be location 1, where the legacy
-    // colour array lands - declaring it at 5 left the shader sampling the
-    // default (0,0,0,1) and every point came out black. "psize" is not part of
-    // that range, hence location 4 and an explicit glVertexAttribPointer.
+    // Attribute locations come from Gui/GLAttribLocations.h: on macOS GLCompat
+    // binds the application's legacy client arrays to its own locations 0
+    // (position) .. 3 (normal) inside its draw call; on Windows/Linux the
+    // shader runs against native GL, where the legacy arrays alias to the
+    // ARB_compatibility locations instead. Either way anything outside that
+    // range ("psize") is bound explicitly with glVertexAttribPointer at draw
+    // time. Declaring aColor at the wrong location left the shader sampling the
+    // default (0,0,0,1) and every point came out black.
     {
         if (_imp->particleShaderProgram) {
             glDeleteProgram(_imp->particleShaderProgram);
@@ -1311,8 +1312,8 @@ Viewport3D::initializeGL()
         _imp->particleShaderReady = false;
         const char* vtxSrc =
             "#version 410 core\n"
-            "layout(location = 0) in vec3 aPos;\n"
-            "layout(location = 1) in vec4 aColor;\n"
+            "layout(location = " NATRON_GLSL_ATTR_POS ") in vec3 aPos;\n"
+            "layout(location = " NATRON_GLSL_ATTR_COLOR ") in vec4 aColor;\n"
             "layout(location = 4) in float psize;\n"
             "uniform mat4 u_mvp;\n"
             "uniform float u_pxPerUnit;\n"
@@ -6334,12 +6335,13 @@ Viewport3D::drawSplatsNode(const SceneNode& sn) const
     if (_imp->particleShaderReady) {
         // Per-splat preview through the particle shader: a soft disc sized from
         // the splat's own diameter, which is what the release build showed at
-        // preview scale. The colour comes from the legacy colour array (the
-        // compat layer binds it to location 1, the shader's aColor) and the
-        // diameter from the "psize" attribute at location 4, which the layer
-        // records and re-binds inside its draw call. gl_PointCoord, used by the
-        // fragment shader to cut the disc, needs GL_POINT_SPRITE in a
-        // compatibility context - GLCompat forwards that enable for us.
+        // preview scale. The colour comes from the legacy colour array (bound
+        // to aColor by GLCompat on macOS, and by the native legacy-array alias
+        // on Windows/Linux - see Gui/GLAttribLocations.h) and the diameter from
+        // the "psize" attribute at location 4, which is registered explicitly.
+        // gl_PointCoord, used by the fragment shader to cut the disc, needs
+        // GL_POINT_SPRITE in a compatibility context - macOS has no such enum
+        // on core, where GLCompat swallows the enable.
         glUseProgram(_imp->particleShaderProgram);
         GLint vp[4] = {0, 0, 0, 0};
         glGetIntegerv(GL_VIEWPORT, vp);

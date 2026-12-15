@@ -24,6 +24,7 @@
 // ***** END PYTHON BLOCK *****
 
 #include "Shaders.h"
+#include "Gui/GLAttribLocations.h"
 
 #include <stdexcept>
 
@@ -77,8 +78,8 @@ const char* fragRGB =
     "}\n";
 const char* vertRGB =
     "#version 410 core\n"
-    "layout(location = 0) in vec3 aPos;\n"
-    "layout(location = 2) in vec2 aUV;\n"
+    "layout(location = " NATRON_GLSL_ATTR_POS ") in vec3 aPos;\n"
+    "layout(location = " NATRON_GLSL_ATTR_TEXCOORD ") in vec2 aUV;\n"
     "uniform mat4 u_mvp;\n"
     "out vec2 vTexCoord;\n"
     "void main()\n"

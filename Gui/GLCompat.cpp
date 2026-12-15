@@ -260,8 +260,11 @@ ctx()
 
 namespace {
 
+#if defined(__APPLE__)
 // GLProtectMatrix(GL_PROJECTION) / (GL_MODELVIEW) must move the emulation's
-// own stack, not just the driver's (see Global/GLCompatHooks.h).
+// own stack, not just the driver's (see Global/GLCompatHooks.h). Only macOS
+// draws through the compatibility layer; the other platforms leave the hook
+// pointers null so GLProtectAttrib/GLProtectMatrix keep using the real GL.
 void
 protectMatrixPush(GLenum mode)
 {
@@ -302,6 +305,7 @@ struct ProtectHooksInstaller
 };
 
 ProtectHooksInstaller gProtectHooksInstaller;
+#endif // __APPLE__
 
 } // anonymous namespace
 

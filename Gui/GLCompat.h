@@ -130,12 +130,18 @@ void vertexAttribPointer(GLuint index, GLint size, GLenum type,
 
 // --- Map the legacy fixed-function names onto the compat layer -------------
 //
-// The compat layer is used on every platform: on macOS because a 4.1 core
-// context has no fixed-function pipeline, and on Windows/Linux because the GUI
-// drawing code is shared with the macOS port (their compatibility context also
-// compiles the shaders, and their OFX plug-ins keep using the real GL entry
-// points they call directly).
-#ifndef NATRON_GUI_GLCOMPAT_NO_MACROS
+// The compat layer replaces the fixed-function entry points only where the
+// context has none: macOS, whose maximum profile is 4.1 core. Windows and Linux
+// run Qt's compatibility context, where the real entry points exist and the
+// ported `#version 410 core` shaders are fed by the legacy client arrays the
+// legacy API maps onto generic attribs (glVertexPointer -> attrib 0, ...).
+// Making them use the emulation replaced a working native path: the 3D viewport
+// came out with black patches on a 3266-part / 1M-vertex model (the real cause
+// was later found to be the HiDPI viewport + leaked scissor, but the released
+// platforms have no reason to run the emulation at all). OFX plug-ins and the
+// Engine-side overlays keep using the real GL entry points they call directly,
+// so on Windows/Linux the host has to set the real projection matrix too.
+#if !defined(NATRON_GUI_GLCOMPAT_NO_MACROS) && defined(__NATRON_OSX__)
 #define glBegin        ::Natron::GLCompat::begin
 #define glEnd          ::Natron::GLCompat::end
 #define glVertex2f     ::Natron::GLCompat::vertex2f
