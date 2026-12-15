@@ -816,7 +816,12 @@ DopeSheetViewPrivate::generateKeyframeTextures()
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
 
-        glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, KF_PIXMAP_SIZE, KF_PIXMAP_SIZE, 0, GL_RGBA, GL_UNSIGNED_INT_8_8_8_8_REV, kfTexturesImages[i].bits() );
+        // Upload a plain RGBA byte image: GL_UNSIGNED_INT_8_8_8_8_REV is a
+        // compatibility-profile packed type that the macOS 4.1 core context
+        // rejects, which left the keyframe textures unallocated and the keys
+        // invisible there.
+        const QImage rgba = kfTexturesImages[i].convertToFormat(QImage::Format_RGBA8888);
+        glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, rgba.width(), rgba.height(), 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.constBits() );
     }
 
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -1427,6 +1432,9 @@ DopeSheetViewPrivate::drawTexturedKeyframe(DopeSheetViewPrivate::KeyframeTexture
 
     glEnable(GL_TEXTURE_2D);
     glBindTexture(GL_TEXTURE_2D, kfTexturesIDs[textureType]);
+    // The compat shader multiplies texture * current colour: make sure the
+    // keyframe is not tinted by whatever colour the rows left behind.
+    glColor4f(1.f, 1.f, 1.f, 1.f);
 
     glBegin(GL_POLYGON);
     glTexCoord2f(0.0f, 1.0f);
