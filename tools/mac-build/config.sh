@@ -26,7 +26,8 @@ DEPLOYMENT_TARGET="${DEPLOYMENT_TARGET:-14.0}"
 # build is CPU Cycles regardless.
 WITH_CYCLES=1         # CyclesRender: CPU path tracing + deep + OpenSubdiv + guiding
 WITH_FASTVOLUME=1     # SplatRender, FastVolumeRender, LensDefocus GPU (wgpu/Metal)
-WITH_OPENPGL=1        # Cycles path guiding (phase 02 builds the library)
+WITH_OPENPGL=1        # Cycles path guiding library (runtime opt-in: NATRON_CYCLES_GUIDING=1)
+NATRON_ENABLE_TEST_HOOKS=OFF  # ON: build the env-gated GUI test hooks (NATRON_GRAB_* etc.)
 
 CYCLES_DIR="$NATRON_ROOT/cycles"
 CYCLES_BUILD_DIR="$CYCLES_DIR/build"

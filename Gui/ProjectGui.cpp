@@ -609,20 +609,24 @@ ProjectGui::load<boost::archive::xml_iarchive>(bool isAutosave,  boost::archive:
     _gui->clearViewport3Ds();
 
     const std::list<std::string> & viewport3Ds = obj.getViewport3Ds();
+#ifdef NATRON_ENABLE_TEST_HOOKS
     const bool layoutDebug = qEnvironmentVariableIsSet("NATRON_LAYOUT_DEBUG");
     if (layoutDebug) {
         std::fprintf(stderr, "[LAYOUT] project version %d, %d 3D viewport(s), workspace restore %s\n",
                      obj.getVersion(), (int)viewport3Ds.size(), loadWorkspace ? "on" : "off");
     }
+#endif
     for (std::list<std::string>::const_iterator it = viewport3Ds.begin(); it != viewport3Ds.end(); ++it) {
         Viewport3DTab* v = _gui->addNewViewport3D();
         v->setScriptName(*it);
         ///append to the anchor pane so it gets registered; restoreLayout relocates it next.
         _gui->appendTabToDefaultViewerPane(v, v);
+#ifdef NATRON_ENABLE_TEST_HOOKS
         if (layoutDebug) {
             std::fprintf(stderr, "[LAYOUT] created %s, registered as '%s'\n",
                          it->c_str(), v->getScriptName().c_str());
         }
+#endif
     }
 
     if (loadWorkspace) {

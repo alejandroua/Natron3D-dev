@@ -39,8 +39,9 @@ with `NATRON_ROOT=/some/other/dir`.
 ## Configuration
 
 `config.sh` is the only file to edit: job count, feature switches
-(`WITH_CYCLES`, `WITH_FASTVOLUME`, `WITH_OPENPGL`), deployment target and the
-pinned refs.
+(`WITH_CYCLES`, `WITH_FASTVOLUME`, `WITH_OPENPGL`, `NATRON_ENABLE_TEST_HOOKS`),
+deployment target and the pinned commits.  Path guiding is compiled in but
+opt-in at run time (`NATRON_CYCLES_GUIDING=1`).
 
 ## Things that are easy to get wrong
 

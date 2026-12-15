@@ -114,4 +114,5 @@ target_compile_definitions(NatronGui
         NATRON_BUILD_NUMBER=0
         QT_NO_KEYWORDS
         $<$<BOOL:${NATRON_CYCLES}>:NATRON_CYCLES>
+        $<$<BOOL:${NATRON_ENABLE_TEST_HOOKS}>:NATRON_ENABLE_TEST_HOOKS>
 )
