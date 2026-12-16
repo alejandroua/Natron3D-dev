@@ -77,6 +77,16 @@ public:
     virtual std::string getMaterialTransmissionMapFile() const { return std::string(); }
     virtual double getMaterialNormalStrength(double /*time*/) const { return 1.0; }
 
+    // Per-map UV channel (see GeoImportMaterial::*UVLayer). Empty = the mesh's
+    // standard `uvs` channel. Only the OpenUSD importer fills these today;
+    // every other provider keeps the default so their textures stay on `uvs`.
+    virtual std::string getMaterialDiffuseUVLayer() const { return std::string(); }
+    virtual std::string getMaterialRoughnessUVLayer() const { return std::string(); }
+    virtual std::string getMaterialMetallicUVLayer() const { return std::string(); }
+    virtual std::string getMaterialNormalUVLayer() const { return std::string(); }
+    virtual std::string getMaterialEmissionUVLayer() const { return std::string(); }
+    virtual std::string getMaterialOpacityUVLayer() const { return std::string(); }
+
     // Specular level + height map. How the height map is applied is the
     // material's choice (see getMaterialDisplacementMethod): Bump perturbs the
     // shading normal only; True moves the mesh's existing vertices (real

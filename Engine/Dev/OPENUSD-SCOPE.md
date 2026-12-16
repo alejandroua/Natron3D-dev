@@ -530,9 +530,29 @@ emissive texture (`emissiveMapPath` -> `GeoImportMaterial` -> MaterialProvider
 Camera3D knobs). Fixture `usd_fidelity_batch.usda` + `usd_fidelity_test.py`;
 all USD suites DONE_OK.
 
+### 11.8 Per-map UV sets (2026-12-16)
+
+DONE (helper `usdhelper_native 0.10.0`): a material texture map
+(metallicRoughness / opacity / emissive / normal) whose `UsdPrimvarReader_float2`
+set or `UsdTransform2d` chain differs from the diffuse map gets its own
+per-corner UV layer in the archive: `meshes[].uvLayers[] = {name, uvs}` (name
+`UVL<matIdx>_<slot>`) plus `materials[].<slot>UVLayer = name` (and the
+diffuse layer as `diffuseUVLayer`). `MeshData::uvLayers` carries them through
+the engine; `ReadGeo` merges them in single-part and merged builds
+(`appendArchiveMesh`, zero-padding parts without a layer);
+`MaterialProvider` exposes `getMaterial*UVLayer`; `CyclesRenderer` binds each
+map's `ImageTexture.vector` through `ccl::UVMapNode(attribute=<layer>)` (no
+Cycles modification needed). Primary `uvs` stay the diffuse set/transform
+(viewport/Scanline unchanged; `reverseMeshWinding` swaps the layer corners).
+Fixtures: `usd_shade_cube.usda` MultiUV cube + `usd_shade_test.py` archive
+checks; `usd_uvlayer_render_test.py` Cycles render (emissive reads `st2` ->
+green; falls back to standard `st` -> red). Remaining: specular /
+displacement / transmission maps still use the standard channel; subdivided
+meshes are skipped (guard on the cage corner count); `Material3D` has no
+per-map layer inputs.
+
 Deferred (not cheap): authored per-vertex normals (`MeshData` carries no
-normals; consumers derive from winding), per-map UV sets (one UV channel per
-mesh entry), `UsdUVTexture` scale/bias/wrap (no engine-side fields), animated
+normals; consumers derive from winding), `UsdUVTexture` scale/bias/wrap (no engine-side fields), animated
 PointInstancer transforms (helper samples one time code; archive has no
 instancer animation channel), preserved `instanceable` native instancing
 (helper deinstances by design), IES light profiles (no Light3D IES knob).

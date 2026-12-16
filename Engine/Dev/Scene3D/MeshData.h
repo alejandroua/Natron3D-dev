@@ -22,6 +22,7 @@
 #include <atomic>
 #include <cstddef>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -40,6 +41,19 @@ NATRON_NAMESPACE_ENTER
  * transform (used when the mesh carries its own transform; archive entries
  * typically leave this identity and let the SceneGraph chain handle it).
  */
+/** An extra named per-face-corner UV channel, parallel to faceIndices (2
+ *  floats per corner). The OpenUSD importer uses these for materials whose
+ *  textures read DIFFERENT uv sets / UsdTransform2d chains per map input
+ *  (diffuse vs normal vs roughness...), which the single `uvs` channel baked
+ *  from the diffuse map cannot represent. Cycles binds them through
+ *  ImageTexture.vector <- UVMapNode(attribute=name); consumers with one UV
+ *  channel (ScanlineRender, viewport) keep using `uvs` and ignore these. */
+struct MeshUvLayer
+{
+    std::string name;
+    std::vector<float> uvs;          // u,v per face-corner
+};
+
 struct MeshData
 {
     std::vector<float> vertices;     // x,y,z interleaved
@@ -63,6 +77,9 @@ struct MeshData
     std::vector<float> texCoords;    // s,t,w per face-vertex (texCoordComponents == 3)
     int texCoordComponents;          // 0 / 2 / 3
     bool hasUVs;                     // true when texCoordComponents > 0
+    // Extra named UV channels (see MeshUvLayer). Empty for every producer
+    // except the OpenUSD archive importer; `uvs` remains the primary channel.
+    std::vector<MeshUvLayer> uvLayers;
 
     // Per face-corner color (r,g,b parallel to faceIndices) — file-authored
     // material colors baked onto the mesh by loaders whose consumers can't
@@ -127,6 +144,13 @@ inline void reverseMeshWinding(MeshData& m)
             } else if (m.texCoordComponents == 3 && ((off + j) * 3 + 2) < m.texCoords.size()) {
                 for (int k = 0; k < 3; ++k) {
                     std::swap(m.texCoords[(off + i) * 3 + k], m.texCoords[(off + j) * 3 + k]);
+                }
+            }
+            for (std::size_t li = 0; li < m.uvLayers.size(); ++li) {
+                std::vector<float>& luv = m.uvLayers[li].uvs;
+                if (((off + j) * 2 + 1) < luv.size()) {
+                    std::swap(luv[(off + i) * 2],     luv[(off + j) * 2]);
+                    std::swap(luv[(off + i) * 2 + 1], luv[(off + j) * 2 + 1]);
                 }
             }
         }

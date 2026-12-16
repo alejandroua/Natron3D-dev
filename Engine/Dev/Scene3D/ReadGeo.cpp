@@ -401,6 +401,12 @@ struct RGEntryMaterialAdapter : public MaterialProvider
     int getMaterialMetallicMapChannel() const OVERRIDE { return mat->metallicMapChannel; }
     std::string getMaterialNormalMapFile() const OVERRIDE { return mat->normalMapPath; }
     std::string getMaterialEmissionMapFile() const OVERRIDE { return mat->emissiveMapPath; }
+    std::string getMaterialDiffuseUVLayer() const OVERRIDE { return mat->diffuseUVLayer; }
+    std::string getMaterialRoughnessUVLayer() const OVERRIDE { return mat->metallicRoughnessUVLayer; }
+    std::string getMaterialMetallicUVLayer() const OVERRIDE { return mat->metallicRoughnessUVLayer; }
+    std::string getMaterialNormalUVLayer() const OVERRIDE { return mat->normalUVLayer; }
+    std::string getMaterialEmissionUVLayer() const OVERRIDE { return mat->emissiveUVLayer; }
+    std::string getMaterialOpacityUVLayer() const OVERRIDE { return mat->opacityUVLayer; }
     std::string getMaterialOpacityMapFile() const OVERRIDE { return mat->opacityMapPath; }
     double getMaterialOpacity(double) const OVERRIDE { return mat->opacity; }
     bool getMaterialTextureUsesAlpha() const OVERRIDE { return mat->textureUsesAlpha; }
@@ -461,6 +467,12 @@ struct RGMergedSlotMaterialAdapter : public MaterialProvider
     int getMaterialMetallicMapChannel() const OVERRIDE { return file.getMaterialMetallicMapChannel(); }
     std::string getMaterialNormalMapFile() const OVERRIDE { return file.getMaterialNormalMapFile(); }
     std::string getMaterialEmissionMapFile() const OVERRIDE { return file.getMaterialEmissionMapFile(); }
+    std::string getMaterialDiffuseUVLayer() const OVERRIDE { return file.getMaterialDiffuseUVLayer(); }
+    std::string getMaterialRoughnessUVLayer() const OVERRIDE { return file.getMaterialRoughnessUVLayer(); }
+    std::string getMaterialMetallicUVLayer() const OVERRIDE { return file.getMaterialMetallicUVLayer(); }
+    std::string getMaterialNormalUVLayer() const OVERRIDE { return file.getMaterialNormalUVLayer(); }
+    std::string getMaterialEmissionUVLayer() const OVERRIDE { return file.getMaterialEmissionUVLayer(); }
+    std::string getMaterialOpacityUVLayer() const OVERRIDE { return file.getMaterialOpacityUVLayer(); }
     std::string getMaterialOpacityMapFile() const OVERRIDE { return file.getMaterialOpacityMapFile(); }
     double getMaterialOpacity(double time) const OVERRIDE { return file.getMaterialOpacity(time); }
     bool getMaterialTextureUsesAlpha() const OVERRIDE { return file.getMaterialTextureUsesAlpha(); }
@@ -3322,6 +3334,33 @@ appendArchiveMesh(const MeshData& src, const float world[16], MeshData* dst,
         } else {
             dst->uvs.resize(faceIdxBegin * 2 + src.faceIndices.size() * 2, 0.0f);
         }
+    }
+
+    // Extra named UV channels (OpenUSD per-map uv sets): merge keyed by name,
+    // zero-padding parts that do not carry a layer so the corner slots stay
+    // aligned with faceIndices. A layer whose size does not match the part's
+    // corner count is treated as absent.
+    const std::size_t corners = src.faceIndices.size();
+    for (std::size_t i = 0; i < src.uvLayers.size(); ++i) {
+        const MeshUvLayer& sl = src.uvLayers[i];
+        if (sl.name.empty() || sl.uvs.size() != corners * 2) continue;
+        MeshUvLayer* dl = nullptr;
+        for (std::size_t j = 0; j < dst->uvLayers.size(); ++j) {
+            if (dst->uvLayers[j].name == sl.name) { dl = &dst->uvLayers[j]; break; }
+        }
+        if (!dl) {
+            dst->uvLayers.push_back(MeshUvLayer());
+            dl = &dst->uvLayers.back();
+            dl->name = sl.name;
+            dl->uvs.resize(faceIdxBegin * 2, 0.0f);
+        }
+        if (dl->uvs.size() < faceIdxBegin * 2) dl->uvs.resize(faceIdxBegin * 2, 0.0f);
+        dl->uvs.insert(dl->uvs.end(), sl.uvs.begin(), sl.uvs.end());
+    }
+    for (std::size_t j = 0; j < dst->uvLayers.size(); ++j) {
+        MeshUvLayer& dl = dst->uvLayers[j];
+        const std::size_t want = (faceIdxBegin + corners) * 2;
+        if (dl.uvs.size() < want) dl.uvs.resize(want, 0.0f);
     }
 }
 

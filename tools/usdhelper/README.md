@@ -170,13 +170,18 @@ and `curveRibbons` so tessellation error is observable.
   interpolated linearly along each span. NURBS honour per-point `pointWeights`
   (rational); periodic cubic wrap is supported; periodic NURBS falls back to
   the control polyline, and per-span adaptive sampling is not implemented.
-- Deeper UsdShade: the UV set and `UsdTransform2d` are baked into each mesh
-  entry's UVs. The transform comes from the **diffuse** texture input; a map
-  with a different UV set/transform (opacity/MR/normal) reuses those baked UVs.
-  The archive still records the per-map `*UVSet`/`*UVTransform` for future
-  engine-side support. `UsdUVTexture.inputs:scale`/`bias` and wrap modes are
-  not applied yet; `Separate`/`Combine` routing is only handled through the
-  texture output channel (`outputs:r/g/b`).
+- Deeper UsdShade: the **diffuse** texture's UV set and `UsdTransform2d` are
+  baked into each mesh entry's primary `uvs`. A map with a different UV
+  set/transform (metallicRoughness, opacity, emissive, normal) gets its own
+  named per-corner channel in `meshes[].uvLayers[]` (baked set+transform) and
+  the material records `<map>UVLayer = "UVL<mat>_<slot>"` (helper 0.10.0);
+  `MeshData::uvLayers` + `CyclesRenderer`'s `UVMapNode` bind it to that map's
+  `ImageTexture.vector`. Specular/displacement/transmission maps still reuse
+  the primary UVs; subdivided meshes skip the extra layers; the viewport and
+  ScanlineRender only consume `uvs`. Full schema: `NEUTRAL-ARCHIVE.md`.
+  `UsdUVTexture.inputs:scale`/`bias` and wrap modes are not applied yet;
+  `Separate`/`Combine` routing is only handled through the texture output
+  channel (`outputs:r/g/b`).
 - GeomSubset splitting handles `elementType=face` + `familyName=materialBind`
   only; other subset families stay in the parent entry, and faces not covered
   by any material subset are emitted as a synthetic `__remaining` entry bound

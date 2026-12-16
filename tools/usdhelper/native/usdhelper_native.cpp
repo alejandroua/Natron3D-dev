@@ -1796,6 +1796,83 @@ struct Emitter {
                 md["hasUVs"] = true;
                 md["texCoordComponents"] = 2;
             }
+            // Per-map UV channels. `uvs` above carries the DIFFUSE map's uv
+            // set + UsdTransform2d (the archive's standard channel, also what
+            // the 3D viewport and ScanlineRender use). A material map whose
+            // set/transform differs gets its own per-corner layer plus a
+            // `<map>UVLayer` name on the material so Cycles can bind it per
+            // texture (ImageTexture.vector <- UVMapNode(attribute=name)).
+            if (material >= 0 && material < (int)materials.size()) {
+                json& mm = materials[(std::size_t)material];
+                const std::string dSet =
+                    (mm.contains("diffuseUVSet") && mm["diffuseUVSet"].is_string())
+                        ? mm["diffuseUVSet"].get<std::string>() : std::string("st");
+                const json dXf = mm.contains("diffuseUVTransform")
+                                     ? mm["diffuseUVTransform"] : json();
+                static const char* const kMapSlots[] = {
+                    "metallicRoughness", "opacity", "emissive", "normal"};
+                for (const char* slot : kMapSlots) {
+                    const std::string sk(slot);
+                    const std::string set =
+                        (mm.contains(sk + "UVSet") && mm[sk + "UVSet"].is_string())
+                            ? mm[sk + "UVSet"].get<std::string>() : std::string("st");
+                    const json xf = mm.contains(sk + "UVTransform")
+                                        ? mm[sk + "UVTransform"] : json();
+                    if (set == dSet && xf == dXf) continue;  // already in `uvs`
+                    std::vector<double> full;
+                    bool got = emplaceCornerPrimvar(prim, set.c_str(), 2,
+                                                    leftHanded, numVerts,
+                                                    cage.fsize, origIdx, full, 0.0);
+                    if (!got && set != "st")
+                        got = emplaceCornerPrimvar(prim, "st", 2, leftHanded,
+                                                   numVerts, cage.fsize, origIdx,
+                                                   full, 0.0);
+                    if (!got || full.size() != sm.cv.size() * 2) continue;
+                    if (xf.is_array() && xf.size() == 6) {
+                        const double a = xf[0].get<double>();
+                        const double b = xf[1].get<double>();
+                        const double c = xf[2].get<double>();
+                        const double d2 = xf[3].get<double>();
+                        const double e = xf[4].get<double>();
+                        const double f2 = xf[5].get<double>();
+                        if (!(a == 1.0 && b == 0.0 && c == 0.0 &&
+                              d2 == 0.0 && e == 1.0 && f2 == 0.0)) {
+                            for (std::size_t k = 0; k + 1 < full.size(); k += 2) {
+                                const double uu = full[k];
+                                const double vv = full[k + 1];
+                                full[k] = a * uu + b * vv + c;
+                                full[k + 1] = d2 * uu + e * vv + f2;
+                            }
+                        }
+                    }
+                    std::vector<double> kept;
+                    if (faceKeep) {
+                        std::size_t corner = 0;
+                        for (std::size_t f = 0; f < sm.fsize.size(); ++f) {
+                            const int c = sm.fsize[f];
+                            if (f < faceKeep->size() && (*faceKeep)[f] && c > 0)
+                                kept.insert(
+                                    kept.end(),
+                                    full.begin() + (std::ptrdiff_t)(corner * 2),
+                                    full.begin() + (std::ptrdiff_t)((corner + (std::size_t)c) * 2));
+                            corner += (std::size_t)std::max(0, c);
+                        }
+                    } else {
+                        kept = full;
+                    }
+                    if (kept.empty()) continue;
+                    const std::string layerName =
+                        "UVL" + std::to_string(material) + "_" + slot;
+                    std::vector<float> lf;
+                    pushJsonVerts(kept, lf);
+                    if (!md.contains("uvLayers")) md["uvLayers"] = json::array();
+                    json le;
+                    le["name"] = layerName;
+                    le["uvs"] = buffers.addF32(lf.data(), lf.size());
+                    md["uvLayers"].push_back(le);
+                    mm[sk + "UVLayer"] = layerName;
+                }
+            }
             if (hasVC) {
                 std::vector<float> cf;
                 pushJsonVerts(fcol, cf);
@@ -3148,7 +3225,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.9.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.10.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
@@ -3279,7 +3356,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.9.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.10.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;

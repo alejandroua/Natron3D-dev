@@ -943,6 +943,11 @@ parseUsdNeutralArchive(const unsigned char* fileData, std::size_t fileSize,
             mat.metallicMapChannel = (int)jnum(jm, "metallicMapChannel", mat.metallicMapChannel);
             mat.normalMapPath = jstr(jm, "normalMapPath");
             mat.emissiveMapPath = jstr(jm, "emissiveMapPath");
+            mat.diffuseUVLayer = jstr(jm, "diffuseUVLayer");
+            mat.metallicRoughnessUVLayer = jstr(jm, "metallicRoughnessUVLayer");
+            mat.opacityUVLayer = jstr(jm, "opacityUVLayer");
+            mat.emissiveUVLayer = jstr(jm, "emissiveUVLayer");
+            mat.normalUVLayer = jstr(jm, "normalUVLayer");
             mat.baseColorFromVertexColor = jbool(jm, "baseColorFromVertexColor", false);
             mat.ormMetallicEnabled = jbool(jm, "ormMetallicEnabled", true);
             result.materials.push_back(mat);
@@ -969,6 +974,16 @@ parseUsdNeutralArchive(const unsigned char* fileData, std::size_t fileSize,
             mesh->faceIndices = getI32(jmesh, "faceIndices", bin);
             mesh->faceCounts = getI32(jmesh, "faceCounts", bin);
             mesh->uvs = getF32(jmesh, "uvs", bin);
+            if (jmesh.contains("uvLayers") && jmesh["uvLayers"].is_array()) {
+                for (const json& jl : jmesh["uvLayers"]) {
+                    if (!jl.is_object()) continue;
+                    MeshUvLayer layer;
+                    layer.name = jstr(jl, "name");
+                    layer.uvs = getF32(jl, "uvs", bin);
+                    if (!layer.name.empty() && !layer.uvs.empty())
+                        mesh->uvLayers.push_back(std::move(layer));
+                }
+            }
             mesh->vertexColors = getF32(jmesh, "vertexColors", bin);
             mesh->hasUVs = jbool(jmesh, "hasUVs", !mesh->uvs.empty());
             mesh->texCoordComponents = (int)jnum(jmesh, "texCoordComponents",

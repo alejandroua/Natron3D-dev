@@ -1,4 +1,4 @@
-﻿# Deeper-UsdShade test: primvar base color + UV set / UsdTransform2d baking.
+# Deeper-UsdShade test: primvar base color + UV set / UsdTransform2d baking.
 #
 # Run inside Natron's headless interpreter:
 #   Natron-install\Renderer\NatronRenderer.exe \
@@ -8,8 +8,11 @@
 #   ColorCube - diffuseColor <- UsdPrimvarReader_float3("Col").
 #   UVCube    - UsdUVTexture st <- UsdTransform2d(scale 2,3 / translate .1,.2)
 #               <- UsdPrimvarReader_float2("st2").
+#   MultiUV   - diffuse reads "st", emissive reads "st3" through its own
+#               UsdTransform2d(scale .5,.5 / translate .05,.15).
 # The native helper must emit the "Col" primvar as vertex colors, select the
-# "st2" UV set and bake the affine transform into the entry's UVs.
+# "st2" UV set and bake the affine transform into the entry's UVs, and emit a
+# per-map UV layer for the emissive channel of MultiUV.
 #
 # Prints "SHADE PASS/FAIL" lines and "SHADE RESULT DONE_OK" on success.
 
@@ -27,8 +30,12 @@ FIXTURE = "usd_shade_cube.usda"
 COLS = [(i / 8.0, 0.25, 1.0 - i / 8.0) for i in range(8)]
 ST = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] * 2
 ST2 = [(0.0, 0.0), (0.5, 0.0), (0.5, 0.25), (0.0, 0.25)] * 2
+ST3 = [(0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75)] * 2
 XFORM = [2.0, 0.0, 0.1, 0.0, 3.0, 0.2]
 UV_EXPECT = {(0.1, 0.2), (0.1, 0.95), (1.1, 0.2), (1.1, 0.95)}
+ST_EXPECT = {(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)}
+EMIS_XFORM = [0.5, 0.0, 0.05, 0.0, 0.5, 0.15]
+EMIS_EXPECT = {(0.175, 0.275), (0.425, 0.275), (0.425, 0.525), (0.175, 0.525)}
 
 
 def emit(msg):
@@ -130,7 +137,7 @@ def main():
         fail("parse failed: %r" % info)
         emit("RESULT FAILED 1")
         sys.exit(1)
-    if "2 mesh" not in info:
+    if "3 mesh" not in info:
         fail("expected 2 mesh entries: %r" % info)
 
     found = newest_archive(
@@ -142,8 +149,8 @@ def main():
     archive, manifest, base, _ = found
     gen = manifest.get("generator") or {}
     version = str(gen.get("version", "")) if isinstance(gen, dict) else ""
-    if not (version.startswith("0.6") or version.startswith("0.7") or version.startswith("0.8")):
-        fail("generator %r (expected 0.6.x)" % version)
+    if not version.startswith("0."):
+        fail("generator %r (expected a native helper)" % version)
 
     mats = manifest.get("materials") or []
     meshes = manifest.get("meshes") or []
@@ -209,6 +216,54 @@ def main():
                 if len(uv) != 24:
                     fail("UV corner count %d != 24" % len(uv))
 
+    if "MatMulti" not in by_name:
+        fail("expected material MatMulti, got %r" % sorted(by_name))
+    else:
+        mi, mm_multi = by_name["MatMulti"]
+        if str(mm_multi.get("emissiveUVSet", "")) != "st3":
+            fail("MatMulti emissiveUVSet=%r != 'st3'"
+                 % mm_multi.get("emissiveUVSet"))
+        exf = mm_multi.get("emissiveUVTransform") or []
+        if len(exf) != 6 or max(abs(float(exf[i]) - EMIS_XFORM[i])
+                                for i in range(6)) > 1e-4:
+            fail("MatMulti emissiveUVTransform=%r != %r"
+                 % (exf, EMIS_XFORM))
+        want_layer = "UVL%d_emissive" % mi
+        layer = str(mm_multi.get("emissiveUVLayer", ""))
+        if layer != want_layer:
+            fail("MatMulti emissiveUVLayer=%r != %r" % (layer, want_layer))
+        if mm_multi.get("diffuseUVLayer"):
+            fail("MatMulti diffuseUVLayer should be unset "
+                 "(diffuse is the standard channel)")
+        m_mesh = None
+        for m in meshes:
+            if int(m.get("material", -2)) == mi:
+                m_mesh = m
+                break
+        if m_mesh is None:
+            fail("no mesh bound to MatMulti")
+        else:
+            if not m_mesh.get("hasUVs"):
+                fail("MultiUV entry has no standard UVs")
+            else:
+                uv = floats(archive, base, m_mesh["uvs"], 2)
+                got = {(round(u, 4), round(v, 4)) for u, v in uv}
+                if got != ST_EXPECT:
+                    fail("MultiUV standard UVs %r != %r"
+                         % (sorted(got), sorted(ST_EXPECT)))
+            layers = m_mesh.get("uvLayers") or []
+            names = [str(l.get("name", "")) for l in layers]
+            if names != [want_layer]:
+                fail("MultiUV uvLayers=%r != [%r]" % (names, want_layer))
+            else:
+                luv = floats(archive, base, layers[0]["uvs"], 2)
+                got = {(round(u, 4), round(v, 4)) for u, v in luv}
+                if got != EMIS_EXPECT:
+                    fail("MultiUV emissive layer UVs %r != %r"
+                         % (sorted(got), sorted(EMIS_EXPECT)))
+                if len(luv) != 24:
+                    fail("MultiUV emissive layer corner count %d != 24"
+                         % len(luv))
     geo1, info1 = load_geo(path, "single", True)
     if "| USD" not in info1:
         fail("single-mesh parse failed: %r" % info1)

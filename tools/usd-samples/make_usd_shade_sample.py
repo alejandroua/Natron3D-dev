@@ -14,6 +14,9 @@ directory:
 * UVCube    - diffuseColor <- UsdUVTexture whose `st` comes from
   UsdTransform2d(scale=(2,3), translate=(0.1,0.2)) <- PrimvarReader_float2(
   varname="st2"). Exercises UV-set selection + affine texture transform.
+* MultiUV   - diffuse reads the default `st` set while emissiveColor reads
+  `st3` through its own UsdTransform2d(scale=(0.5,0.5), translate=(.05,.15)).
+  Exercises per-map UV channels (one extra layer per differing map).
 """
 
 import os
@@ -135,16 +138,60 @@ def build(path, tex_rel):
     UsdShade.MaterialBindingAPI.Apply(
         stage.GetPrimAtPath("/ShadeScene/UVCube")).Bind(mat_u)
 
+    # --- MultiUV: diffuse on "st", emissive on "st3" + own transform ---------
+    st3 = [(0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75)] * 2
+    cube(stage, "/ShadeScene/MultiUV", 0.0,
+         uv_sets={"st": uv_a, "st2": st2, "st3": st3})
+    mat_m, sh_m = surface_material(stage, "/ShadeScene/Materials/MatMulti", 0.4)
+    dtex = UsdShade.Shader.Define(
+        stage, "/ShadeScene/Materials/MatMulti/DiffTex")
+    dtex.CreateIdAttr("UsdUVTexture")
+    dtex.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(
+        Sdf.AssetPath(tex_rel))
+    dtex.CreateOutput("rgb", Sdf.ValueTypeNames.Float3)
+    dtex.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(
+        _reader(stage, "/ShadeScene/Materials/MatMulti/ST", "st").ConnectableAPI(),
+        "result")
+    sh_m.CreateInput("diffuseColor",
+                     Sdf.ValueTypeNames.Color3f).ConnectToSource(
+        dtex.ConnectableAPI(), "rgb")
+    etex = UsdShade.Shader.Define(
+        stage, "/ShadeScene/Materials/MatMulti/EmisTex")
+    etex.CreateIdAttr("UsdUVTexture")
+    etex.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(
+        Sdf.AssetPath(tex_rel))
+    etex.CreateOutput("rgb", Sdf.ValueTypeNames.Float3)
+    exf = UsdShade.Shader.Define(
+        stage, "/ShadeScene/Materials/MatMulti/EmisXform")
+    exf.CreateIdAttr("UsdTransform2d")
+    exf.CreateInput("scale", Sdf.ValueTypeNames.Float2).Set(Gf.Vec2f(0.5, 0.5))
+    exf.CreateInput("translation", Sdf.ValueTypeNames.Float2).Set(
+        Gf.Vec2f(0.05, 0.15))
+    exf.CreateInput("in", Sdf.ValueTypeNames.Float2).ConnectToSource(
+        _reader(stage, "/ShadeScene/Materials/MatMulti/ST3",
+                "st3").ConnectableAPI(), "result")
+    etex.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(
+        exf.ConnectableAPI(), "result")
+    sh_m.CreateInput("emissiveColor",
+                     Sdf.ValueTypeNames.Color3f).ConnectToSource(
+        etex.ConnectableAPI(), "rgb")
+    UsdShade.MaterialBindingAPI.Apply(
+        stage.GetPrimAtPath("/ShadeScene/MultiUV")).Bind(mat_m)
+
     stage.GetRootLayer().Save()
     print("wrote", path)
 
 
-def _reader2(stage, path):
+def _reader(stage, path, varname):
     r = UsdShade.Shader.Define(stage, path)
     r.CreateIdAttr("UsdPrimvarReader_float2")
-    r.CreateInput("varname", Sdf.ValueTypeNames.String).Set("st2")
+    r.CreateInput("varname", Sdf.ValueTypeNames.String).Set(varname)
     r.CreateOutput("result", Sdf.ValueTypeNames.Float2)
     return r
+
+
+def _reader2(stage, path):
+    return _reader(stage, path, "st2")
 
 
 def main():

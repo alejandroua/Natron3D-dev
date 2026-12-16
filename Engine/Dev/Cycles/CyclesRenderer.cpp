@@ -998,6 +998,19 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
 
     // Shared texture coordinate node (reused for all texture maps)
     ccl::TextureCoordinateNode* texCoord = graph->create_node<ccl::TextureCoordinateNode>();
+    // Per-map UV channels: a texture whose material map reads its own uv set /
+    // UsdTransform2d chain (OpenUSD) gets a UVMapNode bound to that mesh
+    // attribute; an empty layer name keeps the shared standard-UV node.
+    std::map<std::string, ccl::UVMapNode*> uvLayerNodes;
+    auto uvOutputFor = [&](const std::string& layer) -> ccl::ShaderOutput* {
+        if (layer.empty()) return texCoord->output("UV");
+        std::map<std::string, ccl::UVMapNode*>::iterator it = uvLayerNodes.find(layer);
+        if (it != uvLayerNodes.end()) return it->second->output("UV");
+        ccl::UVMapNode* node = graph->create_node<ccl::UVMapNode>();
+        node->set_attribute(ccl::ustring(layer));
+        uvLayerNodes[layer] = node;
+        return node->output("UV");
+    };
     int frame = (int)time;
 
     // Base color texture
@@ -1041,7 +1054,7 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
                 baseTex->set_alpha_type(ccl::IMAGE_ALPHA_ASSOCIATED);
             }
         }
-        graph->connect(texCoord->output("UV"), baseTex->input("Vector"));
+        graph->connect(uvOutputFor(mat->getMaterialDiffuseUVLayer()), baseTex->input("Vector"));
         if (!particleColorTint && !baseFromVCol) {
             // Base-color factor × texture (glTF baseColorFactor, FBX map value,
             // USD diffuseColor tint): the scalar multiplies the texture instead
@@ -1139,7 +1152,7 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
         normalTex->set_colorspace(ccl::ustring("__builtin_raw"));
         ccl::NormalMapNode* normalMap = graph->create_node<ccl::NormalMapNode>();
         normalMap->set_strength((float)mat->getMaterialNormalStrength(time));
-        graph->connect(texCoord->output("UV"), normalTex->input("Vector"));
+        graph->connect(uvOutputFor(mat->getMaterialNormalUVLayer()), normalTex->input("Vector"));
         graph->connect(normalTex->output("Color"), normalMap->input("Color"));
         graph->connect(normalMap->output("Normal"), principled->input("Normal"));
     }
@@ -1160,7 +1173,7 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
         ccl::ImageTextureNode* roughTex = graph->create_node<ccl::ImageTextureNode>();
         roughTex->set_filename(ccl::ustring(roughFile));
         roughTex->set_colorspace(ccl::ustring("__builtin_raw"));
-        graph->connect(texCoord->output("UV"), roughTex->input("Vector"));
+        graph->connect(uvOutputFor(mat->getMaterialRoughnessUVLayer()), roughTex->input("Vector"));
         ccl::SeparateColorNode* roughSep = graph->create_node<ccl::SeparateColorNode>();
         graph->connect(roughTex->output("Color"), roughSep->input("Color"));
         ccl::ShaderOutput* roughChan =
@@ -1226,7 +1239,7 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
         ccl::ImageTextureNode* metalTex = graph->create_node<ccl::ImageTextureNode>();
         metalTex->set_filename(ccl::ustring(metalFile));
         metalTex->set_colorspace(ccl::ustring("__builtin_raw"));
-        graph->connect(texCoord->output("UV"), metalTex->input("Vector"));
+        graph->connect(uvOutputFor(mat->getMaterialMetallicUVLayer()), metalTex->input("Vector"));
         ccl::SeparateColorNode* metalSep = graph->create_node<ccl::SeparateColorNode>();
         graph->connect(metalTex->output("Color"), metalSep->input("Color"));
         ccl::ShaderOutput* metalChan =
@@ -1248,7 +1261,7 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
         ccl::ImageTextureNode* emissionTex = graph->create_node<ccl::ImageTextureNode>();
         emissionTex->set_filename(ccl::ustring(emissionFile));
         emissionTex->set_colorspace(materialColorspaceToCycles(mat->getMaterialEmissionColorspace()));
-        graph->connect(texCoord->output("UV"), emissionTex->input("Vector"));
+        graph->connect(uvOutputFor(mat->getMaterialEmissionUVLayer()), emissionTex->input("Vector"));
         if (!particleEmissionOverride) { // particle glow override wins over the emission map
             graph->connect(emissionTex->output("Color"), principled->input("Emission Color"));
         }
@@ -1284,7 +1297,7 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
             ccl::ImageTextureNode* opacityTex = graph->create_node<ccl::ImageTextureNode>();
             opacityTex->set_filename(ccl::ustring(opacityFile));
             opacityTex->set_colorspace(ccl::ustring("__builtin_raw"));
-            graph->connect(texCoord->output("UV"), opacityTex->input("Vector"));
+            graph->connect(uvOutputFor(mat->getMaterialOpacityUVLayer()), opacityTex->input("Vector"));
             if ( mat->getMaterialOpacityInvert() ) {
                 // "Transparency"-style mask: white means see-through. Fac stays at
                 // its default 1.0, i.e. fully inverted.
@@ -2374,6 +2387,35 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
                             ccl::ATTR_STD_UV, ccl::ustring("UVMap"));
                         ccl::float2* uvDst = uvAttr->data_float2();
                         for (std::size_t c = 0; c < triUV.size(); ++c) uvDst[c] = triUV[c];
+                    }
+                    // Extra named UV channels for per-map uv sets (OpenUSD).
+                    for (std::size_t li = 0; li < md->uvLayers.size(); ++li) {
+                        const MeshUvLayer& layer = md->uvLayers[li];
+                        if (layer.uvs.size() != md->faceIndices.size() * 2) continue;
+                        std::vector<ccl::float2> triLayer;
+                        triLayer.reserve(tri.size());
+                        std::size_t loff = 0;
+                        for (std::size_t f = 0; f < md->numFaces; ++f) {
+                            const int cnt = md->faceCounts[f];
+                            for (int t = 1; t < cnt - 1; ++t) {
+                                triLayer.push_back(ccl::make_float2(
+                                    layer.uvs[loff * 2], layer.uvs[loff * 2 + 1]));
+                                triLayer.push_back(ccl::make_float2(
+                                    layer.uvs[(loff + (std::size_t)t) * 2],
+                                    layer.uvs[(loff + (std::size_t)t) * 2 + 1]));
+                                triLayer.push_back(ccl::make_float2(
+                                    layer.uvs[(loff + (std::size_t)t + 1) * 2],
+                                    layer.uvs[(loff + (std::size_t)t + 1) * 2 + 1]));
+                            }
+                            loff += (std::size_t)cnt;
+                        }
+                        if (triLayer.size() != tri.size()) continue;
+                        ccl::Attribute* layerAttr = pm->attributes.add(
+                            ccl::ustring(layer.name), ccl::TypeFloat2,
+                            ccl::ATTR_ELEMENT_CORNER);
+                        ccl::float2* layerDst = layerAttr->data_float2();
+                        for (std::size_t c = 0; c < triLayer.size(); ++c)
+                            layerDst[c] = triLayer[c];
                     }
                     if (md->hasVertexColors &&
                         md->vertexColors.size() == md->faceIndices.size() * 3) {
@@ -3833,6 +3875,40 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
                         uvDst[t*3+1] = (i1 < (int)uvs.size()) ? uvs[i1] : ccl::make_float2(0,0);
                         uvDst[t*3+2] = (i2 < (int)uvs.size()) ? uvs[i2] : ccl::make_float2(0,0);
                     }
+                }
+            }
+            // Extra named UV channels (per-map uv set + transform, OpenUSD).
+            // The material graph binds each with UVMapNode(attribute=<name>);
+            // per-corner data parallel to faceIndices, fan-triangulated exactly
+            // like the primary channel above.
+            if (meshData && !meshData->uvLayers.empty()) {
+                for (std::size_t li = 0; li < meshData->uvLayers.size(); ++li) {
+                    const MeshUvLayer& layer = meshData->uvLayers[li];
+                    if (layer.uvs.size() != meshData->faceIndices.size() * 2) continue;
+                    std::vector<ccl::float2> triLayer;
+                    triLayer.reserve((std::size_t)numTris * 3);
+                    std::size_t off = 0;
+                    for (std::size_t f = 0; f < meshData->numFaces; ++f) {
+                        const int cnt = meshData->faceCounts[f];
+                        for (int t = 1; t < cnt - 1; ++t) {
+                            triLayer.push_back(ccl::make_float2(
+                                layer.uvs[off * 2], layer.uvs[off * 2 + 1]));
+                            triLayer.push_back(ccl::make_float2(
+                                layer.uvs[(off + (std::size_t)t) * 2],
+                                layer.uvs[(off + (std::size_t)t) * 2 + 1]));
+                            triLayer.push_back(ccl::make_float2(
+                                layer.uvs[(off + (std::size_t)t + 1) * 2],
+                                layer.uvs[(off + (std::size_t)t + 1) * 2 + 1]));
+                        }
+                        off += (std::size_t)cnt;
+                    }
+                    if (triLayer.size() != (std::size_t)numTris * 3) continue;
+                    ccl::Attribute* layerAttr = mesh->attributes.add(
+                        ccl::ustring(layer.name), ccl::TypeFloat2,
+                        ccl::ATTR_ELEMENT_CORNER);
+                    ccl::float2* layerDst = layerAttr->data_float2();
+                    for (std::size_t c = 0; c < triLayer.size(); ++c)
+                        layerDst[c] = triLayer[c];
                 }
             }
         }

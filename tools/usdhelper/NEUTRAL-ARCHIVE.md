@@ -96,6 +96,9 @@ into their instancer's local frame).
   "uvs":         {offset,count,type:"f32"},   // per-corner u,v (optional)
   "hasUVs": true,
   "texCoordComponents": 2,
+  "uvLayers": [                // optional: extra named per-corner UV channels
+    { "name": "UVL0_emissive", "uvs": {offset,count,type:"f32"} }
+  ],
   "vertexColors": {offset,count,type:"f32"},  // per-corner r,g,b (optional)
   "hasVertexColors": false,
   "vertexColorsAreMaterial": false,
@@ -142,13 +145,18 @@ Deeper-UsdShade fields (native helper 0.6.0, optional):
   (`displayColor`, `Col`, ...). When non-empty the mesh entry's `vertexColors`
   carry that primvar's values and `baseColorFromVertexColor` is true.
 - `<map>UVSet` / `<map>UVTransform` for `diffuse`, `metallicRoughness`,
-  `opacity`, `normal` - the texture-coordinate set name (omitted for `st`) and
-  the 2x3 affine `[a,b,c,d,e,f]` (`u' = a*u + b*v + c`, `v' = d*u + e*v + f`),
-  resolved from `UsdPrimvarReader_float2.varname` and `UsdTransform2d`
-  (scale, then rotation, then translation). The helper **bakes** the diffuse
-  set/transform into the mesh entry's UVs, since the archive carries one UV
-  channel per mesh entry; the fields are informational for engine-side support
-  and future per-map transforms.
+  `opacity`, `normal` (and `emissive`) - the texture-coordinate set name
+  (omitted for `st`) and the 2x3 affine `[a,b,c,d,e,f]` (`u' = a*u + b*v + c`,
+  `v' = d*u + e*v + f`), resolved from `UsdPrimvarReader_float2.varname` and
+  `UsdTransform2d` (scale, then rotation, then translation).
+- `<map>UVLayer` (helper 0.10.0) - name of the mesh entry's extra UV channel
+  (`uvLayers[]`) carrying that map's set+transform, e.g. `UVL0_emissive`.
+  The primary `uvs` stay the diffuse set/transform (baked), so consumers with
+  one UV channel (viewport, ScanlineRender) keep working. A map whose
+  (set, transform) matches the diffuse map has no `UVLayer` and reads `uvs`
+  directly. Layers are per-corner, parallel to `faceIndices`, and only
+  emitted for non-subdivided meshes (the helper guard compares cage vs
+  refined corner counts).
 
 ### instancers[]  (native instancing)
 

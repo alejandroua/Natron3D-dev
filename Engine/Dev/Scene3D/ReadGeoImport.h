@@ -96,6 +96,15 @@ struct GeoImportMaterial
     // Emission color texture (UsdPreviewSurface emissiveColor -> UsdUVTexture).
     // Empty = the file carries none (emission is the scalar/color above).
     std::string emissiveMapPath;
+    // Per-map UV channels (OpenUSD only). The mesh's standard `uvs` channel is
+    // baked from the DIFFUSE map's uv set + UsdTransform2d; a map whose set or
+    // transform differs carries the name of an extra MeshData::uvLayers channel
+    // here (empty = use `uvs`). Cycles binds the named channel per texture.
+    std::string diffuseUVLayer;
+    std::string metallicRoughnessUVLayer;
+    std::string opacityUVLayer;
+    std::string emissiveUVLayer;
+    std::string normalUVLayer;
     // UsdPreviewSurface diffuseColor driven by a UsdPrimvarReader_float3
     // (varname="displayColor"): the base color is the mesh's per-corner
     // displayColor primvar, NOT the scalar above. Cycles links the mesh's
