@@ -452,35 +452,39 @@ were imported as coarse polylines.
   `catmullRom`) with `NATRON_USD_CURVE_SEGMENTS` samples per span (default 8,
   1..32); `periodic` wrap is supported for B-spline/Catmull-Rom. Per-point and
   per-curve `widths` interpolate linearly along each span.
-- **NURBS**: de Boor evaluation from `order`/`knots` (non-rational), sampled
-  per non-zero knot span; unsupported (periodic) cases fall back to the
-  polyline.
+- **NURBS**: de Boor evaluation from `order`/`knots`, rational when
+  `pointWeights` are authored (homogeneous de Boor; a unit-circle fixture now
+  lands on radius 1); sampled per non-zero knot span; unsupported (periodic)
+  cases fall back to the polyline.
 - **Tube fidelity**: cross-section raised from 4 to `NATRON_USD_CURVE_SIDES`
-  (3..16, default 12); `--report` now records `curvePrims`,
-  `curveControlPoints`, `curveOutputPoints`, `curveSides`,
-  `curveSegmentsPerSpan`.
+  (3..16, default 12) and the round profile now uses a rotation-minimizing
+  (parallel-transport) frame; a curve with authored `normals` renders as a flat
+  **ribbon** by default (`NATRON_USD_CURVE_PROFILE=auto|round|ribbon`).
+  `--report` records `curvePrims`, `curveControlPoints`, `curveOutputPoints`,
+  `curveSides`, `curveSegmentsPerSpan`, `curveProfile`, `curveRibbons`.
 - **Acceptance**: new fixture `usd_curves.usda` (linear + Bezier + B-spline +
-  Catmull-Rom + quadratic NURBS, per-point widths) and
-  `usd_subdiv_cube.usda`; `usd_curve_test.py` PASS - per-basis ring counts,
-  Bezier/NURBS ring centres match analytic evaluation (5e-4), subdiv level-1
+  Catmull-Rom + quadratic NURBS, per-point widths, rational NURBS circle and a
+  normals-backed ribbon) and `usd_subdiv_cube.usda`; `usd_curve_test.py` PASS -
+  per-basis ring counts, Bezier/NURBS ring centres match analytic evaluation
+  (5e-4), rational circle radius 1 (3e-3), ribbon 2 verts/sample, subdiv level-1
   cage is exactly 26 verts / 24 faces. Classroom authored parity: IoU 1.0,
   **EV -0.288 -> -0.081** (4-sided -> 12-sided tubes; residual cut 3.5x),
   PSNR 41.02 -> 38.51 (brighter curves redistribute local pixels), rig IoU
   0.909/0.952/0.983 -> 0.915/0.955/0.987. Tier-1 calibration untouched;
   `usd_read_test` 22/22, subset/shade/skinning acceptance green.
-- **Remaining**: circular/ribbon cross-sections with true normals, periodic
-  NURBS, rational NURBS weights, and per-span adaptive sampling.
+- **Remaining**: exact circular cross-section (the n-gon is a polygon), periodic
+  NURBS, per-span adaptive sampling, and skinned curves.
 
 ### 11.5 Native-helper coverage + load perf
 
 Status 2026-12-13: **coverage DONE; load perf partial.**
 
-- `usdhelper_native.exe` (0.7.0) covers instancers, curves, animation,
-  skinning, blend shapes, GeomSubset splits and the deeper-UsdShade subset, so
-  **all Tier-1 scenes load natively; there is no Python-helper fallback left**
-  (the engine's USD path is native-only). Remaining coverage gaps: skinned
-  curves (tessellated, not skinned), rational/periodic NURBS, per-map UV
-  transforms distinct from the diffuse map.
+- `usdhelper_native.exe` (0.8.0) covers instancers, curves (rational NURBS,
+  round/ribbon profiles), animation, skinning, blend shapes, GeomSubset splits
+  and the deeper-UsdShade subset, so **all Tier-1 scenes load natively; there is
+  no Python-helper fallback left** (the engine's USD path is native-only).
+  Remaining coverage gaps: skinned curves (tessellated, not skinned), periodic
+  NURBS, per-map UV transforms distinct from the diffuse map.
 - **Load perf**: the neutral-archive reader is **memory-mapped/zero-copy**
   (`NATRON_USD_NO_MMAP=1` restores the buffered path), the helper streams the
   archive over a pipe (`--stdout`) so the cold path has no intermediate write

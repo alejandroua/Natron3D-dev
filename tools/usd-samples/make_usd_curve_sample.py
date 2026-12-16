@@ -8,7 +8,9 @@ Run with any Python that has usd-core (e.g. the staged helper interpreter):
 Writes (into the local asset directory):
 * `usd_curves.usda` - one curve per basis: linear polyline, cubic Bezier,
   cubic B-spline, Catmull-Rom and a quadratic NURBS curve (per-point widths),
-  so the helper's tessellation density/accuracy can be checked.
+  a RATIONAL quadratic NURBS circle (unit radius, centered at z=3), and a
+  cubic Bezier ribbon (authored normals), so the helper's tessellation density,
+  rational weights and round-vs-ribbon profile can be checked.
 * `usd_subdiv_cube.usda` - one catmullClark cube (6 quads). With the default
   level 1 the helper must emit the 26-vert / 24-face refined cage.
 """
@@ -91,6 +93,36 @@ def build_curves():
     nur.CreateKnotsAttr().Set(Vt.DoubleArray([0, 0, 0, 1, 2, 2, 2]))
     nur.CreateWidthsAttr().Set(Vt.FloatArray([0.1] * 4))
     UsdShade.MaterialBindingAPI.Apply(nur.GetPrim()).Bind(mat)
+
+    # Rational quadratic NURBS circle: control points on the unit square with
+    # the standard 1/sqrt(2) corner weights. With the weights honoured the
+    # sampled spine must sit exactly on the unit circle (radius 1); ignoring
+    # them bulges the arc mid-points out to ~1.06.
+    w = 0.7071067811865476
+    circ_pts = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0),
+                (-1, -1), (0, -1), (1, -1), (1, 0)]
+    circ = UsdGeom.NurbsCurves.Define(stage, "/CurveScene/NurbsRational")
+    circ.CreatePointsAttr().Set(Vt.Vec3fArray(
+        [Gf.Vec3f(x, y, 3.0) for (x, y) in circ_pts]))
+    circ.CreateCurveVertexCountsAttr().Set(Vt.IntArray([9]))
+    circ.CreateOrderAttr().Set(Vt.IntArray([3]))
+    circ.CreateKnotsAttr().Set(Vt.DoubleArray(
+        [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4]))
+    circ.CreatePointWeightsAttr().Set(Vt.DoubleArray(
+        [1, w, 1, w, 1, w, 1, w, 1]))
+    circ.CreateWidthsAttr().Set(Vt.FloatArray([0.1] * 9))
+    UsdShade.MaterialBindingAPI.Apply(circ.GetPrim()).Bind(mat)
+
+    # Ribbon: authored normals select the flat ribbon profile; the helper must
+    # emit 2 spine-offset vertices per sample instead of a 12-sided tube.
+    rib = basis_curve(stage, "/CurveScene/Ribbon",
+                      [(-3, 0, 4), (-2, 2, 4), (-1, 2, 4), (0, 0, 4)],
+                      [0.2] * 4,
+                      UsdGeom.Tokens.cubic, UsdGeom.Tokens.bezier,
+                      UsdGeom.Tokens.nonperiodic)
+    rib.CreateNormalsAttr().Set(Vt.Vec3fArray(
+        [Gf.Vec3f(0, 0, 1)] * 4))
+    UsdShade.MaterialBindingAPI.Apply(rib.GetPrim()).Bind(mat)
 
     stage.GetRootLayer().Save()
     print("wrote", path)

@@ -108,8 +108,10 @@ and from `ReadGeo`. Like Blender, `usd_ms.dll` still imports `python314.dll`
 Native coverage (v0.8.0): hierarchy, transforms, materials, UVs/vertex colors,
 cameras, lights, **Catmull-Clark subdivision**, **curves** (BasisCurves linear
 polylines plus cubic Bezier / B-spline / Catmull-Rom evaluation, periodic wrap,
-per-point/per-curve widths; non-rational NURBS via de Boor; 12-sided tubes by
-default), **PointInstancer** (prototype bake + instance transforms),
+per-point/per-curve widths; **rational + non-rational NURBS** via de Boor;
+12-sided round tubes with rotation-minimizing frames by default, and
+authored-normal **ribbon** profiles), **PointInstancer** (prototype bake +
+instance transforms),
 **xform + mesh-point animation**, **per-frame subdivided animation**,
 **UsdSkel** (baked per frame via pxr `ComputeSkinnedPoints`, so skinned
 assets deform correctly), **blend shapes** (`UsdSkelBlendShapeQuery`:
@@ -137,10 +139,12 @@ uses on cold loads so no intermediate file is written. The engine pipes it into
 memory, parses it, and persists the cache in the background.
 
 Curve knobs / report: `NATRON_USD_CURVE_SIDES` (3..16, default 12) sets the
-tube cross-section and `NATRON_USD_CURVE_SEGMENTS` (1..32, default 8) the
-samples per cubic span. The `--report` JSON now records `curvePrims`,
-`curveControlPoints`, `curveOutputPoints`, `curveSides` and
-`curveSegmentsPerSpan` so tessellation error is observable.
+round tube cross-section and `NATRON_USD_CURVE_SEGMENTS` (1..32, default 8) the
+samples per cubic span. `NATRON_USD_CURVE_PROFILE` = `auto` (default: ribbon
+when the curve carries authored normals, else round), `round` or `ribbon`.
+The `--report` JSON records `curvePrims`, `curveControlPoints`,
+`curveOutputPoints`, `curveSides`, `curveSegmentsPerSpan`, `curveProfile`
+and `curveRibbons` so tessellation error is observable.
 
 - Build: `powershell -File Natron/tools/usdhelper/native/build-msvc.ps1`
   (set `OPENUSD_SRC`/`TBB_INCLUDE` to reuse downloads). Output:
@@ -159,11 +163,13 @@ samples per cubic span. The `--report` JSON now records `curvePrims`,
   parent env; standalone runs must set it (and `ARCH_AVOID_JIT=1` to get a crash
   report instead of an OpenUSD `ArchDebuggerAttach` trap if plugins are missing).
 - Skinned curves are tessellated but not skinned (only Mesh UsdSkel is baked).
-- Curves are tubular approximations: cubic bases are evaluated (not just the
-  control polygon), but the cross-section is an n-gon (default 12) rather than
-  a true circular/ribbon profile, widths are interpolated linearly along each
-  span, and NURBS are non-rational (no weights). Periodic cubic wrap is
-  supported; periodic NURBS falls back to the control polyline.
+- Curves: cubic bases and NURBS are evaluated (not just the control polygon).
+  The round profile is an n-gon (default 12) with a rotation-minimizing frame
+  rather than an exact circle; a curve with authored `normals` uses the flat
+  ribbon profile by default (`NATRON_USD_CURVE_PROFILE` overrides). Widths are
+  interpolated linearly along each span. NURBS honour per-point `pointWeights`
+  (rational); periodic cubic wrap is supported; periodic NURBS falls back to
+  the control polyline, and per-span adaptive sampling is not implemented.
 - Deeper UsdShade: the UV set and `UsdTransform2d` are baked into each mesh
   entry's UVs. The transform comes from the **diffuse** texture input; a map
   with a different UV set/transform (opacity/MR/normal) reuses those baked UVs.
@@ -230,7 +236,10 @@ animation, animated instancer transforms, deeper `UsdShade`. Native instancer
 data is parsed into `GeoArchiveResult::instancers` and rendered with
 Cycles/Scanline/Viewport native instancing.
 
-Curves are approximated as 4-sided tubes. The authored `CurveWidths` are
+Curves are tessellated: round tubes use an n-gon cross-section (default 12
+sides, rotation-minimizing frames) or, when authored `normals` exist, the flat
+ribbon profile; NURBS are rational when `pointWeights` are authored. The
+authored `CurveWidths` are
 clamped to half the median point spacing so exported hair/guide curves (wide
 `width` on densely sampled points) no longer blow up into metre-scale blobs;
 exact co-located duplicate curve prims (`/root/X/<Curve>` and an identical

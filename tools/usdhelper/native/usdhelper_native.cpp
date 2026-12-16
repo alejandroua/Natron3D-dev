@@ -1,10 +1,11 @@
-﻿#include "pxr/pxr.h"
+#include "pxr/pxr.h"
 #include "pxr/usd/usd/stage.h"
 #include "pxr/usd/usd/primRange.h"
 #include "pxr/usd/usdGeom/mesh.h"
 #include "pxr/usd/usdGeom/subset.h"
 #include "pxr/usd/usdGeom/camera.h"
 #include "pxr/usd/usdGeom/curves.h"
+#include "pxr/usd/usdGeom/pointBased.h"
 #include "pxr/usd/usdGeom/basisCurves.h"
 #include "pxr/usd/usdGeom/nurbsCurves.h"
 #include "pxr/usd/usdGeom/pointInstancer.h"
@@ -269,6 +270,15 @@ int envInt(const char* name, int def) {
     const char* v = std::getenv(name);
     if (!v || !*v) return def;
     try { return std::stoi(std::string(v)); } catch (...) { return def; }
+}
+
+std::string envStr(const char* name, const char* def) {
+    const char* v = std::getenv(name);
+    if (!v || !*v) return def;
+    std::string s(v);
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return (char)std::tolower(c); });
+    return s;
 }
 
 struct SubdivMesh {
@@ -796,6 +806,8 @@ struct Emitter {
     long long curveOutPts = 0;
     int curveSides = 8;
     int curveSegSamples = 8;
+    int curveRibbons = 0;
+    std::string curveProfile = "round";
     std::vector<double> allAnimTimes;
 
     void loadLocalMatrix(const UsdPrim& prim) {
@@ -2076,28 +2088,41 @@ struct Emitter {
                 p3 * (t * t * t)) / 6.0;
     }
 
+    // De Boor evaluation. When `W` matches `P` in size the curve is rational:
+    // the control points are lifted to homogeneous coordinates (w*x, w*y, w*z, w)
+    // and the result is projected back by dividing by the interpolated weight.
     static GfVec3d evalNurbs(const std::vector<GfVec3d>& P,
+                             const std::vector<double>& W,
                              const double* knots, int order, double u) {
         const int n = (int)P.size();
         const int deg = order - 1;
+        const bool rational = (W.size() == P.size());
         int k = deg;
         for (; k < n; ++k) {
             if (u >= knots[k] && u < knots[k + 1]) break;
         }
         if (k >= n) k = n - 1;
         if (k < deg) k = deg;
-        std::vector<GfVec3d> d((std::size_t)deg + 1);
-        for (int j = 0; j <= deg; ++j) d[(std::size_t)j] = P[(std::size_t)(j + k - deg)];
+        std::vector<GfVec4d> d((std::size_t)deg + 1);
+        for (int j = 0; j <= deg; ++j) {
+            const int idx = j + k - deg;
+            const double w = rational ? W[(std::size_t)idx] : 1.0;
+            const GfVec3d& p = P[(std::size_t)idx];
+            d[(std::size_t)j] = GfVec4d(p[0] * w, p[1] * w, p[2] * w, w);
+        }
         for (int r = 1; r <= deg; ++r) {
             for (int j = deg; j >= r; --j) {
-                const int i = j + k - deg;
-                const double den = knots[i + 1] - knots[j + k - r];
+                const int lo = j + k - deg;
+                const double den = knots[j + 1 + k - r] - knots[lo];
                 const double a = (den > 1e-12)
-                    ? (u - knots[j + k - r]) / den : 0.0;
+                    ? (u - knots[lo]) / den : 0.0;
                 d[(std::size_t)j] = d[(std::size_t)(j - 1)] * (1.0 - a) + d[(std::size_t)j] * a;
             }
         }
-        return d[(std::size_t)deg];
+        const GfVec4d& h = d[(std::size_t)deg];
+        if (std::abs(h[3]) > 1e-12)
+            return GfVec3d(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
+        return GfVec3d(h[0], h[1], h[2]);
     }
 
     // Sample a curve's control polygon into tube spine points + radii.
@@ -2109,7 +2134,8 @@ struct Emitter {
                              std::vector<GfVec3d>& outP,
                              std::vector<double>& outR,
                              const double* knots = nullptr, int knotsLen = 0,
-                             int nurbsOrder = 4) {
+                             int nurbsOrder = 4,
+                             const std::vector<double>& wts = std::vector<double>()) {
         outP.clear();
         outR.clear();
         const int n = (int)poly.size();
@@ -2135,7 +2161,8 @@ struct Emitter {
                     any = true;
                     for (int s = 1; s <= steps; ++s) {
                         const double t = (double)s / steps;
-                        outP.push_back(evalNurbs(poly, knots, nurbsOrder, a + (b - a) * t));
+                        outP.push_back(evalNurbs(poly, wts, knots, nurbsOrder,
+                                                 a + (b - a) * t));
                         outR.push_back(lerpR(std::min(j, n - 1),
                                              std::min(j + 1, n - 1), t));
                     }
@@ -2239,6 +2266,9 @@ struct Emitter {
                            u[2] * v[0] - u[0] * v[2],
                            u[0] * v[1] - u[1] * v[0]);
         };
+        auto dot3 = [](const GfVec3d& u, const GfVec3d& v) {
+            return u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+        };
         auto radiusFor = [&](int ci, int gp) -> double {
             if (haveW && !widths.empty()) {
                 const int wi = perCurveWidth
@@ -2268,6 +2298,24 @@ struct Emitter {
             if (nc.GetOrderAttr().Get(&ov) && !ov.empty())
                 norders.assign(ov.begin(), ov.end());
         }
+        VtArray<GfVec3f> authoredNormals;
+        bool haveNormals = false;
+        {
+            UsdGeomPointBased pb(prim);
+            if (pb && pb.GetNormalsAttr().Get(&authoredNormals, tc) &&
+                authoredNormals.size() == P.size()) {
+                haveNormals = true;
+            }
+        }
+        VtArray<double> nweights;
+        if (isNurbs) {
+            UsdGeomNurbsCurves nc(prim);
+            nc.GetPointWeightsAttr().Get(&nweights);
+        }
+        const std::string profilePref = envStr("NATRON_USD_CURVE_PROFILE", "auto");
+        const bool preferRibbon = (profilePref == "ribbon") ||
+                                  (profilePref == "auto" && haveNormals);
+        curveProfile = preferRibbon ? "ribbon" : "round";
         for (int ci = 0; ci < (int)cnt.size(); ++ci) {
             const int c = cnt[ci];
             if (c < 2 || cursor + c > (int)P.size()) {
@@ -2275,6 +2323,10 @@ struct Emitter {
                 continue;
             }
             const int pointBase = cursor;
+            std::vector<double> curveW;
+            if (nweights.size() == P.size())
+                curveW.assign(nweights.begin() + pointBase,
+                              nweights.begin() + pointBase + c);
             std::vector<GfVec3d> poly(P.begin() + cursor, P.begin() + cursor + c);
             cursor += c;
             const double rcap = curveRadiusCap(poly);
@@ -2302,54 +2354,138 @@ struct Emitter {
                     kPtr = &nknots[(std::size_t)off];
             }
             sampleCurveGeometry(prim, poly, segSamples, radiusAt, samp, srad,
-                                kPtr, kLen, norder);
+                                kPtr, kLen, norder, curveW);
             curvePrims++;
             curveControlPts += (long long)poly.size();
             curveOutPts += (long long)samp.size();
             if (samp.size() < 2) continue;
-            std::vector<std::vector<GfVec3d>> rings;
-            rings.reserve(samp.size());
-            for (std::size_t pi = 0; pi < samp.size(); ++pi) {
-                const GfVec3d pt = samp[pi];
-                GfVec3d d = (pi + 1 < samp.size()) ? (samp[pi + 1] - pt)
-                                                  : (pt - samp[pi - 1]);
-                double ln = d.GetLength();
-                if (ln <= 0) ln = 1;
-                d /= ln;
-                const GfVec3d up = (std::abs(d[1]) < 0.9) ? GfVec3d(0, 1, 0)
-                                                          : GfVec3d(1, 0, 0);
-                GfVec3d a = cross(d, up);
-                double al = a.GetLength();
-                if (al <= 0) al = 1;
-                a /= al;
-                const GfVec3d b = cross(d, a);
-                const double r = srad[pi];
-                std::vector<GfVec3d> ring;
-                ring.reserve(sides);
-                for (int s = 0; s < sides; ++s) {
-                    const double ang = 2.0 * PI * s / sides;
-                    ring.push_back(pt + (a * std::cos(ang) + b * std::sin(ang)) * r);
-                }
-                rings.push_back(std::move(ring));
-            }
             const int base = (int)verts.size() / 3;
-            for (const auto& ring : rings) {
-                for (const auto& v : ring) {
-                    verts.push_back(v[0]);
-                    verts.push_back(v[1]);
-                    verts.push_back(v[2]);
+            if (preferRibbon) {
+                std::vector<GfVec3d> sideDir;
+                sideDir.reserve(samp.size());
+                for (std::size_t pi = 0; pi < samp.size(); ++pi) {
+                    const GfVec3d pt = samp[pi];
+                    GfVec3d d = (pi + 1 < samp.size()) ? (samp[pi + 1] - pt)
+                                                      : (pt - samp[pi - 1]);
+                    double ln = d.GetLength();
+                    if (ln <= 0) ln = 1;
+                    d /= ln;
+                    GfVec3d n(0, 1, 0);
+                    if (haveNormals) {
+                        int nearest = 0;
+                        double best = 1e300;
+                        for (int j = 0; j < c; ++j) {
+                            const GfVec3d dv = poly[(std::size_t)j] - pt;
+                            const double dd = dot3(dv, dv);
+                            if (dd < best) { best = dd; nearest = j; }
+                        }
+                        n = GfVec3d(authoredNormals[(std::size_t)(pointBase + nearest)]);
+                    }
+                    GfVec3d side = n - d * dot3(n, d);
+                    double sl = side.GetLength();
+                    if (sl < 1e-9) {
+                        const GfVec3d up = (std::abs(d[1]) < 0.9) ? GfVec3d(0, 1, 0)
+                                                                  : GfVec3d(1, 0, 0);
+                        side = cross(d, up);
+                        sl = side.GetLength();
+                    }
+                    if (sl < 1e-12) side = GfVec3d(1, 0, 0);
+                    else side /= sl;
+                    sideDir.push_back(side);
                 }
-            }
-            for (int ri = 0; ri + 1 < (int)rings.size(); ++ri) {
-                for (int s = 0; s < sides; ++s) {
-                    const int s2 = (s + 1) % sides;
-                    const int a0 = base + ri * sides + s;
-                    const int a1 = base + ri * sides + s2;
-                    const int b0 = base + (ri + 1) * sides + s;
-                    const int b1 = base + (ri + 1) * sides + s2;
+                for (std::size_t pi = 0; pi < samp.size(); ++pi) {
+                    const GfVec3d& side = sideDir[pi];
+                    const double r = srad[pi];
+                    const GfVec3d v0 = samp[pi] - side * r;
+                    const GfVec3d v1 = samp[pi] + side * r;
+                    verts.push_back(v0[0]); verts.push_back(v0[1]); verts.push_back(v0[2]);
+                    verts.push_back(v1[0]); verts.push_back(v1[1]); verts.push_back(v1[2]);
+                }
+                for (int ri = 0; ri + 1 < (int)samp.size(); ++ri) {
+                    const int a0 = base + ri * 2;
+                    const int a1 = a0 + 1;
+                    const int b0 = base + (ri + 1) * 2;
+                    const int b1 = b0 + 1;
                     fi.push_back(a0); fi.push_back(a1);
                     fi.push_back(b1); fi.push_back(b0);
                     fc.push_back(4);
+                }
+                curveRibbons++;
+            } else {
+                // Round tube with a rotation-minimizing (parallel transport)
+                // frame so the cross-section does not twist where the tangent
+                // passes near the reference up vector.
+                std::vector<std::vector<GfVec3d>> rings;
+                rings.reserve(samp.size());
+                GfVec3d prevD(0, 0, 0), prevA(0, 0, 0);
+                for (std::size_t pi = 0; pi < samp.size(); ++pi) {
+                    const GfVec3d pt = samp[pi];
+                    GfVec3d d = (pi + 1 < samp.size()) ? (samp[pi + 1] - pt)
+                                                      : (pt - samp[pi - 1]);
+                    double ln = d.GetLength();
+                    if (ln <= 0) ln = 1;
+                    d /= ln;
+                    GfVec3d a;
+                    if (pi == 0) {
+                        const GfVec3d up = (std::abs(d[1]) < 0.9) ? GfVec3d(0, 1, 0)
+                                                                  : GfVec3d(1, 0, 0);
+                        a = cross(d, up);
+                    } else {
+                        GfVec3d axis = cross(prevD, d);
+                        const double s = axis.GetLength();
+                        const double cang = dot3(prevD, d);
+                        if (s < 1e-9) {
+                            a = prevA;
+                        } else {
+                            axis /= s;
+                            const double ang = std::atan2(s, cang);
+                            const double ca = std::cos(ang), sa = std::sin(ang);
+                            a = prevA * ca + cross(axis, prevA) * sa +
+                                axis * (dot3(axis, prevA) * (1.0 - ca));
+                        }
+                        a = a - d * dot3(a, d);
+                    }
+                    double al = a.GetLength();
+                    if (al < 1e-12) {
+                        const GfVec3d up = (std::abs(d[1]) < 0.9) ? GfVec3d(0, 1, 0)
+                                                                  : GfVec3d(1, 0, 0);
+                        a = cross(d, up);
+                        al = a.GetLength();
+                        if (al < 1e-12) a = GfVec3d(1, 0, 0);
+                        else a /= al;
+                    } else {
+                        a /= al;
+                    }
+                    const GfVec3d b = cross(d, a);
+                    const double r = srad[pi];
+                    std::vector<GfVec3d> ring;
+                    ring.reserve(sides);
+                    for (int s = 0; s < sides; ++s) {
+                        const double ang = 2.0 * PI * s / sides;
+                        ring.push_back(pt + (a * std::cos(ang) + b * std::sin(ang)) * r);
+                    }
+                    rings.push_back(std::move(ring));
+                    prevD = d;
+                    prevA = a;
+                }
+                for (const auto& ring : rings) {
+                    for (const auto& v : ring) {
+                        verts.push_back(v[0]);
+                        verts.push_back(v[1]);
+                        verts.push_back(v[2]);
+                    }
+                }
+                for (int ri = 0; ri + 1 < (int)rings.size(); ++ri) {
+                    for (int s = 0; s < sides; ++s) {
+                        const int s2 = (s + 1) % sides;
+                        const int a0 = base + ri * sides + s;
+                        const int a1 = base + ri * sides + s2;
+                        const int b0 = base + (ri + 1) * sides + s;
+                        const int b1 = base + (ri + 1) * sides + s2;
+                        fi.push_back(a0); fi.push_back(a1);
+                        fi.push_back(b1); fi.push_back(b0);
+                        fc.push_back(4);
+                    }
                 }
             }
         }
@@ -3012,7 +3148,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.8.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.9.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
@@ -3143,7 +3279,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.8.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.9.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;
@@ -3221,6 +3357,8 @@ int main(int argc, char** argv) {
     stats["curveOutputPoints"] = em.curveOutPts;
     stats["curveSides"] = em.curveSides;
     stats["curveSegmentsPerSpan"] = em.curveSegSamples;
+    stats["curveProfile"] = em.curveProfile;
+    stats["curveRibbons"] = em.curveRibbons;
     stats["timeCode"] = em.tc.IsNumeric() ? json(em.tc.GetValue()) : json(nullptr);
     int animatedNodes = 0;
     for (const auto& nd : em.nodes) if (nd.contains("anim")) ++animatedNodes;

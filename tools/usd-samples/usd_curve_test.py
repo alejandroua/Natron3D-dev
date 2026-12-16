@@ -41,6 +41,8 @@ EXPECTED = {
     "BSpline": ((1 + 4 * STEPS) * SIDES, 4 * STEPS * SIDES),
     "Catmull": ((1 + 4 * STEPS) * SIDES, 4 * STEPS * SIDES),
     "Nurbs": ((1 + 2 * STEPS) * SIDES, 2 * STEPS * SIDES),
+    "NurbsRational": ((1 + 4 * STEPS) * SIDES, 4 * STEPS * SIDES),
+    "Ribbon": (2 * (1 + STEPS), STEPS),
 }
 
 
@@ -158,9 +160,9 @@ def eval_nurbs(u):
     d = [list(NURBS_P[j + k - deg]) for j in range(deg + 1)]
     for r in range(1, deg + 1):
         for j in range(deg, r - 1, -1):
-            i = j + k - deg
-            den = NURBS_KNOTS[i + 1] - NURBS_KNOTS[j + k - r]
-            a = (u - NURBS_KNOTS[j + k - r]) / den if den > 1e-12 else 0.0
+            lo = j + k - deg
+            den = NURBS_KNOTS[j + 1 + k - r] - NURBS_KNOTS[lo]
+            a = (u - NURBS_KNOTS[lo]) / den if den > 1e-12 else 0.0
             d[j] = [d[j - 1][c] * (1 - a) + d[j][c] * a for c in range(3)]
     return d[deg]
 
@@ -223,6 +225,35 @@ def check_curves():
             want = eval_nurbs(us[j])
             if not on_spine(c, want):
                 fail("NURBS ring %d %r != %r" % (j, c, want))
+                break
+
+    m = by_name.get("NurbsRational")
+    if m is not None:
+        verts = f32(archive, base, m["vertices"])
+        centers = ring_centers(verts, SIDES)
+        for j, c in enumerate(centers):
+            r = (c[0] * c[0] + c[1] * c[1]) ** 0.5
+            if abs(r - 1.0) > 3e-3:
+                fail("rational NURBS ring %d radius %r != 1" % (j, r))
+                break
+            if abs(c[2] - 3.0) > 3e-3:
+                fail("rational NURBS ring %d z %r != 3" % (j, c[2]))
+                break
+
+    m = by_name.get("Ribbon")
+    if m is not None:
+        verts = f32(archive, base, m["vertices"])
+        for j in range(len(verts) // 6):
+            x0, y0, z0 = verts[j * 6], verts[j * 6 + 1], verts[j * 6 + 2]
+            x1, y1, z1 = verts[j * 6 + 3], verts[j * 6 + 4], verts[j * 6 + 5]
+            if abs(x0 - x1) > 1e-4 or abs(y0 - y1) > 1e-4:
+                fail("ribbon pair %d not normal-aligned (%r,%r)" %
+                     (j, (x0, y0, z0), (x1, y1, z1)))
+                break
+            if abs(abs(z0 - 4.0) - 0.1) > 2e-3 or \
+                    abs(abs(z1 - 4.0) - 0.1) > 2e-3:
+                fail("ribbon pair %d width %r/%r != 0.1" %
+                     (j, z0 - 4.0, z1 - 4.0))
                 break
 
 
