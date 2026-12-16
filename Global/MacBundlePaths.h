@@ -86,7 +86,9 @@ setupMacBundleEnvironment()
     if ( macBundlePathExists(fonts) ) {
         setIfUnset("FONTCONFIG_PATH", fonts);
     }
-    const std::string pyhome = contents + "/Frameworks/python";
+    // Python lives under Resources/python: a directory in Contents/Frameworks
+    // is treated as a nested code bundle by codesign and breaks app signing.
+    const std::string pyhome = resources + "/python";
     if ( macBundlePathExists(pyhome) ) {
         setIfUnset("PYTHONHOME", pyhome);
     }

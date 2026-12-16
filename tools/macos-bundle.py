@@ -187,7 +187,12 @@ def main():
                 copy_tree(os.path.join(src, name), os.path.join(ofx, name))
 
     # --- python ----------------------------------------------------------
-    pyhome = os.path.join(frameworks, "python")
+    # Keep the Python runtime tree under Resources, not Frameworks: codesign
+    # treats every directory under Contents/Frameworks as a nested code bundle
+    # and rejects Frameworks/python ("bundle format unrecognized"), which
+    # blocked signing the outer app entirely. Global/MacBundlePaths.h points
+    # PYTHONHOME at the same Resources/python location.
+    pyhome = os.path.join(res, "python")
     # stdlib without site-packages (numpy/pip/setuptools/sqlalchemy are not used
     # by Natron itself and pull openblas/lapack, ~400 MB)
     libdst = os.path.join(pyhome, "lib", "python3.12")
@@ -295,12 +300,20 @@ def main():
                 run(["codesign", "--force", "--sign", "-", p], check=False)
     for bundle in list(os.listdir(ofx)) if os.path.isdir(ofx) else []:
         run(["codesign", "--force", "--sign", "-", os.path.join(ofx, bundle)], check=False)
-    # Executables in Contents/MacOS are nested code for the outer bundle:
-    # NatronRenderer must already carry its own signature or signing the app
-    # fails ("NatronRenderer: code object is not signed at all").
-    for exe in exes:
-        if os.path.exists(exe):
-            run(["codesign", "--force", "--sign", "-", exe])
+    # Every Mach-O in Contents/MacOS other than the app's own main executable
+    # is nested code for the outer bundle and must carry its own signature:
+    # NatronRenderer and libwgpu_native.dylib otherwise fail the outer
+    # codesign with "code object is not signed at all".
+    macos_dir = os.path.join(contents, "MacOS")
+    main_exe = os.path.realpath(os.path.join(macos_dir, "Natron"))
+    for name in sorted(os.listdir(macos_dir)):
+        p = os.path.join(macos_dir, name)
+        if os.path.islink(p) or not os.path.isfile(p):
+            continue
+        if os.path.realpath(p) == main_exe:
+            continue
+        if is_macho(p):
+            run(["codesign", "--force", "--sign", "-", p])
     # The outer signature must succeed: a silently unsigned .app was shipped
     # because the old directory layout under PlugIns made this call fail.
     run(["codesign", "--force", "--sign", "-", app])
