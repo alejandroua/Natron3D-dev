@@ -159,8 +159,23 @@ def main():
 
     # --- plugins ---------------------------------------------------------
     plugins = os.path.join(contents, "PlugIns")
-    copy_tree(os.path.join(args.build, "Plugins", "PyPlugs"),
-              os.path.join(plugins, "PyPlugs"))
+    # PyPlugs are plain Python/PNG resources, not code: keep them under
+    # Resources and expose the historical Contents/PlugIns/PyPlugs path via a
+    # relative symlink. A real directory there stops codesign: entries under
+    # PlugIns are treated as nested code, so the outer signature fails on the
+    # first .png ("code object is not signed at all") and the whole .app stays
+    # unsigned.
+    pyplugs_src = os.path.join(args.build, "Plugins", "PyPlugs")
+    pyplugs_dst = os.path.join(res, "PyPlugs")
+    copy_tree(pyplugs_src, pyplugs_dst)
+    if os.path.isdir(pyplugs_dst):
+        pyplugs_link = os.path.join(plugins, "PyPlugs")
+        if os.path.islink(pyplugs_link) or os.path.exists(pyplugs_link):
+            if os.path.isdir(pyplugs_link) and not os.path.islink(pyplugs_link):
+                shutil.rmtree(pyplugs_link)
+            else:
+                os.remove(pyplugs_link)
+        os.symlink("../Resources/PyPlugs", pyplugs_link)
     ofx = os.path.join(plugins, "OFX")
     os.makedirs(ofx, exist_ok=True)
     for src in args.ofx:
@@ -279,7 +294,16 @@ def main():
                 run(["codesign", "--force", "--sign", "-", p], check=False)
     for bundle in list(os.listdir(ofx)) if os.path.isdir(ofx) else []:
         run(["codesign", "--force", "--sign", "-", os.path.join(ofx, bundle)], check=False)
-    run(["codesign", "--force", "--sign", "-", app], check=False)
+    # Executables in Contents/MacOS are nested code for the outer bundle:
+    # NatronRenderer must already carry its own signature or signing the app
+    # fails ("NatronRenderer: code object is not signed at all").
+    for exe in exes:
+        if os.path.exists(exe):
+            run(["codesign", "--force", "--sign", "-", exe])
+    # The outer signature must succeed: a silently unsigned .app was shipped
+    # because the old directory layout under PlugIns made this call fail.
+    run(["codesign", "--force", "--sign", "-", app])
+    run(["codesign", "--verify", "--strict", app])
 
     # --- report ----------------------------------------------------------
     total = 0
