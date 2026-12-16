@@ -17,6 +17,10 @@ directory:
 * MultiUV   - diffuse reads the default `st` set while emissiveColor reads
   `st3` through its own UsdTransform2d(scale=(0.5,0.5), translate=(.05,.15)).
   Exercises per-map UV channels (one extra layer per differing map).
+* FxCube    - UsdUVTexture scale/bias + wrapS/wrapT (clamp/black/mirror), with
+  roughness through a Separate(outg) node and metallic through
+  Separate(outg) <- Combine(in2) <- texture.r. Exercises the deeper-UsdShade
+  per-texture transform/wrap fields and Separate/Combine routing.
 """
 
 import os
@@ -177,6 +181,76 @@ def build(path, tex_rel):
         etex.ConnectableAPI(), "rgb")
     UsdShade.MaterialBindingAPI.Apply(
         stage.GetPrimAtPath("/ShadeScene/MultiUV")).Bind(mat_m)
+
+    # --- FxCube: scale/bias + wrap + Separate/Combine routing ---------------
+    cube(stage, "/ShadeScene/FxCube", 5.0, uv_sets={"st": uv_a})
+    mat_f, sh_f = surface_material(stage, "/ShadeScene/Materials/MatFx", 0.5)
+
+    dtex = UsdShade.Shader.Define(
+        stage, "/ShadeScene/Materials/MatFx/DiffTex")
+    dtex.CreateIdAttr("UsdUVTexture")
+    dtex.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(
+        Sdf.AssetPath(tex_rel))
+    dtex.CreateInput("scale", Sdf.ValueTypeNames.Float4).Set(
+        Gf.Vec4f(0.5, 0.5, 0.5, 1.0))
+    dtex.CreateInput("bias", Sdf.ValueTypeNames.Float4).Set(
+        Gf.Vec4f(0.1, 0.05, 0.2, 0.0))
+    dtex.CreateInput("wrapS", Sdf.ValueTypeNames.Token).Set("clamp")
+    dtex.CreateInput("wrapT", Sdf.ValueTypeNames.Token).Set("black")
+    dtex.CreateOutput("rgb", Sdf.ValueTypeNames.Float3)
+    sh_f.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f) \
+        .ConnectToSource(dtex.ConnectableAPI(), "rgb")
+
+    # roughness: Separate(outg) <- UsdUVTexture(rgb)
+    rtex = UsdShade.Shader.Define(
+        stage, "/ShadeScene/Materials/MatFx/RoughTex")
+    rtex.CreateIdAttr("UsdUVTexture")
+    rtex.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(
+        Sdf.AssetPath(tex_rel))
+    rtex.CreateInput("scale", Sdf.ValueTypeNames.Float4).Set(
+        Gf.Vec4f(0.5, 0.75, 1.0, 1.0))
+    rtex.CreateInput("bias", Sdf.ValueTypeNames.Float4).Set(
+        Gf.Vec4f(0.1, 0.2, 0.0, 0.0))
+    rtex.CreateInput("wrapS", Sdf.ValueTypeNames.Token).Set("clamp")
+    rtex.CreateOutput("rgb", Sdf.ValueTypeNames.Float3)
+    rsep = UsdShade.Shader.Define(
+        stage, "/ShadeScene/Materials/MatFx/RoughSep")
+    rsep.CreateIdAttr("ND_separate3_color3")
+    rsep.CreateInput("in", Sdf.ValueTypeNames.Color3f).ConnectToSource(
+        rtex.ConnectableAPI(), "rgb")
+    rsep.CreateOutput("outg", Sdf.ValueTypeNames.Float)
+    sh_f.CreateInput("roughness", Sdf.ValueTypeNames.Float).ConnectToSource(
+        rsep.ConnectableAPI(), "outg")
+
+    # metallic: Separate(outg) <- Combine(in2) <- UsdUVTexture(r)
+    mtex = UsdShade.Shader.Define(
+        stage, "/ShadeScene/Materials/MatFx/MetalTex")
+    mtex.CreateIdAttr("UsdUVTexture")
+    mtex.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(
+        Sdf.AssetPath(tex_rel))
+    mtex.CreateInput("scale", Sdf.ValueTypeNames.Float4).Set(
+        Gf.Vec4f(1.0, 0.5, 1.0, 0.25))
+    mtex.CreateInput("bias", Sdf.ValueTypeNames.Float4).Set(
+        Gf.Vec4f(0.0, 0.05, 0.0, 0.1))
+    mtex.CreateInput("wrapS", Sdf.ValueTypeNames.Token).Set("mirror")
+    mtex.CreateInput("wrapT", Sdf.ValueTypeNames.Token).Set("clamp")
+    mtex.CreateOutput("r", Sdf.ValueTypeNames.Float)
+    comb = UsdShade.Shader.Define(
+        stage, "/ShadeScene/Materials/MatFx/MetalComb")
+    comb.CreateIdAttr("ND_combine3_color3")
+    comb.CreateInput("in2", Sdf.ValueTypeNames.Float).ConnectToSource(
+        mtex.ConnectableAPI(), "r")
+    comb.CreateOutput("out", Sdf.ValueTypeNames.Color3f)
+    msep = UsdShade.Shader.Define(
+        stage, "/ShadeScene/Materials/MatFx/MetalSep")
+    msep.CreateIdAttr("ND_separate3_color3")
+    msep.CreateInput("in", Sdf.ValueTypeNames.Color3f).ConnectToSource(
+        comb.ConnectableAPI(), "out")
+    msep.CreateOutput("outg", Sdf.ValueTypeNames.Float)
+    sh_f.CreateInput("metallic", Sdf.ValueTypeNames.Float).ConnectToSource(
+        msep.ConnectableAPI(), "outg")
+    UsdShade.MaterialBindingAPI.Apply(
+        stage.GetPrimAtPath("/ShadeScene/FxCube")).Bind(mat_f)
 
     stage.GetRootLayer().Save()
     print("wrote", path)

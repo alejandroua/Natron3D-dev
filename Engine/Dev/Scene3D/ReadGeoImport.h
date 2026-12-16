@@ -53,6 +53,25 @@
 
 NATRON_NAMESPACE_ENTER
 
+/** Per-texture UsdUVTexture transform/mode (OpenUSD only). value = tex*scale
+ *  + bias per RGBA channel, applied before channel selection; wrapS/wrapT are
+ *  USD wrap tokens (empty/"repeat" = repeat; clamp/black/mirror). */
+struct GeoImportTextureFx
+{
+    float scale[4] = { 1.f, 1.f, 1.f, 1.f };
+    float bias[4] = { 0.f, 0.f, 0.f, 0.f };
+    std::string wrapS;
+    std::string wrapT;
+    bool isIdentity() const
+    {
+        return scale[0] == 1.f && scale[1] == 1.f && scale[2] == 1.f &&
+               scale[3] == 1.f && bias[0] == 0.f && bias[1] == 0.f &&
+               bias[2] == 0.f && bias[3] == 0.f &&
+               (wrapS.empty() || wrapS == "repeat") &&
+               (wrapT.empty() || wrapT == "repeat");
+    }
+};
+
 /** PBR material values read from the file, applied to ReadGeo's material
  *  knobs by ReadGeo::applyImportedMaterialKnobs(). Values are linear
  *  (glTF/FBX PBR factors are linear; ReadGeo/Cycles consume linear). */
@@ -105,6 +124,14 @@ struct GeoImportMaterial
     std::string opacityUVLayer;
     std::string emissiveUVLayer;
     std::string normalUVLayer;
+    // Per-map UsdUVTexture scale/bias/wrap (OpenUSD). Roughness/metallic are
+    // tracked separately even though they usually share one packed file.
+    GeoImportTextureFx diffuseFx;
+    GeoImportTextureFx roughnessFx;
+    GeoImportTextureFx metallicFx;
+    GeoImportTextureFx opacityFx;
+    GeoImportTextureFx emissiveFx;
+    GeoImportTextureFx normalFx;
     // UsdPreviewSurface diffuseColor driven by a UsdPrimvarReader_float3
     // (varname="displayColor"): the base color is the mesh's per-corner
     // displayColor primvar, NOT the scalar above. Cycles links the mesh's

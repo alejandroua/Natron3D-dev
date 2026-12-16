@@ -157,6 +157,17 @@ Deeper-UsdShade fields (native helper 0.6.0, optional):
   directly. Layers are per-corner, parallel to `faceIndices`, and only
   emitted for non-subdivided meshes (the helper guard compares cage vs
   refined corner counts).
+- `<map>Scale[4]` / `<map>Bias[4]` / `<map>WrapS` / `<map>WrapT` (helper
+  0.11.0) - per-texture `UsdUVTexture` FX for `diffuse`, `roughness`,
+  `metallic`, `opacity`, `emissive`, `normal`. Value = tex*scale + bias per
+  RGBA channel (the sampled channel uses its own component); wrap tokens are
+  `clamp`/`black`/`mirror` (repeat and `useMetadata` are the defaults and
+  omitted). Only non-default fields are emitted; scale defaults
+  `[1,1,1,1]`, bias `[0,0,0,0]`. `Separate`/`Combine` node chains are
+  resolved while chasing a map's texture (ids containing lowercase
+  `separate`/`combine`), so the recorded channel and leaf path follow the
+  routed texture; per-input differing scale/bias and a Combine over multiple
+  textures are not representable.
 
 ### instancers[]  (native instancing)
 

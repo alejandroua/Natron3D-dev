@@ -963,89 +963,290 @@ struct Emitter {
                 src = UsdShadeShader(source.GetPrim());
                 return (bool)src;
             };
-            auto texturePath = [&](UsdShadeInput in, std::string& out, int& channel,
-                                   std::string* uvSet = nullptr,
-                                   json* uvXf = nullptr) -> bool {
+            auto lowerCopy = [](std::string s) {
+                for (char& c : s)
+                    c = (char)std::tolower((unsigned char)c);
+                return s;
+            };
+            // Component index from a UsdShade output/input name: r/g/b/a
+            // (Separate/Combine), outr/outg/outb/outa (MaterialX NodeDefs),
+            // x/y/z/w (CombineXYZ/SeparateXYZ) and in1..in4 (combine inputs).
+            auto componentIndex = [](const std::string& raw) -> int {
+                std::string n;
+                for (char c : raw)
+                    n.push_back((char)std::tolower((unsigned char)c));
+                if (n == "r" || n == "red" || n == "outr" || n == "out_r" ||
+                    n == "x" || n == "in1" || n == "inr")
+                    return 0;
+                if (n == "g" || n == "green" || n == "outg" || n == "out_g" ||
+                    n == "y" || n == "in2" || n == "ing")
+                    return 1;
+                if (n == "b" || n == "blue" || n == "outb" || n == "out_b" ||
+                    n == "z" || n == "in3" || n == "inb")
+                    return 2;
+                if (n == "a" || n == "alpha" || n == "outa" || n == "out_a" ||
+                    n == "w" || n == "in4" || n == "ina")
+                    return 3;
+                return -1;
+            };
+            auto readVec4 = [&](UsdShadeInput vi, const float dflt[4],
+                                float dst[4]) -> bool {
+                if (!vi) return false;
+                VtValue vv;
+                if (!vi.Get(&vv, tc)) return false;
+                if (vv.IsHolding<GfVec4f>()) {
+                    const GfVec4f& c = vv.UncheckedGet<GfVec4f>();
+                    for (int i = 0; i < 4; ++i) dst[i] = c[i];
+                    return true;
+                }
+                if (vv.IsHolding<GfVec3f>()) {
+                    const GfVec3f& c = vv.UncheckedGet<GfVec3f>();
+                    for (int i = 0; i < 3; ++i) dst[i] = c[i];
+                    dst[3] = dflt[3];
+                    return true;
+                }
+                double d = 0.0;
+                if (numFromValue(vv, d)) {
+                    for (int i = 0; i < 4; ++i) dst[i] = (float)d;
+                    return true;
+                }
+                return false;
+            };
+            struct TexRef {
+                std::string path;
+                int channel = -1;   // scalar output: texture channel (-1 = color)
+                // color output: texture channel feeding each RGB[A] component
+                // through any Separate/Combine rewiring (-1 = constant).
+                int comp[4] = {-1, -1, -1, -1};
+                std::string uvSet;
+                json uvXf;
+                float scale[4] = {1.f, 1.f, 1.f, 1.f};
+                float bias[4] = {0.f, 0.f, 0.f, 0.f};
+                std::string wrapS;
+                std::string wrapT;
+            };
+            std::function<bool(UsdShadeInput, TexRef&, int)> resolveTex;
+            resolveTex = [&](UsdShadeInput in, TexRef& out, int depth) -> bool {
+                if (depth > 16) return false;
                 UsdShadeShader src;
                 TfToken outName;
                 if (!connectedShader(in, src, outName)) return false;
                 TfToken id;
                 if (!src.GetIdAttr().Get(&id)) return false;
-                if (id != TfToken("UsdUVTexture")) return false;
-                UsdShadeInput file = src.GetInput(TfToken("file"));
-                if (!file) return false;
-                VtValue v;
-                if (!file.Get(&v, tc) || !v.IsHolding<SdfAssetPath>()) return false;
-                const SdfAssetPath& a = v.UncheckedGet<SdfAssetPath>();
-                std::string p = a.GetResolvedPath();
-                if (p.empty()) p = a.GetAssetPath();
-                out = resolveAsset(p, baseDir);
                 const std::string n = outName.GetString();
-                channel = (n == "r") ? 0 : (n == "g") ? 1 : (n == "b") ? 2 : -1;
-                if (!out.empty() && (uvSet || uvXf)) {
-                    // Resolve the `st` chain: PrimvarReader_float2 (UV set) and
-                    // an optional UsdTransform2d (scale -> rotate -> translate).
-                    double xf[6] = {1, 0, 0, 0, 1, 0};
-                    bool hasXf = false;
-                    std::string set;
-                    UsdShadeInput stIn = src.GetInput(TfToken("st"));
-                    UsdShadeConnectableAPI cs;
-                    TfToken cn;
-                    UsdShadeAttributeType ct;
-                    bool haveSrc = stIn &&
-                        stIn.GetConnectedSource(&cs, &cn, &ct) && (bool)cs;
-                    for (int hop = 0; hop < 4 && haveSrc; ++hop) {
-                        UsdShadeShader node(cs.GetPrim());
-                        if (!node) break;
-                        TfToken nid;
-                        if (!node.GetIdAttr().Get(&nid)) break;
-                        if (nid == TfToken("UsdTransform2d")) {
-                            double rot = 0.0;
-                            GfVec2f sc(1.0f, 1.0f);
-                            GfVec2f tr(0.0f, 0.0f);
-                            VtValue vv;
-                            UsdShadeInput oi = node.GetInput(TfToken("rotation"));
-                            if (oi && oi.Get(&vv, tc)) numFromValue(vv, rot);
-                            oi = node.GetInput(TfToken("scale"));
-                            if (oi && oi.Get(&vv, tc) && vv.IsHolding<GfVec2f>())
-                                sc = vv.UncheckedGet<GfVec2f>();
-                            oi = node.GetInput(TfToken("translation"));
-                            if (oi && oi.Get(&vv, tc) && vv.IsHolding<GfVec2f>())
-                                tr = vv.UncheckedGet<GfVec2f>();
-                            const double r = rot * 3.14159265358979323846 / 180.0;
-                            const double ca = std::cos(r), sa = std::sin(r);
-                            // row-vector: u' = a*u + b*v + c, v' = d*u + e*v + f
-                            xf[0] = ca * (double)sc[0];
-                            xf[1] = -sa * (double)sc[1];
-                            xf[2] = (double)tr[0];
-                            xf[3] = sa * (double)sc[0];
-                            xf[4] = ca * (double)sc[1];
-                            xf[5] = (double)tr[1];
-                            hasXf = true;
-                            UsdShadeInput inner = node.GetInput(TfToken("in"));
-                            haveSrc = inner &&
-                                inner.GetConnectedSource(&cs, &cn, &ct) && (bool)cs;
-                            continue;
-                        }
-                        if (nid == TfToken("UsdPrimvarReader_float2")) {
-                            UsdShadeInput vi = node.GetInput(TfToken("varname"));
-                            VtValue vv;
-                            if (vi && vi.Get(&vv, tc)) {
-                                if (vv.IsHolding<std::string>())
-                                    set = vv.UncheckedGet<std::string>();
-                                else if (vv.IsHolding<TfToken>())
-                                    set = vv.UncheckedGet<TfToken>().GetString();
+                if (id == TfToken("UsdUVTexture")) {
+                    UsdShadeInput file = src.GetInput(TfToken("file"));
+                    if (!file) return false;
+                    VtValue v;
+                    if (!file.Get(&v, tc) || !v.IsHolding<SdfAssetPath>())
+                        return false;
+                    const SdfAssetPath& a = v.UncheckedGet<SdfAssetPath>();
+                    std::string p = a.GetResolvedPath();
+                    if (p.empty()) p = a.GetAssetPath();
+                    out.path = resolveAsset(p, baseDir);
+                    const std::string nl = lowerCopy(n);
+                    out.channel = (nl == "r" || nl == "red") ? 0
+                                : (nl == "g" || nl == "green") ? 1
+                                : (nl == "b" || nl == "blue") ? 2
+                                : (nl == "a" || nl == "alpha") ? 3 : -1;
+                    if (out.channel < 0) {
+                        out.comp[0] = 0;
+                        out.comp[1] = 1;
+                        out.comp[2] = 2;
+                        out.comp[3] = (nl == "rgba") ? 3 : -1;
+                    }
+                    if (!out.path.empty()) {
+                        // Resolve the `st` chain: PrimvarReader_float2 (UV set)
+                        // and an optional UsdTransform2d (scale -> rotate ->
+                        // translate).
+                        double xf[6] = {1, 0, 0, 0, 1, 0};
+                        bool hasXf = false;
+                        std::string set;
+                        UsdShadeInput stIn = src.GetInput(TfToken("st"));
+                        UsdShadeConnectableAPI cs;
+                        TfToken cn;
+                        UsdShadeAttributeType ct;
+                        bool haveSrc = stIn &&
+                            stIn.GetConnectedSource(&cs, &cn, &ct) && (bool)cs;
+                        for (int hop = 0; hop < 4 && haveSrc; ++hop) {
+                            UsdShadeShader node(cs.GetPrim());
+                            if (!node) break;
+                            TfToken nid;
+                            if (!node.GetIdAttr().Get(&nid)) break;
+                            if (nid == TfToken("UsdTransform2d")) {
+                                double rot = 0.0;
+                                GfVec2f sc(1.0f, 1.0f);
+                                GfVec2f tr(0.0f, 0.0f);
+                                VtValue vv;
+                                UsdShadeInput oi = node.GetInput(TfToken("rotation"));
+                                if (oi && oi.Get(&vv, tc)) numFromValue(vv, rot);
+                                oi = node.GetInput(TfToken("scale"));
+                                if (oi && oi.Get(&vv, tc) && vv.IsHolding<GfVec2f>())
+                                    sc = vv.UncheckedGet<GfVec2f>();
+                                oi = node.GetInput(TfToken("translation"));
+                                if (oi && oi.Get(&vv, tc) && vv.IsHolding<GfVec2f>())
+                                    tr = vv.UncheckedGet<GfVec2f>();
+                                const double r = rot * 3.14159265358979323846 / 180.0;
+                                const double ca = std::cos(r), sa = std::sin(r);
+                                // row-vector: u' = a*u + b*v + c, v' = d*u + e*v + f
+                                xf[0] = ca * (double)sc[0];
+                                xf[1] = -sa * (double)sc[1];
+                                xf[2] = (double)tr[0];
+                                xf[3] = sa * (double)sc[0];
+                                xf[4] = ca * (double)sc[1];
+                                xf[5] = (double)tr[1];
+                                hasXf = true;
+                                UsdShadeInput inner = node.GetInput(TfToken("in"));
+                                haveSrc = inner &&
+                                    inner.GetConnectedSource(&cs, &cn, &ct) && (bool)cs;
+                                continue;
                             }
+                            if (nid == TfToken("UsdPrimvarReader_float2")) {
+                                UsdShadeInput vi = node.GetInput(TfToken("varname"));
+                                VtValue vv;
+                                if (vi && vi.Get(&vv, tc)) {
+                                    if (vv.IsHolding<std::string>())
+                                        set = vv.UncheckedGet<std::string>();
+                                    else if (vv.IsHolding<TfToken>())
+                                        set = vv.UncheckedGet<TfToken>().GetString();
+                                }
+                            }
+                            break;
                         }
-                        break;
+                        if (!set.empty()) out.uvSet = set;
+                        if (hasXf) {
+                            out.uvXf = json::array({xf[0], xf[1], xf[2],
+                                                    xf[3], xf[4], xf[5]});
+                        }
                     }
-                    if (uvSet && !set.empty()) *uvSet = set;
-                    if (uvXf && hasXf) {
-                        *uvXf = json::array({xf[0], xf[1], xf[2],
-                                             xf[3], xf[4], xf[5]});
-                    }
+                    // UsdUVTexture scale/bias (float4, also tolerate float3 /
+                    // scalar) and wrap modes. Repeat / useMetadata are the
+                    // engine default and are left empty.
+                    static const float one4[4] = {1.f, 1.f, 1.f, 1.f};
+                    static const float zero4[4] = {0.f, 0.f, 0.f, 0.f};
+                    readVec4(src.GetInput(TfToken("scale")), one4, out.scale);
+                    readVec4(src.GetInput(TfToken("bias")), zero4, out.bias);
+                    auto readWrap = [&](const char* name) -> std::string {
+                        UsdShadeInput wi = src.GetInput(TfToken(name));
+                        if (!wi) return std::string();
+                        VtValue vv;
+                        if (!wi.Get(&vv, tc)) return std::string();
+                        std::string w;
+                        if (vv.IsHolding<TfToken>())
+                            w = vv.UncheckedGet<TfToken>().GetString();
+                        else if (vv.IsHolding<std::string>())
+                            w = vv.UncheckedGet<std::string>();
+                        else
+                            return std::string();
+                        w = lowerCopy(w);
+                        if (w == "repeat" || w == "useMetadata" || w.empty())
+                            return std::string();
+                        return w;
+                    };
+                    out.wrapS = readWrap("wrapS");
+                    out.wrapT = readWrap("wrapT");
+                    return !out.path.empty();
                 }
-                return !out.empty();
+                const std::string idl = lowerCopy(id.GetString());
+                if (idl.find("separate") != std::string::npos) {
+                    UsdShadeInput si = src.GetInput(TfToken("in"));
+                    if (!si) si = src.GetInput(TfToken("in1"));
+                    if (!si) si = src.GetInput(TfToken("color"));
+                    if (!si) si = src.GetInput(TfToken("vector"));
+                    if (!si) {
+                        for (UsdShadeInput ci : src.GetInputs()) {
+                            if (hasConnection(ci)) { si = ci; break; }
+                        }
+                    }
+                    TexRef sub;
+                    if (!resolveTex(si, sub, depth + 1)) return false;
+                    const int k = componentIndex(n);
+                    TexRef res = sub;
+                    if (k >= 0) {
+                        if (sub.channel >= 0) {
+                            res.channel = sub.channel;  // scalar passthrough
+                        } else {
+                            res.channel = (k < 4) ? sub.comp[k] : -1;
+                        }
+                        if (res.channel < 0) return false;  // constant component
+                    }
+                    out = res;
+                    return true;
+                }
+                if (idl.find("combine") != std::string::npos) {
+                    TexRef merged;
+                    bool have = false;
+                    for (UsdShadeInput ci : src.GetInputs()) {
+                        if (!hasConnection(ci)) continue;
+                        TexRef sub;
+                        if (!resolveTex(ci, sub, depth + 1)) return false;
+                        if (!have) {
+                            merged = sub;
+                            merged.channel = -1;
+                            for (int i = 0; i < 4; ++i) merged.comp[i] = -1;
+                            have = true;
+                        } else if (sub.path != merged.path ||
+                                   sub.uvSet != merged.uvSet ||
+                                   sub.uvXf != merged.uvXf) {
+                            // A color assembled from several channels of the
+                            // same texture is representable; combining
+                            // different textures is not (one path per slot).
+                            return false;
+                        }
+                        const int k =
+                            componentIndex(ci.GetBaseName().GetString());
+                        if (k >= 0 && k < 4) {
+                            const int srcCh = (sub.channel >= 0)
+                                ? sub.channel : sub.comp[k];
+                            if (srcCh >= 0) merged.comp[k] = srcCh;
+                        }
+                    }
+                    if (!have) return false;
+                    out = merged;
+                    return true;
+                }
+                return false;
+            };
+            auto texturePath = [&](UsdShadeInput in, std::string& out, int& channel,
+                                   std::string* uvSet = nullptr,
+                                   json* uvXf = nullptr,
+                                   json* fx = nullptr) -> bool {
+                TexRef r;
+                if (!resolveTex(in, r, 0)) return false;
+                out = r.path;
+                channel = r.channel;
+                if (uvSet && !r.uvSet.empty()) *uvSet = r.uvSet;
+                if (uvXf && !r.uvXf.is_null()) *uvXf = r.uvXf;
+                if (fx) {
+                    json f = json::object();
+                    bool scaleNonDefault = false;
+                    bool biasNonZero = false;
+                    for (int i = 0; i < 4; ++i) {
+                        if (r.scale[i] != 1.f) scaleNonDefault = true;
+                        if (r.bias[i] != 0.f) biasNonZero = true;
+                    }
+                    if (scaleNonDefault)
+                        f["scale"] = json::array({r.scale[0], r.scale[1],
+                                                  r.scale[2], r.scale[3]});
+                    if (biasNonZero)
+                        f["bias"] = json::array({r.bias[0], r.bias[1],
+                                                 r.bias[2], r.bias[3]});
+                    if (!r.wrapS.empty()) f["wrapS"] = r.wrapS;
+                    if (!r.wrapT.empty()) f["wrapT"] = r.wrapT;
+                    if (!f.empty()) *fx = f;
+                }
+                return true;
+            };
+            auto storeFx = [&](const char* prefix, const json& fx) {
+                if (!fx.is_object()) return;
+                if (fx.contains("scale"))
+                    m[std::string(prefix) + "Scale"] = fx["scale"];
+                if (fx.contains("bias"))
+                    m[std::string(prefix) + "Bias"] = fx["bias"];
+                if (fx.contains("wrapS"))
+                    m[std::string(prefix) + "WrapS"] = fx["wrapS"];
+                if (fx.contains("wrapT"))
+                    m[std::string(prefix) + "WrapT"] = fx["wrapT"];
             };
             auto storeUV = [&](const char* prefix, const std::string& set,
                                const json& xf) {
@@ -1120,11 +1321,12 @@ struct Emitter {
                     std::string p;
                     int ch = -1;
                     std::string uvSet;
-                    json uvXf;
-                    if (texturePath(diffuse, p, ch, &uvSet, &uvXf)) {
+                    json uvXf, fx;
+                    if (texturePath(diffuse, p, ch, &uvSet, &uvXf, &fx)) {
                         m["diffuseMapPath"] = p;
                         m["baseColor"] = json::array({1.0, 1.0, 1.0});
                         storeUV("diffuse", uvSet, uvXf);
+                        storeFx("diffuse", fx);
                         diffuseHandled = true;
                     }
                 }
@@ -1147,12 +1349,14 @@ struct Emitter {
             std::string p;
             int ch = -1;
             std::string uvSet;
-            json uvXf;
+            json uvXf, fx;
             bool mrUVStored = false;
-            if (texturePath(rough, p, ch, &uvSet, &uvXf)) {
+            fx = json();
+            if (texturePath(rough, p, ch, &uvSet, &uvXf, &fx)) {
                 m["metallicRoughnessMapPath"] = p;
                 m["roughnessMapChannel"] = (ch >= 0) ? ch : 1;
                 storeUV("metallicRoughness", uvSet, uvXf);
+                storeFx("roughness", fx);
                 mrUVStored = true;
             } else if (getFloat("roughness", d)) {
                 m["roughness"] = d;
@@ -1160,9 +1364,11 @@ struct Emitter {
             UsdShadeInput metal = shader.GetInput(TfToken("metallic"));
             uvSet.clear();
             uvXf = json();
-            if (texturePath(metal, p, ch, &uvSet, &uvXf)) {
+            fx = json();
+            if (texturePath(metal, p, ch, &uvSet, &uvXf, &fx)) {
                 m["metallicRoughnessMapPath"] = p;
                 m["metallicMapChannel"] = (ch >= 0) ? ch : 2;
+                storeFx("metallic", fx);
                 if (!mrUVStored) storeUV("metallicRoughness", uvSet, uvXf);
             } else if (getFloat("metallic", d)) {
                 m["metallic"] = d;
@@ -1172,9 +1378,11 @@ struct Emitter {
             UsdShadeInput opacity = shader.GetInput(TfToken("opacity"));
             uvSet.clear();
             uvXf = json();
-            if (texturePath(opacity, p, ch, &uvSet, &uvXf)) {
+            fx = json();
+            if (texturePath(opacity, p, ch, &uvSet, &uvXf, &fx)) {
                 m["opacityMapPath"] = p;
                 storeUV("opacity", uvSet, uvXf);
+                storeFx("opacity", fx);
             } else if (getFloat("opacity", d)) {
                 m["opacity"] = d;
             }
@@ -1186,22 +1394,26 @@ struct Emitter {
             } else {
                 uvSet.clear();
                 uvXf = json();
-                if (texturePath(emisIn, p, ch, &uvSet, &uvXf)) {
+                fx = json();
+                if (texturePath(emisIn, p, ch, &uvSet, &uvXf, &fx)) {
                     m["emissiveMapPath"] = p;
                     m["emission"] = json::array({1.0, 1.0, 1.0});
                     m["emissionStrength"] = 1.0;
                     storeUV("emissive", uvSet, uvXf);
+                    storeFx("emissive", fx);
                 }
             }
             std::string npath;
             int nch = -1;
             uvSet.clear();
             uvXf = json();
+            fx = json();
             if (texturePath(shader.GetInput(TfToken("normal")), npath, nch,
-                            &uvSet, &uvXf) &&
+                            &uvSet, &uvXf, &fx) &&
                 hasNormalToken(npath)) {
                 m["normalMapPath"] = npath;
                 storeUV("normal", uvSet, uvXf);
+                storeFx("normal", fx);
             }
         }
 
@@ -3225,7 +3437,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.10.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.11.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
@@ -3356,7 +3568,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.10.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.11.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;

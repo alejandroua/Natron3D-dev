@@ -948,6 +948,37 @@ parseUsdNeutralArchive(const unsigned char* fileData, std::size_t fileSize,
             mat.opacityUVLayer = jstr(jm, "opacityUVLayer");
             mat.emissiveUVLayer = jstr(jm, "emissiveUVLayer");
             mat.normalUVLayer = jstr(jm, "normalUVLayer");
+            {
+                auto readFx = [&](const char* prefix, GeoImportTextureFx& fx) {
+                    const std::string p(prefix);
+                    const std::string scaleKey = p + "Scale";
+                    const std::string biasKey = p + "Bias";
+                    if (jm.contains(scaleKey) && jm[scaleKey].is_array() &&
+                        jm[scaleKey].size() == 4) {
+                        for (int i = 0; i < 4; ++i)
+                            if (jm[scaleKey][(std::size_t)i].is_number())
+                                fx.scale[i] = jm[scaleKey][(std::size_t)i].get<float>();
+                    }
+                    if (jm.contains(biasKey) && jm[biasKey].is_array() &&
+                        jm[biasKey].size() == 4) {
+                        for (int i = 0; i < 4; ++i)
+                            if (jm[biasKey][(std::size_t)i].is_number())
+                                fx.bias[i] = jm[biasKey][(std::size_t)i].get<float>();
+                    }
+                    const std::string wrapSKey = p + "WrapS";
+                    const std::string wrapTKey = p + "WrapT";
+                    if (jm.contains(wrapSKey) && jm[wrapSKey].is_string())
+                        fx.wrapS = jm[wrapSKey].get<std::string>();
+                    if (jm.contains(wrapTKey) && jm[wrapTKey].is_string())
+                        fx.wrapT = jm[wrapTKey].get<std::string>();
+                };
+                readFx("diffuse", mat.diffuseFx);
+                readFx("roughness", mat.roughnessFx);
+                readFx("metallic", mat.metallicFx);
+                readFx("opacity", mat.opacityFx);
+                readFx("emissive", mat.emissiveFx);
+                readFx("normal", mat.normalFx);
+            }
             mat.baseColorFromVertexColor = jbool(jm, "baseColorFromVertexColor", false);
             mat.ormMetallicEnabled = jbool(jm, "ormMetallicEnabled", true);
             result.materials.push_back(mat);

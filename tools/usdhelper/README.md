@@ -179,9 +179,13 @@ and `curveRibbons` so tessellation error is observable.
   `ImageTexture.vector`. Specular/displacement/transmission maps still reuse
   the primary UVs; subdivided meshes skip the extra layers; the viewport and
   ScanlineRender only consume `uvs`. Full schema: `NEUTRAL-ARCHIVE.md`.
-  `UsdUVTexture.inputs:scale`/`bias` and wrap modes are not applied yet;
-  `Separate`/`Combine` routing is only handled through the texture output
-  channel (`outputs:r/g/b`).
+  `UsdUVTexture.inputs:scale`/`bias` and `wrapS`/`wrapT` (`repeat`/`clamp`/
+  `mirror`/`black`) are recorded per map as `<map>Scale/Bias/WrapS/WrapT`
+  (helper 0.11.0) and applied by Cycles (VectorMath multiply/add, texture
+  extension); `Separate`/`Combine` chains are resolved while chasing the
+  texture, so the map channel and leaf path follow the routed texture.
+  Remaining: arbitrary arithmetic shader networks and Combine over several
+  textures.
 - GeomSubset splitting handles `elementType=face` + `familyName=materialBind`
   only; other subset families stay in the parent entry, and faces not covered
   by any material subset are emitted as a synthetic `__remaining` entry bound

@@ -330,7 +330,7 @@ coverage and loading, cleanup last. Phase 1 shipped 2026-12-13 (Â§11.1).
 |---|---|---|---|
 | 1 | UsdSkel skinning + blend shapes | L (8â€“12 d) | **DONE 2026-12-13** (helper-baked, native 0.4.1) |
 | 2 | GeomSubset multi-material splits | M (3â€“5 d) | **DONE 2026-12-13** (helper, native 0.5.0) |
-| 3 | Deeper UsdShade (UV sets/transforms, channel routing, primvars) | M (4â€“6 d) | **PARTIAL 2026-12-13** (primvar base color + UV set/transform baked; native 0.6.0) |
+| 3 | Deeper UsdShade (UV sets/transforms, channel routing, primvars) | M (4â€“6 d) | **DONE 2026-12-16** (primvar base color + per-map UV layers + texture scale/bias/wrap + Separate/Combine routing; native 0.11.0) |
 | 4 | Subdivision surfaces + NURBS/curve fidelity | M/L (5â€“10 d, spike-gated) | **DONE 2026-12-13** (curve basis/NURBS evaluation + 12-sided tubes; native 0.7.0) |
 | 5 | Native-helper coverage + load perf | M (5â€“8 d) | 1â€“4 (so the native path is not behind) — **coverage DONE, zero-copy reader DONE 2026-12-13, streaming/async DONE 2026-12-14; single-mesh OOM guard DONE 2026-12-15; serial helper conversion remaining** |
 | 6 | Remove the frozen tinyusdz USD fallback | S (1â€“2 d) | **DONE 2026-12-15** (reader + `NATRON_HAVE_USD` gate removed; native helper is the sole path; `07-verify` green without overrides) |
@@ -409,9 +409,10 @@ Status 2026-12-13: **DONE in the native helper** (`usdhelper_native 0.5.0`).
 
 ### 11.3 Deeper UsdShade
 
-Status 2026-12-13: **increment 1 DONE in the native helper** (`usdhelper_native
-0.6.0`); engine-side UV sampling is unchanged because the helper bakes the
-material's UV choice into the mesh entry.
+Status 2026-12-16: **DONE in the native helper** (`usdhelper_native 0.11.0`,
+built up in increments 0.6.0 / 0.10.0 / 0.11.0); the helper bakes the material's
+UV choice into the mesh entry, and the engine consumes per-map UV layers and
+texture FX through `MaterialProvider` / `CyclesRenderer`.
 
 - **Base color from any float3 primvar**: `diffuseColor` connected to
   `UsdPrimvarReader_float3` now records the primvar name
@@ -434,10 +435,10 @@ material's UV choice into the mesh entry.
   PSNR 41.07 -> 41.02; the `Col` meshes contribute little at this camera and
   Blender also honours them). `usd_read_test` 22/22, subset and skinning
   numeric acceptance green.
-- **Remaining**: `UsdUVTexture.inputs:scale`/`bias`, wrap modes, and arbitrary
-  `Separate`/`Combine` node routing (channel selection via `outputs:r/g/b`
-  already works); per-map UV transforms that differ from the diffuse map would
-  need an engine-side second UV channel.
+- **Remaining**: general PreviewSurface shader networks beyond
+  texture -> (`Separate`/`Combine`) -> input (arithmetic nodes, multi-texture
+  Combines); `Material3D` has no per-map layer or FX knobs (Cycles is the
+  fidelity target; viewport/Scanline do not sample file textures).
 
 ### 11.4 Subdivision surfaces + NURBS/curve fidelity
 
@@ -552,12 +553,54 @@ meshes are skipped (guard on the cage corner count); `Material3D` has no
 per-map layer inputs.
 
 Deferred (not cheap): authored per-vertex normals (`MeshData` carries no
-normals; consumers derive from winding), `UsdUVTexture` scale/bias/wrap (no engine-side fields), animated
+normals; consumers derive from winding), animated
 PointInstancer transforms (helper samples one time code; archive has no
 instancer animation channel), preserved `instanceable` native instancing
 (helper deinstances by design), IES light profiles (no Light3D IES knob).
 doubleSided needs no change: viewport/Scanline do not cull regular meshes and
 Cycles is two-sided by default.
+
+### 11.9 UsdUVTexture scale/bias, wrap modes, Separate/Combine routing (2026-12-16)
+
+DONE (helper `usdhelper_native 0.11.0`):
+
+- **Helper** (`tools/usdhelper/native/usdhelper_native.cpp`): map resolution now
+  goes through a recursive `resolveTex` that follows `Separate`/`Combine` shader
+  ids (matched by lowercase `"separate"` / `"combine"` in the node name) and
+  component names (`r/g/b/a`, `x/y/z/w`, `outr/outg/...`, `in1..in4`). It records
+  the leaf texture path, channel and per-component mapping, plus each
+  `UsdUVTexture`'s `scale[4]`/`bias[4]` (float4; vec3/scalar tolerated) and
+  `wrapS`/`wrapT` tokens. `TexRef` keeps the existing `st` UV-set/transform.
+  The material entry gains `<prefix>Scale`/`Bias`/`WrapS`/`WrapT` for
+  `diffuse|roughness|metallic|opacity|emissive|normal` (`storeFx`), emitted
+  only when non-default.
+- **Archive + engine**: `GeoImportTextureFx` (`ReadGeoImport.h`) and the six
+  `GeoImportMaterial::*Fx` fields; `ReadGeoArchiveUsdNeutral.cpp` parses the
+  fields; `MaterialProvider::getMaterialTextureFx(slot, MaterialTextureFx&)`
+  (slots: diffuse/roughness/metallic/normal/emission/opacity) is implemented by
+  `RGEntryMaterialAdapter` and the merged adapter (`ReadGeo.cpp`; a merged
+  diffuse FX entry returns false when the merged texture is live, matching the
+  map-path rule).
+- **Cycles** (`CyclesRenderer.cpp`): wrap tokens map to texture extension
+  (`clamp`->`EXTEND`, `black`->`CLIP`, `mirror`->`MIRROR`, else `REPEAT`);
+  because Cycles has one extension per texture, a disagreement between S and T
+  uses clamp > black > mirror > repeat. `scale`/`bias` become VectorMath
+  MULTIPLY / ADD on the colour (`diffuse` incl. base-color/vertex-color/particle
+  paths, `emissive`, `normal`) or Math MULTIPLY / ADD on the selected channel
+  (`roughness`, `metallic`, `opacity`); channel 3 (alpha) samples
+  `tex->output("Alpha")` since SeparateColor only exposes RGB.
+- **Fixtures/tests**: `usd_shade_cube.usda` gains `FxCube`/`MatFx` (diffuse
+  scale+bias+clamp/black, roughness via `Separate(outg)` on channel r, metallic
+  via `Combine(in2)<-tex.r` -> `Separate(outg)`); `usd_shade_test.py` asserts
+  all archive FX fields (including that identity maps omit them) and the mesh
+  count (4 cubes). New `usd_shade_fx_render_test.py` renders three emission
+  cubes through a repeat + clamp + scale/bias texture and checks pixel colours
+  (left red, middle green, right (0.5,0.25,0)). Both DONE_OK.
+- **Limitations**: Combine over multiple textures fails (one leaf path per slot);
+  per-input scale/bias inside a Combine are not representable (the single leaf
+  texture's FX applies); a `combine` reordering channels into a colour input is
+  not preserved by the engine (samples full RGB of the leaf texture); per-map FX
+  are absent from `Material3D` (Cycles only).
 
 ### Verification harness
 

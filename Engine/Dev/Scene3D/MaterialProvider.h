@@ -87,6 +87,28 @@ public:
     virtual std::string getMaterialEmissionUVLayer() const { return std::string(); }
     virtual std::string getMaterialOpacityUVLayer() const { return std::string(); }
 
+    /** Texture slots for getMaterialTextureFx. */
+    enum MaterialTextureSlot {
+        eMaterialTextureDiffuse = 0,
+        eMaterialTextureRoughness = 1,
+        eMaterialTextureMetallic = 2,
+        eMaterialTextureNormal = 3,
+        eMaterialTextureEmission = 4,
+        eMaterialTextureOpacity = 5
+    };
+    /** Per-texture UsdUVTexture scale/bias (RGBA) + USD wrap modes ("clamp",
+     *  "black", "mirror"; empty = repeat). */
+    struct MaterialTextureFx {
+        float scale[4];
+        float bias[4];
+        std::string wrapS;
+        std::string wrapT;
+        MaterialTextureFx()
+            : scale{1.f, 1.f, 1.f, 1.f}, bias{0.f, 0.f, 0.f, 0.f} {}
+    };
+    /** Returns false when the slot has no non-default transform/wrap. */
+    virtual bool getMaterialTextureFx(int /*slot*/, MaterialTextureFx& /*out*/) const { return false; }
+
     // Specular level + height map. How the height map is applied is the
     // material's choice (see getMaterialDisplacementMethod): Bump perturbs the
     // shading normal only; True moves the mesh's existing vertices (real

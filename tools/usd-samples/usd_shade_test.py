@@ -10,9 +10,13 @@
 #               <- UsdPrimvarReader_float2("st2").
 #   MultiUV   - diffuse reads "st", emissive reads "st3" through its own
 #               UsdTransform2d(scale .5,.5 / translate .05,.15).
+#   FxCube    - UsdUVTexture scale/bias + wrapS/wrapT, roughness via
+#               Separate(outg), metallic via Separate(outg) <- Combine(in2)
+#               <- texture.r.
 # The native helper must emit the "Col" primvar as vertex colors, select the
-# "st2" UV set and bake the affine transform into the entry's UVs, and emit a
-# per-map UV layer for the emissive channel of MultiUV.
+# "st2" UV set and bake the affine transform into the entry's UVs, emit a
+# per-map UV layer for the emissive channel of MultiUV, and record per-map
+# UsdUVTexture scale/bias/wrap + channel routing for FxCube.
 #
 # Prints "SHADE PASS/FAIL" lines and "SHADE RESULT DONE_OK" on success.
 
@@ -36,6 +40,12 @@ UV_EXPECT = {(0.1, 0.2), (0.1, 0.95), (1.1, 0.2), (1.1, 0.95)}
 ST_EXPECT = {(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)}
 EMIS_XFORM = [0.5, 0.0, 0.05, 0.0, 0.5, 0.15]
 EMIS_EXPECT = {(0.175, 0.275), (0.425, 0.275), (0.425, 0.525), (0.175, 0.525)}
+DIFFUSE_SCALE = [0.5, 0.5, 0.5, 1.0]
+DIFFUSE_BIAS = [0.1, 0.05, 0.2, 0.0]
+ROUGH_SCALE = [0.5, 0.75, 1.0, 1.0]
+ROUGH_BIAS = [0.1, 0.2, 0.0, 0.0]
+METAL_SCALE = [1.0, 0.5, 1.0, 0.25]
+METAL_BIAS = [0.0, 0.05, 0.0, 0.1]
 
 
 def emit(msg):
@@ -137,8 +147,8 @@ def main():
         fail("parse failed: %r" % info)
         emit("RESULT FAILED 1")
         sys.exit(1)
-    if "3 mesh" not in info:
-        fail("expected 2 mesh entries: %r" % info)
+    if "4 mesh" not in info:
+        fail("expected 4 mesh entries: %r" % info)
 
     found = newest_archive(
         lambda s: s.replace("\\", "/").endswith(FIXTURE))
@@ -264,6 +274,62 @@ def main():
                 if len(luv) != 24:
                     fail("MultiUV emissive layer corner count %d != 24"
                          % len(luv))
+    def vec4_ok(label, got, want):
+        if not isinstance(got, list) or len(got) != 4:
+            fail("%s=%r != %r" % (label, got, want))
+            return
+        if max(abs(float(got[i]) - want[i]) for i in range(4)) > 1e-4:
+            fail("%s=%r != %r" % (label, got, want))
+
+    if "MatFx" not in by_name:
+        fail("expected material MatFx, got %r" % sorted(by_name))
+    else:
+        _, mfx = by_name["MatFx"]
+        if str(mfx.get("diffuseMapPath", "")).replace("\\", "/").endswith(
+                "textures/shade_tex.png") is False:
+            fail("MatFx diffuseMapPath=%r" % mfx.get("diffuseMapPath"))
+        vec4_ok("MatFx diffuseScale", mfx.get("diffuseScale"),
+                DIFFUSE_SCALE)
+        vec4_ok("MatFx diffuseBias", mfx.get("diffuseBias"), DIFFUSE_BIAS)
+        if str(mfx.get("diffuseWrapS", "")) != "clamp":
+            fail("MatFx diffuseWrapS=%r != 'clamp'"
+                 % mfx.get("diffuseWrapS"))
+        if str(mfx.get("diffuseWrapT", "")) != "black":
+            fail("MatFx diffuseWrapT=%r != 'black'"
+                 % mfx.get("diffuseWrapT"))
+        if int(mfx.get("roughnessMapChannel", -1)) != 1:
+            fail("MatFx roughnessMapChannel=%r != 1"
+                 % mfx.get("roughnessMapChannel"))
+        vec4_ok("MatFx roughnessScale", mfx.get("roughnessScale"),
+                ROUGH_SCALE)
+        vec4_ok("MatFx roughnessBias", mfx.get("roughnessBias"), ROUGH_BIAS)
+        if str(mfx.get("roughnessWrapS", "")) != "clamp":
+            fail("MatFx roughnessWrapS=%r != 'clamp'"
+                 % mfx.get("roughnessWrapS"))
+        if mfx.get("roughnessWrapT"):
+            fail("MatFx roughnessWrapT should be omitted (repeat), got %r"
+                 % mfx.get("roughnessWrapT"))
+        if int(mfx.get("metallicMapChannel", -1)) != 0:
+            fail("MatFx metallicMapChannel=%r != 0 (texture.r routed "
+                 "through Combine(in2) -> Separate(outg))"
+                 % mfx.get("metallicMapChannel"))
+        vec4_ok("MatFx metallicScale", mfx.get("metallicScale"),
+                METAL_SCALE)
+        vec4_ok("MatFx metallicBias", mfx.get("metallicBias"), METAL_BIAS)
+        if str(mfx.get("metallicWrapS", "")) != "mirror":
+            fail("MatFx metallicWrapS=%r != 'mirror'"
+                 % mfx.get("metallicWrapS"))
+        if str(mfx.get("metallicWrapT", "")) != "clamp":
+            fail("MatFx metallicWrapT=%r != 'clamp'"
+                 % mfx.get("metallicWrapT"))
+
+    if "MatUV" in by_name:
+        muv_extra = [k for k in by_name["MatUV"][1]
+                     if k.startswith(("diffuseScale", "diffuseBias",
+                                      "diffuseWrap"))]
+        if muv_extra:
+            fail("MatUV unexpectedly carries fx fields %r" % muv_extra)
+
     geo1, info1 = load_geo(path, "single", True)
     if "| USD" not in info1:
         fail("single-mesh parse failed: %r" % info1)

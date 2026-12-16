@@ -412,6 +412,27 @@ struct RGEntryMaterialAdapter : public MaterialProvider
     bool getMaterialTextureUsesAlpha() const OVERRIDE { return mat->textureUsesAlpha; }
     bool getMaterialBaseColorFromVertexColor() const OVERRIDE { return mat->baseColorFromVertexColor; }
     std::string getMaterialDiffuseColorspace() const OVERRIDE { return "sRGB"; }
+    bool getMaterialTextureFx(int slot, MaterialTextureFx& out) const OVERRIDE
+    {
+        const GeoImportTextureFx* fx = nullptr;
+        switch (slot) {
+            case MaterialProvider::eMaterialTextureDiffuse: fx = &mat->diffuseFx; break;
+            case MaterialProvider::eMaterialTextureRoughness: fx = &mat->roughnessFx; break;
+            case MaterialProvider::eMaterialTextureMetallic: fx = &mat->metallicFx; break;
+            case MaterialProvider::eMaterialTextureNormal: fx = &mat->normalFx; break;
+            case MaterialProvider::eMaterialTextureEmission: fx = &mat->emissiveFx; break;
+            case MaterialProvider::eMaterialTextureOpacity: fx = &mat->opacityFx; break;
+            default: return false;
+        }
+        if (!fx || fx->isIdentity()) return false;
+        for (int i = 0; i < 4; ++i) {
+            out.scale[i] = fx->scale[i];
+            out.bias[i] = fx->bias[i];
+        }
+        out.wrapS = fx->wrapS;
+        out.wrapT = fx->wrapT;
+        return true;
+    }
 };
 
 // The single-mode (merged) merged-slot provider: the file material's maps /
@@ -478,6 +499,13 @@ struct RGMergedSlotMaterialAdapter : public MaterialProvider
     bool getMaterialTextureUsesAlpha() const OVERRIDE { return file.getMaterialTextureUsesAlpha(); }
     bool getMaterialBaseColorFromVertexColor() const OVERRIDE { return file.getMaterialBaseColorFromVertexColor(); }
     std::string getMaterialDiffuseColorspace() const OVERRIDE { return file.getMaterialDiffuseColorspace(); }
+    bool getMaterialTextureFx(int slot, MaterialTextureFx& out) const OVERRIDE
+    {
+        // A user texture replacing the diffuse map must not inherit the file
+        // map's scale/bias/wrap.
+        if (slot == MaterialProvider::eMaterialTextureDiffuse && texLive()) return false;
+        return file.getMaterialTextureFx(slot, out);
+    }
 };
 
 // Simple glob match: '*' matches any substring (mirror of ReadGeoArchive's
