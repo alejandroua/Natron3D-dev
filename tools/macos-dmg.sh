@@ -17,7 +17,14 @@ BUILD="$VER-$STAMP"
 
 # stamp the build so bug reports identify it
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD" "$APP/Contents/Info.plist" 2>/dev/null || \
-  /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $BUILD" "$APP/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $BUILD" "$APP/Contents/Info.plist" || exit 1
+
+# Editing Info.plist above invalidates the ad-hoc signature that
+# tools/macos-bundle.py applied to the app bundle. Re-sign the outer bundle so
+# the copy shipped in the DMG has an intact signature (nested dylibs and OFX
+# bundles are signed separately by the bundler and are preserved).
+codesign --force --sign - "$APP" || { echo "codesign failed for $APP" >&2; exit 1; }
+codesign --verify --strict "$APP" || { echo "codesign verification failed for $APP" >&2; exit 1; }
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
