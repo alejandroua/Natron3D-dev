@@ -159,6 +159,7 @@ def main():
 
     # --- plugins ---------------------------------------------------------
     plugins = os.path.join(contents, "PlugIns")
+    os.makedirs(plugins, exist_ok=True)
     # PyPlugs are plain Python/PNG resources, not code: keep them under
     # Resources and expose the historical Contents/PlugIns/PyPlugs path via a
     # relative symlink. A real directory there stops codesign: entries under
