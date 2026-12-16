@@ -629,6 +629,74 @@ static void nodeMeshToCycles(const std::vector<V>& cv,
     }
 }
 
+// ============================================================================
+// Authored per-corner normals (OpenUSD import).
+//
+// Cycles' ATTR_STD_VERTEX_NORMAL is per vertex, so corners that disagree at a
+// vertex (hard edges / split normals) need duplicated vertices. The topology
+// of the MeshData payload is kept untouched; the expansion happens only in
+// this local Cycles mesh copy. `triVerts` is remapped in place and
+// `outVerts`/`outNormals` come back parallel. Corner normals within 1e-3 of
+// each other share a vertex so smooth faceVarying normals stay un-split.
+// Returns false (leaving triVerts untouched) if an index is out of range.
+static bool splitMeshByCornerNormals(const std::vector<ccl::float3>& inVerts,
+                                     std::vector<int>& triVerts,
+                                     const std::vector<ccl::float3>& triNormals,
+                                     std::vector<ccl::float3>& outVerts,
+                                     std::vector<ccl::float3>& outNormals)
+{
+    if (inVerts.empty() || triNormals.size() != triVerts.size()) return false;
+    const int nVerts = (int)inVerts.size();
+    for (std::size_t i = 0; i < triVerts.size(); ++i) {
+        if (triVerts[i] < 0 || triVerts[i] >= nVerts) return false;
+    }
+    outVerts = inVerts;
+    outNormals.assign(inVerts.size(), ccl::make_float3(0.0f, 0.0f, 0.0f));
+    struct NSlot { int next; int outVert; ccl::float3 n; };
+    std::vector<NSlot> slots;
+    slots.reserve(inVerts.size());
+    std::vector<int> firstSlot((std::size_t)nVerts, -1);
+    auto sameNormal = [](const ccl::float3& a, const ccl::float3& b) {
+        return std::fabs(a.x - b.x) < 1e-3f &&
+               std::fabs(a.y - b.y) < 1e-3f &&
+               std::fabs(a.z - b.z) < 1e-3f;
+    };
+    std::vector<int> newTris = triVerts;
+    for (std::size_t ci = 0; ci < newTris.size(); ++ci) {
+        const int v = newTris[ci];
+        const ccl::float3 n = triNormals[ci];
+        int found = -1;
+        for (int s = firstSlot[(std::size_t)v]; s >= 0;
+             s = slots[(std::size_t)s].next) {
+            if (sameNormal(slots[(std::size_t)s].n, n)) {
+                found = slots[(std::size_t)s].outVert;
+                break;
+            }
+        }
+        if (found < 0) {
+            int outV;
+            if (firstSlot[(std::size_t)v] < 0) {
+                outV = v;
+            } else {
+                outV = (int)outVerts.size();
+                outVerts.push_back(outVerts[(std::size_t)v]);
+                outNormals.push_back(n);
+            }
+            NSlot ns;
+            ns.next = firstSlot[(std::size_t)v];
+            ns.outVert = outV;
+            ns.n = n;
+            slots.push_back(ns);
+            firstSlot[(std::size_t)v] = (int)slots.size() - 1;
+            outNormals[(std::size_t)outV] = n;
+            found = outV;
+        }
+        newTris[ci] = found;
+    }
+    triVerts.swap(newTris);
+    return true;
+}
+
 template <class NodeT>
 static NodeT* sceneNodeAs(const SceneNode& sn)
 {
@@ -2456,9 +2524,13 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
                     ccl::Mesh* pm = scene->create_node<ccl::Mesh>();
                     std::vector<int> tri;
                     std::vector<ccl::float2> triUV;
+                    std::vector<ccl::float3> triNormals;
                     const bool hasUV = md->hasUVs && !md->uvs.empty();
                     const bool uvsPerCorner = hasUV &&
                         md->uvs.size() >= md->faceIndices.size() * 2;
+                    const bool hasAuthoredNormals = md->hasNormals &&
+                        md->normals.size() == md->faceIndices.size() * 3 &&
+                        !md->normals.empty();
                     std::size_t off = 0;
                     for (std::size_t f = 0; f < md->numFaces; ++f) {
                         const int cnt = md->faceCounts[f];
@@ -2469,30 +2541,60 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
                             tri.push_back(i0);
                             tri.push_back(i1);
                             tri.push_back(i2);
+                            if (hasAuthoredNormals) {
+                                const float* nd = md->normals.data();
+                                const std::size_t n0 = off * 3;
+                                const std::size_t n1 = (off + (std::size_t)t) * 3;
+                                const std::size_t n2 = (off + (std::size_t)t + 1) * 3;
+                                triNormals.push_back(ccl::make_float3(nd[n0], nd[n0 + 1], nd[n0 + 2]));
+                                triNormals.push_back(ccl::make_float3(nd[n1], nd[n1 + 1], nd[n1 + 2]));
+                                triNormals.push_back(ccl::make_float3(nd[n2], nd[n2 + 1], nd[n2 + 2]));
+                            }
                             if (hasUV) {
                                 if (uvsPerCorner) {
                                     triUV.push_back(ccl::make_float2(md->uvs[off * 2], md->uvs[off * 2 + 1]));
                                     triUV.push_back(ccl::make_float2(md->uvs[(off + t) * 2], md->uvs[(off + t) * 2 + 1]));
                                     triUV.push_back(ccl::make_float2(md->uvs[(off + t + 1) * 2], md->uvs[(off + t + 1) * 2 + 1]));
-                                } else if (i0 >= 0 && i0 < md->numVertices &&
-                                           i1 >= 0 && i1 < md->numVertices &&
-                                           i2 >= 0 && i2 < md->numVertices) {
+                                } else if (i0 >= 0 && i0 < (int)md->numVertices &&
+                                           i1 >= 0 && i1 < (int)md->numVertices &&
+                                           i2 >= 0 && i2 < (int)md->numVertices) {
                                     triUV.push_back(ccl::make_float2(md->uvs[i0 * 2], md->uvs[i0 * 2 + 1]));
                                     triUV.push_back(ccl::make_float2(md->uvs[i1 * 2], md->uvs[i1 * 2 + 1]));
                                     triUV.push_back(ccl::make_float2(md->uvs[i2 * 2], md->uvs[i2 * 2 + 1]));
                                 }
                             }
                         }
-                        off += cnt;
+                        off += (std::size_t)cnt;
                     }
-                    pm->reserve_mesh(md->numVertices, tri.size() / 3);
+                    std::vector<ccl::float3> protoVerts(md->numVertices);
                     for (std::size_t v = 0; v < md->numVertices; ++v) {
-                        pm->add_vertex(ccl::make_float3(md->vertices[v * 3],
-                                                        md->vertices[v * 3 + 1],
-                                                        md->vertices[v * 3 + 2]));
+                        protoVerts[v] = ccl::make_float3(md->vertices[v * 3],
+                                                         md->vertices[v * 3 + 1],
+                                                         md->vertices[v * 3 + 2]);
+                    }
+                    std::vector<ccl::float3> protoNormals;
+                    if (hasAuthoredNormals && triNormals.size() == tri.size()) {
+                        std::vector<ccl::float3> splitVerts, splitNormals;
+                        if (splitMeshByCornerNormals(protoVerts, tri, triNormals,
+                                                     splitVerts, splitNormals)) {
+                            protoVerts.swap(splitVerts);
+                            protoNormals.swap(splitNormals);
+                        }
+                    }
+                    pm->reserve_mesh(protoVerts.size(), tri.size() / 3);
+                    for (std::size_t v = 0; v < protoVerts.size(); ++v) {
+                        pm->add_vertex(protoVerts[v]);
                     }
                     for (std::size_t t = 0; t + 2 < tri.size(); t += 3) {
                         pm->add_triangle(tri[t], tri[t + 1], tri[t + 2], 0, true);
+                    }
+                    if (!protoNormals.empty() &&
+                        protoNormals.size() == protoVerts.size()) {
+                        ccl::Attribute* nAttr = pm->attributes.add(ccl::ATTR_STD_VERTEX_NORMAL);
+                        ccl::float3* nDst = nAttr->data_float3();
+                        for (std::size_t v = 0; v < protoNormals.size(); ++v) {
+                            nDst[v] = protoNormals[v];
+                        }
                     }
                     if (!triUV.empty() && triUV.size() == (tri.size() / 3) * 3) {
                         ccl::Attribute* uvAttr = pm->attributes.add(
@@ -3480,6 +3582,14 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
                     verts[vi] = ccl::make_float3(vtx[vi*3+0], vtx[vi*3+1], vtx[vi*3+2]);
                 }
 
+                // Authored per-corner normals (OpenUSD import): expanded per
+                // triangle corner below and split per vertex after triangulation.
+                normals.clear();
+                const bool hasAuthoredNormals = meshData->hasNormals &&
+                    meshData->normals.size() == meshData->faceIndices.size() * 3 &&
+                    !meshData->normals.empty();
+                std::vector<ccl::float3> triNormals;
+
                 // Triangulate n-gon faces using fan triangulation
                 // Also build per-corner UVs for each output triangle
                 triVerts.clear();
@@ -3508,6 +3618,16 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
                         triVerts.push_back(meshData->faceIndices[idxOffset]);
                         triVerts.push_back(meshData->faceIndices[idxOffset + t]);
                         triVerts.push_back(meshData->faceIndices[idxOffset + t + 1]);
+
+                        if (hasAuthoredNormals) {
+                            const float* nd = meshData->normals.data();
+                            const std::size_t cn0 = idxOffset * 3;
+                            const std::size_t cn1 = (idxOffset + (std::size_t)t) * 3;
+                            const std::size_t cn2 = (idxOffset + (std::size_t)t + 1) * 3;
+                            triNormals.push_back(ccl::make_float3(nd[cn0], nd[cn0 + 1], nd[cn0 + 2]));
+                            triNormals.push_back(ccl::make_float3(nd[cn1], nd[cn1 + 1], nd[cn1 + 2]));
+                            triNormals.push_back(ccl::make_float3(nd[cn2], nd[cn2 + 1], nd[cn2 + 2]));
+                        }
 
                         if (hasUV) {
                             if (uvsPerCorner) {
@@ -3546,6 +3666,20 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
                     // first face's triangle (bugset #5: AnimatedMorphCube
                     // rendered a single invisible triangle).
                     idxOffset += count;
+                }
+
+                // Cycles' vertex-normal attribute is per vertex: expand the
+                // local mesh for hard-edge / face-varying normals. Subdivision
+                // ignores authored vertex normals, so leave the topology intact
+                // when render-time subdivision is on.
+                if (hasAuthoredNormals && !useSubd &&
+                    triNormals.size() == triVerts.size()) {
+                    std::vector<ccl::float3> splitVerts, splitNormals;
+                    if (splitMeshByCornerNormals(verts, triVerts, triNormals,
+                                                 splitVerts, splitNormals)) {
+                        verts.swap(splitVerts);
+                        normals.swap(splitNormals);
+                    }
                 }
 
                 // Subdivision wants the original polygons (quads / n-gons

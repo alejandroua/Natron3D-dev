@@ -3331,6 +3331,68 @@ appendArchiveMesh(const MeshData& src, const float world[16], MeshData* dst,
     }
     dst->numVertices += src.numVertices;
 
+    // Authored normals (OpenUSD import): one per face corner, parallel to
+    // faceIndices. Parts missing normals are zero-padded so the layout stays
+    // aligned; the merged builder drops the whole set when any part lacks
+    // normals.
+    const bool srcNormals = src.hasNormals &&
+                            src.normals.size() == src.faceIndices.size() * 3 &&
+                            !src.normals.empty();
+    if (srcNormals || dst->hasNormals) {
+        const std::size_t nBegin = faceIdxBegin * 3;
+        if (dst->normals.size() < nBegin)
+            dst->normals.resize(nBegin, 0.0f);
+        if (srcNormals) {
+            dst->normals.insert(dst->normals.end(), src.normals.begin(), src.normals.end());
+        } else {
+            dst->normals.resize(nBegin + src.faceIndices.size() * 3, 0.0f);
+        }
+        if (srcNormals && world) {
+            // Inverse-transpose of the baked world's upper 3x3, renormalised.
+            const double c0x = world[0], c0y = world[1], c0z = world[2];
+            const double c1x = world[4], c1y = world[5], c1z = world[6];
+            const double c2x = world[8], c2y = world[9], c2z = world[10];
+            const double a0x = c1y*c2z - c1z*c2y;
+            const double a0y = c1z*c2x - c1x*c2z;
+            const double a0z = c1x*c2y - c1y*c2x;
+            const double a1x = c2y*c0z - c2z*c0y;
+            const double a1y = c2z*c0x - c2x*c0z;
+            const double a1z = c2x*c0y - c2y*c0x;
+            const double a2x = c0y*c1z - c0z*c1y;
+            const double a2y = c0z*c1x - c0x*c1z;
+            const double a2z = c0x*c1y - c0y*c1x;
+            const double det = c0x*a0x + c0y*a0y + c0z*a0z;
+            const bool invertible = std::abs(det) > 1e-30;
+            const double inv = invertible ? 1.0 / det : 1.0;
+            for (std::size_t i = nBegin; i + 2 < dst->normals.size(); i += 3) {
+                const double nx = dst->normals[i];
+                const double ny = dst->normals[i + 1];
+                const double nz = dst->normals[i + 2];
+                double ox, oy, oz;
+                if (invertible) {
+                    ox = (nx*a0x + ny*a1x + nz*a2x) * inv;
+                    oy = (nx*a0y + ny*a1y + nz*a2y) * inv;
+                    oz = (nx*a0z + ny*a1z + nz*a2z) * inv;
+                } else {
+                    ox = c0x*nx + c1x*ny + c2x*nz;
+                    oy = c0y*nx + c1y*ny + c2y*nz;
+                    oz = c0z*nx + c1z*ny + c2z*nz;
+                }
+                const double len = std::sqrt(ox*ox + oy*oy + oz*oz);
+                if (len > 1e-12) {
+                    dst->normals[i]     = (float)(ox / len);
+                    dst->normals[i + 1] = (float)(oy / len);
+                    dst->normals[i + 2] = (float)(oz / len);
+                } else {
+                    dst->normals[i]     = (float)ox;
+                    dst->normals[i + 1] = (float)oy;
+                    dst->normals[i + 2] = (float)oz;
+                }
+            }
+        }
+        dst->hasNormals = true;
+    }
+
     for (std::size_t i = 0; i < src.faceIndices.size(); ++i) {
         dst->faceIndices.push_back(src.faceIndices[i] + (int)vertexOffset);
     }
@@ -3516,6 +3578,8 @@ geoBuildSceneMeshCore(const GeoArchiveRuntime& rt,
         std::size_t totalFaceIndices = 0;
         std::size_t totalFaceCounts = 0;
         bool anyUVs = false;
+        bool anyNormals = false;
+        bool allNormals = true;
         for (std::size_t e = 0; e < meshEntries.size(); ++e) {
             const int nodeIdx = meshEntries[e];
             if (nodeIdx < 0 || nodeIdx >= (int)data.nodes.size()) continue;
@@ -3529,6 +3593,13 @@ geoBuildSceneMeshCore(const GeoArchiveRuntime& rt,
             totalFaceIndices += src.faceIndices.size();
             totalFaceCounts += src.faceCounts.size();
             if (src.hasUVs && src.texCoordComponents == 2) anyUVs = true;
+            if (src.hasNormals &&
+                src.normals.size() == src.faceIndices.size() * 3 &&
+                !src.normals.empty()) {
+                anyNormals = true;
+            } else {
+                allNormals = false;
+            }
         }
         for (std::size_t d = 0; d < instDraws.size(); ++d) {
             const MeshData& src = *st->deformed[instDraws[d].meshIndex];
@@ -3536,6 +3607,13 @@ geoBuildSceneMeshCore(const GeoArchiveRuntime& rt,
             totalFaceIndices += src.faceIndices.size();
             totalFaceCounts += src.faceCounts.size();
             if (src.hasUVs && src.texCoordComponents == 2) anyUVs = true;
+            if (src.hasNormals &&
+                src.normals.size() == src.faceIndices.size() * 3 &&
+                !src.normals.empty()) {
+                anyNormals = true;
+            } else {
+                allNormals = false;
+            }
         }
         mesh->vertices.reserve(totalVertexFloats);
         mesh->faceIndices.reserve(totalFaceIndices);
@@ -3543,6 +3621,7 @@ geoBuildSceneMeshCore(const GeoArchiveRuntime& rt,
         mesh->faceMaterials.reserve(totalFaceCounts);
         if (anyUVs) mesh->uvs.reserve(totalFaceIndices * 2);
         if (bakeFaceColors) mesh->vertexColors.reserve(totalFaceIndices * 3);
+        if (allNormals) mesh->normals.reserve(totalFaceIndices * 3);
 
         // Append one evaluated source mesh through `world`, baking its file
         // material colour onto face corners (when enabled) and recording its
@@ -3660,6 +3739,10 @@ geoBuildSceneMeshCore(const GeoArchiveRuntime& rt,
             }
             appendPart(*st->deformed[dr.meshIndex], dr.world,
                        data.meshes[dr.meshIndex].materialIndex);
+        }
+        if (anyNormals && !allNormals) {
+            mesh->hasNormals = false;
+            mesh->normals.clear();
         }
     } else if (chosenIdx - 1 < (int)meshEntries.size()) {
         // Single part.

@@ -552,8 +552,7 @@ displacement / transmission maps still use the standard channel; subdivided
 meshes are skipped (guard on the cage corner count); `Material3D` has no
 per-map layer inputs.
 
-Deferred (not cheap): authored per-vertex normals (`MeshData` carries no
-normals; consumers derive from winding), animated
+Deferred (not cheap): animated
 PointInstancer transforms (helper samples one time code; archive has no
 instancer animation channel), preserved `instanceable` native instancing
 (helper deinstances by design), IES light profiles (no Light3D IES knob).
@@ -601,6 +600,46 @@ DONE (helper `usdhelper_native 0.11.0`):
   texture's FX applies); a `combine` reordering channels into a colour input is
   not preserved by the engine (samples full RGB of the leaf texture); per-map FX
   are absent from `Material3D` (Cycles only).
+
+### 11.10 Authored normals (2026-12-16)
+
+DONE (helper `usdhelper_native 0.12.0`, Cycles fidelity):
+
+- **Helper** (`usdhelper_native.cpp`): reads `UsdGeomPointBased.normals` and
+  `GetNormalsInterpolation()` (`vertex`, `faceVarying`, `uniform`, `constant`;
+  `varying`/unknown inferred from the authored count) and emits
+  `meshes[].normals` per face corner (parallel to `faceIndices`) plus
+  `hasNormals`. Corner order follows the `leftHanded` cage reversal, the
+  static skinned pose applies the per-vertex inverse-transpose skin normal
+  matrix, and prototype bake transforms apply their inverse-transpose
+  (`normalMatrixFromColumns`). Normals are normalised. Emitted only for
+  non-subdivided, non-animated meshes (subdivision owns limit normals; time
+  deformation would need per-frame normals). GeomSubset entries slice the
+  corner normals alongside UVs/colors.
+- **Archive + engine**: `MeshData::normals` + `hasNormals` (per face corner;
+  topology is NOT split, so `numVertices` / `info` counts and all consumers
+  stay unchanged). `ReadGeoArchiveUsdNeutral.cpp` parses and validates the
+  buffer; `appendArchiveMesh` merges it with zero padding, transforms baked
+  world matrices by inverse-transpose + renormalise, and the merged builder
+  drops the whole set if any part lacks normals; `reverseMeshWinding` swaps
+  the corner normals and negates them.
+- **Cycles** (`CyclesRenderer.cpp`): new `splitMeshByCornerNormals` expands
+  the local Cycles mesh only where a vertex's corner normals disagree
+  (tolerance 1e-3, so smooth faceVarying normals stay un-split) and feeds
+  `ATTR_STD_VERTEX_NORMAL`, for both the main scene-node path (including the
+  merged mesh) and native PointInstancer prototype meshes. Render-time
+  subdivision ignores authored normals, so splitting is skipped then.
+  Viewport/ScanlineRender still derive normals from winding.
+- **Fixtures/tests**: `make_usd_normals_sample.py` writes
+  `usd_normals_cube.usda` (`HardCube` faceVarying flat normals on 8 verts,
+  `SmoothQuad` vertex normals, `HardCubeLH` leftHanded); `usd_normals_test.py`
+  checks the archive; new `usd_normals_render_test.py` renders two lit quads
+  with authored normals `(1,0,0)` vs `(0,0,1)` and asserts the dim/bright
+  ratio. All 12 USD suites DONE_OK.
+- **Limitations**: authored normals are ignored for subdivided and animated
+  (skinned/blend-shape) meshes; `Material3D` and the viewport/ScanlineRender
+  do not consume authored normals; `usdhelper.py` (Python parity helper) does
+  not emit them.
 
 ### Verification harness
 

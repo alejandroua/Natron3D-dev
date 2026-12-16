@@ -93,6 +93,16 @@ struct MeshData
     // where the file's material asks for the primvar, not globally).
     bool vertexColorsAreMaterial;
 
+    // Authored per-face-corner normals (OpenUSD import): x,y,z per face corner,
+    // parallel to faceIndices. Filled only when hasNormals. CyclesRenderer
+    // splits vertices in its own local mesh when a corner's normal disagrees
+    // with the other corners at that vertex; consumers that do not support
+    // authored normals keep deriving them from the face winding. Static,
+    // non-subdivided meshes only — animated / subdivided USD meshes use
+    // derived normals.
+    std::vector<float> normals;
+    bool hasNormals;
+
     // Per-face material index into the loader's file-material table (the
     // merged single-mesh payload of a multi-material file —
     // ReadGeo::getMergedMaterialProvider resolves the index to a provider).
@@ -110,7 +120,7 @@ struct MeshData
     // bumpMeshVersion() afterwards; a freshly built MeshData needs nothing.
     unsigned long long version;
 
-    MeshData() : texCoordComponents(0), hasUVs(false), hasVertexColors(false), vertexColorsAreMaterial(false), numVertices(0), numFaces(0), version(0)
+    MeshData() : texCoordComponents(0), hasUVs(false), hasVertexColors(false), vertexColorsAreMaterial(false), hasNormals(false), numVertices(0), numFaces(0), version(0)
     {
         for (int i = 0; i < 16; ++i) transform[i] = (i % 5 == 0) ? 1.0f : 0.0f; // identity
     }
@@ -153,6 +163,11 @@ inline void reverseMeshWinding(MeshData& m)
                     std::swap(luv[(off + i) * 2 + 1], luv[(off + j) * 2 + 1]);
                 }
             }
+            if (m.hasNormals && ((off + j) * 3 + 2) < m.normals.size()) {
+                for (int k = 0; k < 3; ++k) {
+                    std::swap(m.normals[(off + i) * 3 + k], m.normals[(off + j) * 3 + k]);
+                }
+            }
         }
     };
     if (!m.faceCounts.empty()) {
@@ -169,6 +184,11 @@ inline void reverseMeshWinding(MeshData& m)
     } else {
         for (std::size_t off = 0; off + 2 < nIdx; off += 3) {
             reverseRange(off, 3);
+        }
+    }
+    if (m.hasNormals && m.normals.size() == m.faceIndices.size() * 3) {
+        for (std::size_t i = 0; i < m.normals.size(); ++i) {
+            m.normals[i] = -m.normals[i];
         }
     }
     bumpMeshVersion(m);

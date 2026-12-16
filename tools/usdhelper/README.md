@@ -186,6 +186,15 @@ and `curveRibbons` so tessellation error is observable.
   texture, so the map channel and leaf path follow the routed texture.
   Remaining: arbitrary arithmetic shader networks and Combine over several
   textures.
+- Authored normals (helper 0.12.0): `UsdGeomPointBased.normals` (`vertex`,
+  `faceVarying`, `uniform`, `constant`) are emitted per face corner as
+  `meshes[].normals` (parallel to `faceIndices`; left-handed corner order,
+  static skinned pose and prototype bake transforms applied). Not emitted for
+  subdivided or animated meshes (Cycles derives those). `MeshData::normals`
+  keeps the topology untouched; `CyclesRenderer` expands vertices only in its
+  local Cycles mesh where corner normals disagree (hard edges), while smooth
+  faceVarying normals stay un-split. The viewport and ScanlineRender still
+  derive normals from winding.
 - GeomSubset splitting handles `elementType=face` + `familyName=materialBind`
   only; other subset families stay in the parent entry, and faces not covered
   by any material subset are emitted as a synthetic `__remaining` entry bound

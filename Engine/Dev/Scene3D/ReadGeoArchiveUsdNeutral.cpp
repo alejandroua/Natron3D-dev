@@ -1016,13 +1016,20 @@ parseUsdNeutralArchive(const unsigned char* fileData, std::size_t fileSize,
                 }
             }
             mesh->vertexColors = getF32(jmesh, "vertexColors", bin);
+            mesh->normals = getF32(jmesh, "normals", bin);
             mesh->hasUVs = jbool(jmesh, "hasUVs", !mesh->uvs.empty());
             mesh->texCoordComponents = (int)jnum(jmesh, "texCoordComponents",
                                                  mesh->hasUVs ? 2 : 0);
             mesh->hasVertexColors = jbool(jmesh, "hasVertexColors",
                                           !mesh->vertexColors.empty());
             mesh->vertexColorsAreMaterial = jbool(jmesh, "vertexColorsAreMaterial", false);
+            mesh->hasNormals = jbool(jmesh, "hasNormals", false);
             mesh->numVertices = mesh->vertices.size() / 3;
+            if (!mesh->hasNormals ||
+                mesh->normals.size() != mesh->faceIndices.size() * 3) {
+                mesh->normals.clear();
+                mesh->hasNormals = false;
+            }
             mesh->numFaces = mesh->faceCounts.size();
             mesh->transform[0] = 1.f; mesh->transform[1] = 0.f; mesh->transform[2] = 0.f; mesh->transform[3] = 0.f;
             mesh->transform[4] = 0.f; mesh->transform[5] = 1.f; mesh->transform[6] = 0.f; mesh->transform[7] = 0.f;

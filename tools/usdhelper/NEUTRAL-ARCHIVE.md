@@ -102,6 +102,8 @@ into their instancer's local frame).
   "vertexColors": {offset,count,type:"f32"},  // per-corner r,g,b (optional)
   "hasVertexColors": false,
   "vertexColorsAreMaterial": false,
+  "normals":     {offset,count,type:"f32"},   // per-corner x,y,z (optional, helper 0.12.0)
+  "hasNormals":  false,
   "anim": {                    // OPTIONAL: point (vertex) time samples
     "times": [0.0417, 1.0],
     "points": {offset,count,type:"f32"}     // N * numVertices * 3
@@ -113,14 +115,25 @@ Mesh `anim` carries per-time vertex positions (same vertex count, so topology,
 UVs and vertex colors are reused). Topology animation is not carried; instancer
 transforms are still a single static sample in v1.
 
+`normals` + `hasNormals` (native helper 0.12.0) carry the mesh's authored
+`UsdGeomPointBased.normals` converted to face-corner order parallel to
+`faceIndices` (interpolation `vertex`, `faceVarying`, `uniform` and `constant`
+are expanded; `leftHanded` winding reversal also reorders the corners; skinned
+vertices use the skin normal matrix at the export time code; prototype bake
+transforms apply their inverse-transpose). They are emitted only for
+non-subdivided, non-animated meshes; topology is NOT split in the archive —
+`CyclesRenderer` duplicates vertices in its own Cycles mesh when a vertex's
+corner normals disagree beyond 1e-3, and smooth corners share a vertex.
+
 A mesh with `familyName=materialBind` face `GeomSubset`s is emitted as several
 `meshes[]` entries, one per subset plus a synthetic `__remaining` entry when
-some faces are unassigned. The entries **share** the vertex/UV/vertex-color and
-per-frame point buffers (identical `offset`/`count` refs) and only their
-`faceIndices`/`faceCounts` differ; each carries its own bound material. The
-split is taken after subdivision, so refined faces keep their cage face's
-subset assignment. The mesh prim itself is a plain group node whose children
-are the subset mesh nodes (`path` = subset prim path).
+some faces are unassigned. The entries **share** the vertex and per-frame point
+buffers (identical `offset`/`count` refs); their `faceIndices`/`faceCounts` and
+per-corner `uvs`/`vertexColors`/`normals` are sliced per subset, and each
+carries its own bound material. The split is taken after subdivision, so
+refined faces keep their cage face's subset assignment. The mesh prim itself
+is a plain group node whose children are the subset mesh nodes (`path` = subset
+prim path).
 
 `UsdSkel` skinning and blend shapes are **baked into `anim.points` at export
 time** (the helper evaluates the skeleton + morph targets at every time code),

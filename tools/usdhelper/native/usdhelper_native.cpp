@@ -281,6 +281,47 @@ std::string envStr(const char* name, const char* def) {
     return s;
 }
 
+// Inverse-transpose of the 3x3 linear map whose columns are c0,c1,c2, stored
+// column-major (out[0..2]=col0, out[3..5]=col1, out[6..8]=col2). Returns false
+// for a singular map (caller leaves the normal unchanged / normalized).
+static bool normalMatrixFromColumns(const double c0[3], const double c1[3],
+                                    const double c2[3], double out[9]) {
+    const double a0[3] = { c1[1]*c2[2] - c1[2]*c2[1],
+                           c1[2]*c2[0] - c1[0]*c2[2],
+                           c1[0]*c2[1] - c1[1]*c2[0] };
+    const double a1[3] = { c2[1]*c0[2] - c2[2]*c0[1],
+                           c2[2]*c0[0] - c2[0]*c0[2],
+                           c2[0]*c0[1] - c2[1]*c0[0] };
+    const double a2[3] = { c0[1]*c1[2] - c0[2]*c1[1],
+                           c0[2]*c1[0] - c0[0]*c1[2],
+                           c0[0]*c1[1] - c0[1]*c1[0] };
+    const double det = c0[0]*a0[0] + c0[1]*a0[1] + c0[2]*a0[2];
+    if (std::abs(det) < 1e-30) return false;
+    const double inv = 1.0 / det;
+    out[0] = a0[0]*inv; out[1] = a0[1]*inv; out[2] = a0[2]*inv;
+    out[3] = a1[0]*inv; out[4] = a1[1]*inv; out[5] = a1[2]*inv;
+    out[6] = a2[0]*inv; out[7] = a2[1]*inv; out[8] = a2[2]*inv;
+    return true;
+}
+
+static void applyNormalMatrix(const double m[9], float n[3]) {
+    const double x = n[0], y = n[1], z = n[2];
+    n[0] = (float)(x*m[0] + y*m[3] + z*m[6]);
+    n[1] = (float)(x*m[1] + y*m[4] + z*m[7]);
+    n[2] = (float)(x*m[2] + y*m[5] + z*m[8]);
+}
+
+static void normalizeNormal3(float n[3]) {
+    const double len = std::sqrt((double)n[0]*n[0] + (double)n[1]*n[1] +
+                                 (double)n[2]*n[2]);
+    if (len > 1e-12) {
+        const double inv = 1.0 / len;
+        n[0] = (float)(n[0] * inv);
+        n[1] = (float)(n[1] * inv);
+        n[2] = (float)(n[2] * inv);
+    }
+}
+
 struct SubdivMesh {
     std::vector<double> verts;
     std::vector<int> cv;
@@ -1847,10 +1888,7 @@ struct Emitter {
             sm.verts.swap(b);
         }
 
-        // ---- shared buffers (a GeomSubset split reuses these verbatim) ----
-        std::vector<float> vf;
-        pushJsonVerts(sm.verts, vf);
-        json vertsRef = buffers.addF32(vf.data(), vf.size());
+        // ---- shared flags (a GeomSubset split reuses these verbatim) ----
         const bool hasUVs = !sm.cuv.empty();
         const bool hasVC = !sm.ccol.empty();
 
@@ -1929,6 +1967,144 @@ struct Emitter {
             }
         }
 
+        // ---- authored normals (per face-corner) ----------------------------
+        // Emitted only for non-subdivided, non-animated meshes. Subdivision
+        // changes the topology (Cycles derives limit normals itself), and a
+        // deforming animated mesh would need per-frame normals (not archived).
+        // Stored per face-corner, parallel to faceIndices (like UVs/colors);
+        // the topology is NOT split here — CyclesRenderer expands vertices in
+        // its own local mesh only when a corner's normal disagrees.
+        std::vector<float> cornerNormals;
+        if (level == 0 && animJson.is_null()) {
+            VtArray<GfVec3f> authored;
+            if (mesh.GetNormalsAttr().Get(&authored, tc) && !authored.empty()) {
+                const std::size_t nAuth = authored.size();
+                const std::string interp =
+                    mesh.GetNormalsInterpolation().GetString();
+                int mode = -1;  // 0 vertex, 1 faceVarying, 2 uniform, 3 constant
+                if (interp == "vertex") mode = 0;
+                else if (interp == "faceVarying") mode = 1;
+                else if (interp == "uniform") mode = 2;
+                else if (interp == "constant") mode = 3;
+                else if (interp == "varying") {
+                    mode = (nAuth == numVerts) ? 0 : 1;
+                }
+                if (mode < 0) {
+                    if (nAuth == numVerts) mode = 0;
+                    else if (nAuth == cornerTotal) mode = 1;
+                    else if (nAuth == counts.size()) mode = 2;
+                    else if (nAuth >= 1) mode = 3;
+                }
+                if (mode == 0 && nAuth != numVerts) mode = -1;
+                else if (mode == 1 && (nAuth != cornerTotal ||
+                                       sm.cv.size() != cornerTotal)) mode = -1;
+                else if (mode == 2 && nAuth != sm.fsize.size()) mode = -1;
+                else if (mode == 3 && nAuth < 1) mode = -1;
+
+                if (mode >= 0 && sm.cv.size() == cornerTotal) {
+                    // Per-corner normals in the same corner order as sm.cv
+                    // (leftHanded winding was already reversed on the cage).
+                    cornerNormals.assign(cornerTotal * 3, 0.0f);
+                    std::size_t off = 0;
+                    for (std::size_t f = 0; f < sm.fsize.size(); ++f) {
+                        const int c = sm.fsize[f];
+                        for (int k = 0; k < c; ++k) {
+                            const std::size_t ci = off + (std::size_t)k;
+                            std::size_t src = 0;
+                            if (mode == 0) {
+                                const int v = sm.cv[ci];
+                                src = (v >= 0 && (std::size_t)v < nAuth)
+                                          ? (std::size_t)v : 0;
+                            } else if (mode == 1) {
+                                const std::size_t oldCorner = off +
+                                    (std::size_t)(leftHanded ? (c - 1 - k) : k);
+                                src = oldCorner < nAuth ? oldCorner : 0;
+                            } else if (mode == 2) {
+                                src = f < nAuth ? f : 0;
+                            }
+                            cornerNormals[ci * 3 + 0] = authored[src][0];
+                            cornerNormals[ci * 3 + 1] = authored[src][1];
+                            cornerNormals[ci * 3 + 2] = authored[src][2];
+                        }
+                        off += (std::size_t)std::max(0, c);
+                    }
+
+                    // Transform corner normals with the same deformation as
+                    // the positions: skinned vertices (static pose) and baked
+                    // prototype transforms.
+                    const int n0 = (int)(sm.verts.size() / 3);
+                    std::vector<double> skinNMat;
+                    if (refinedSkin && (int)skinIdx4.size() >= n0 * 4) {
+                        skinNMat.assign((std::size_t)n0 * 9, 0.0);
+                        for (int v = 0; v < n0; ++v) {
+                            auto sk = [&](double bx, double by, double bz) {
+                                const GfVec3d p0 = gTc.TransformAffine(
+                                    GfVec3d(bx, by, bz));
+                                GfVec3d acc(0.0);
+                                double ws = 0.0;
+                                for (int k = 0; k < 4; ++k) {
+                                    const float w = skinWt4[(std::size_t)v * 4 + k];
+                                    if (w <= 0.0f) continue;
+                                    const int j = skinIdx4[(std::size_t)v * 4 + k];
+                                    if (j < 0 || j >= (int)xordTc.size()) continue;
+                                    acc += xordTc[(std::size_t)j].TransformAffine(p0) *
+                                           (double)w;
+                                    ws += (double)w;
+                                }
+                                if (ws > 1e-8 && std::abs(ws - 1.0) > 1e-4)
+                                    acc /= ws;
+                                return convTc.Transform(acc);
+                            };
+                            const GfVec3d o = sk(0.0, 0.0, 0.0);
+                            const GfVec3d ex = sk(1.0, 0.0, 0.0) - o;
+                            const GfVec3d ey = sk(0.0, 1.0, 0.0) - o;
+                            const GfVec3d ez = sk(0.0, 0.0, 1.0) - o;
+                            const double c0[3] = { ex[0], ex[1], ex[2] };
+                            const double c1[3] = { ey[0], ey[1], ey[2] };
+                            const double c2[3] = { ez[0], ez[1], ez[2] };
+                            double* m = &skinNMat[(std::size_t)v * 9];
+                            if (!normalMatrixFromColumns(c0, c1, c2, m)) {
+                                m[0] = 1.0; m[1] = 0.0; m[2] = 0.0;
+                                m[3] = 0.0; m[4] = 1.0; m[5] = 0.0;
+                                m[6] = 0.0; m[7] = 0.0; m[8] = 1.0;
+                            }
+                        }
+                    }
+                    double bakeNMat[9];
+                    bool haveBakeN = false;
+                    if (bakeMatrix) {
+                        const double c0[3] = { bakeMatrix[0], bakeMatrix[1],
+                                               bakeMatrix[2] };
+                        const double c1[3] = { bakeMatrix[4], bakeMatrix[5],
+                                               bakeMatrix[6] };
+                        const double c2[3] = { bakeMatrix[8], bakeMatrix[9],
+                                               bakeMatrix[10] };
+                        haveBakeN = normalMatrixFromColumns(c0, c1, c2, bakeNMat);
+                    }
+                    for (std::size_t ci = 0; ci < cornerTotal; ++ci) {
+                        float n[3] = { cornerNormals[ci * 3 + 0],
+                                       cornerNormals[ci * 3 + 1],
+                                       cornerNormals[ci * 3 + 2] };
+                        const int v = (ci < sm.cv.size()) ? sm.cv[ci] : -1;
+                        if (!skinNMat.empty() && v >= 0 && v < n0)
+                            applyNormalMatrix(&skinNMat[(std::size_t)v * 9], n);
+                        if (haveBakeN) applyNormalMatrix(bakeNMat, n);
+                        normalizeNormal3(n);
+                        cornerNormals[ci * 3 + 0] = n[0];
+                        cornerNormals[ci * 3 + 1] = n[1];
+                        cornerNormals[ci * 3 + 2] = n[2];
+                    }
+                }
+            }
+        }
+
+        // ---- shared buffers (a GeomSubset split reuses these verbatim) ----
+        std::vector<float> vf;
+        pushJsonVerts(sm.verts, vf);
+        json vertsRef = buffers.addF32(vf.data(), vf.size());
+        const bool hasNormals = cornerNormals.size() == sm.cv.size() * 3 &&
+                                !cornerNormals.empty();
+
         auto buildMeshJson = [&](const std::vector<char>* faceKeep,
                                  int material) -> json {
             json md;
@@ -1939,6 +2115,7 @@ struct Emitter {
 
             std::vector<int> fcounts, fcv;
             std::vector<double> fuv, fcol;
+            std::vector<float> fnorm;
             if (faceKeep) {
                 std::size_t corner = 0;
                 for (std::size_t f = 0; f < sm.fsize.size(); ++f) {
@@ -1957,6 +2134,10 @@ struct Emitter {
                                 fcol.insert(fcol.end(),
                                             sm.ccol.begin() + (std::ptrdiff_t)(corner * 3),
                                             sm.ccol.begin() + (std::ptrdiff_t)((corner + (std::size_t)c) * 3));
+                            if (hasNormals)
+                                fnorm.insert(fnorm.end(),
+                                             cornerNormals.begin() + (std::ptrdiff_t)(corner * 3),
+                                             cornerNormals.begin() + (std::ptrdiff_t)((corner + (std::size_t)c) * 3));
                         }
                     }
                     corner += (std::size_t)std::max(0, c);
@@ -1966,6 +2147,7 @@ struct Emitter {
                 fcv = sm.cv;
                 fuv = sm.cuv;
                 fcol = sm.ccol;
+                fnorm = cornerNormals;
             }
 
             md["numFaces"] = (int)fcounts.size();
@@ -1975,6 +2157,11 @@ struct Emitter {
             md["texCoordComponents"] = 0;
             md["hasVertexColors"] = false;
             md["vertexColorsAreMaterial"] = false;
+            const bool entryNormals = hasNormals &&
+                                      fnorm.size() == fcv.size() * 3 &&
+                                      !fnorm.empty();
+            md["hasNormals"] = entryNormals;
+            if (entryNormals) md["normals"] = buffers.addF32(fnorm.data(), fnorm.size());
             if (hasUVs) {
                 // Bake this entry's material UsdTransform2d into the UVs
                 // (the archive has one UV channel per mesh entry; subset
@@ -3437,7 +3624,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.11.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.12.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
@@ -3568,7 +3755,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.11.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.12.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;
