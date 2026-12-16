@@ -62,14 +62,22 @@ def copy_tree(src, dst):
             os.makedirs(os.path.dirname(t), exist_ok=True)
             if os.path.islink(s):
                 link = os.readlink(s)
-                if not os.path.isabs(link):
+                target = os.path.realpath(s)
+                src_real = os.path.realpath(src)
+                if (not os.path.isabs(link) and os.path.exists(target)
+                        and (target == src_real or target.startswith(src_real + os.sep))):
+                    # symlink internal to the copied tree: keep it as a symlink
                     if os.path.lexists(t):
                         os.remove(t)
                     os.symlink(link, t)
                     continue
-                # absolute symlink (fonts, etc.): copy the target's content
-                if os.path.exists(s):
-                    shutil.copy2(os.path.realpath(s), t)
+                # Symlink to a target outside the copied tree (e.g. conda
+                # fontconfig conf.d -> ../../../share/fontconfig/conf.avail):
+                # copy the target's content. Leaving the relative link behind
+                # created dangling symlinks in the bundle, which makes
+                # codesign --verify fail with "No such file or directory".
+                if os.path.exists(target):
+                    shutil.copy2(target, t)
                 continue
             shutil.copy2(s, t)
 
