@@ -97,9 +97,10 @@ struct MeshData
     // parallel to faceIndices. Filled only when hasNormals. CyclesRenderer
     // splits vertices in its own local mesh when a corner's normal disagrees
     // with the other corners at that vertex; consumers that do not support
-    // authored normals keep deriving them from the face winding. Static,
-    // non-subdivided meshes only — animated / subdivided USD meshes use
-    // derived normals.
+    // authored normals keep deriving them from the face winding. Emitted for
+    // non-subdivided meshes; animated / skinned meshes get per-frame samples
+    // from the archive frame evaluator (helper 0.13.0). Subdivided USD meshes
+    // still use derived normals.
     std::vector<float> normals;
     bool hasNormals;
 

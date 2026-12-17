@@ -106,6 +106,17 @@ def build(path, morph):
     mesh.CreatePointsAttr().Set(Vt.Vec3fArray(_column_points()))
     mesh.CreateFaceVertexCountsAttr().Set(Vt.IntArray([4] * 8 + [4, 4]))
     mesh.CreateFaceVertexIndicesAttr().Set(Vt.IntArray(_column_faces()))
+    # Authored radial vertex normals (outward per ring corner, horizontal).
+    # The top ring (verts 8..11) is skinned to the rotating Tip joint, so the
+    # helper must rotate those corner normals per frame (90 deg about X at
+    # frame 11).
+    radial = [(-0.70710678, 0.0, -0.70710678),
+              (0.70710678, 0.0, -0.70710678),
+              (0.70710678, 0.0, 0.70710678),
+              (-0.70710678, 0.0, 0.70710678)]
+    mesh.CreateNormalsAttr().Set(
+        Vt.Vec3fArray([Gf.Vec3f(*radial[i % 4]) for i in range(12)]))
+    mesh.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
     st = []
     for i in range(12):
         st += [float(i % 2), float((i // 4) / 2.0)]

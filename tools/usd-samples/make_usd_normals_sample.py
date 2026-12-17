@@ -18,6 +18,7 @@ Writes `usd_normals_cube.usda` into the local asset directory:
                 permutation follows the winding reversal.
 """
 
+import math
 import os
 
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, Vt
@@ -105,12 +106,49 @@ def build(path):
     stage.GetRootLayer().Save()
 
 
+def build_anim(path):
+    if os.path.isfile(path):
+        os.remove(path)
+    stage = Usd.Stage.CreateNew(path)
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+    stage.SetStartTimeCode(1)
+    stage.SetEndTimeCode(11)
+    stage.SetTimeCodesPerSecond(24)
+    root = UsdGeom.Xform.Define(stage, "/AnimNormalsScene")
+    stage.SetDefaultPrim(root.GetPrim())
+    looks = UsdGeom.Scope.Define(stage, "/AnimNormalsScene/Looks")
+    mat = surface_material(stage, "/AnimNormalsScene/Looks/MatAnim",
+                           (0.5, 0.5, 0.8))
+
+    mesh = UsdGeom.Mesh.Define(stage, "/AnimNormalsScene/SpinQuad")
+    mesh.CreateSubdivisionSchemeAttr().Set(UsdGeom.Tokens.none)
+    mesh.CreateFaceVertexCountsAttr().Set(Vt.IntArray([4]))
+    mesh.CreateFaceVertexIndicesAttr().Set(Vt.IntArray([0, 1, 2, 3]))
+    quad = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]
+    pts = mesh.CreatePointsAttr()
+    nrm = mesh.CreateNormalsAttr()
+    for tc, ang in ((1, 0.0), (11, 90.0)):
+        c = math.cos(math.radians(ang))
+        s = math.sin(math.radians(ang))
+        p = [(x, y * c - z * s, y * s + z * c) for x, y, z in quad]
+        n = (0.0, -s, c)
+        pts.Set(Vt.Vec3fArray([Gf.Vec3f(*q) for q in p]), tc)
+        nrm.Set(Vt.Vec3fArray([Gf.Vec3f(*n)] * 4), tc)
+    mesh.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
+    UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(mat)
+    stage.GetRootLayer().Save()
+
+
 def main():
     if not os.path.isdir(ASSETS):
         os.makedirs(ASSETS)
     out = os.path.join(ASSETS, "usd_normals_cube.usda")
     build(out)
     print("Wrote", out)
+    out_anim = os.path.join(ASSETS, "usd_normals_anim.usda")
+    build_anim(out_anim)
+    print("Wrote", out_anim)
 
 
 if __name__ == "__main__":

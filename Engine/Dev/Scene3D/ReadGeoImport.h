@@ -269,6 +269,10 @@ struct GeoArchiveMeshData
     // not carried in v1.
     std::vector<double> animTimes;
     std::vector<float> animPoints;     // animTimes.size() * numVertices * 3
+    // Per-frame authored per-corner normals (helper 0.13.0): parallel to
+    // faceIndices, one block per animTimes sample. Empty = use rest normals
+    // (or derived normals).
+    std::vector<float> animNormals;    // animTimes.size() * numCorners * 3
 };
 
 /** One prototype group of a native instancer: the mesh entries it

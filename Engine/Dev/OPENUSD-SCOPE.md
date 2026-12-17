@@ -603,7 +603,8 @@ DONE (helper `usdhelper_native 0.11.0`):
 
 ### 11.10 Authored normals (2026-12-16)
 
-DONE (helper `usdhelper_native 0.12.0`, Cycles fidelity):
+DONE (helper `usdhelper_native 0.12.0` static, `0.13.0` per-frame; Cycles
+fidelity):
 
 - **Helper** (`usdhelper_native.cpp`): reads `UsdGeomPointBased.normals` and
   `GetNormalsInterpolation()` (`vertex`, `faceVarying`, `uniform`, `constant`;
@@ -612,17 +613,22 @@ DONE (helper `usdhelper_native 0.12.0`, Cycles fidelity):
   `hasNormals`. Corner order follows the `leftHanded` cage reversal, the
   static skinned pose applies the per-vertex inverse-transpose skin normal
   matrix, and prototype bake transforms apply their inverse-transpose
-  (`normalMatrixFromColumns`). Normals are normalised. Emitted only for
-  non-subdivided, non-animated meshes (subdivision owns limit normals; time
-  deformation would need per-frame normals). GeomSubset entries slice the
+  (`normalMatrixFromColumns`). Normals are normalised. Emitted for all
+  non-subdivided (level 0) meshes (subdivision owns limit normals). Animated /
+  skinned meshes also get `anim.normals` (helper 0.13.0): one per-corner block
+  per point time sample, each frame's authored cage normals transformed by
+  that frame's skin normal matrix (`skinMatricesAt` + `skinNormalMatrices`).
+  GeomSubset entries slice the
   corner normals alongside UVs/colors.
 - **Archive + engine**: `MeshData::normals` + `hasNormals` (per face corner;
   topology is NOT split, so `numVertices` / `info` counts and all consumers
   stay unchanged). `ReadGeoArchiveUsdNeutral.cpp` parses and validates the
-  buffer; `appendArchiveMesh` merges it with zero padding, transforms baked
-  world matrices by inverse-transpose + renormalise, and the merged builder
-  drops the whole set if any part lacks normals; `reverseMeshWinding` swaps
-  the corner normals and negates them.
+  buffer plus `anim.normals` (`GeoArchiveMeshData::animNormals`); at each
+  frame `evaluateUsdNeutralArchiveFrame` samples the corner-normal track like
+  the vertex track and renormalises. `appendArchiveMesh` merges it with zero
+  padding, transforms baked world matrices by inverse-transpose + renormalise,
+  and the merged builder drops the whole set if any part lacks normals;
+  `reverseMeshWinding` swaps the corner normals and negates them.
 - **Cycles** (`CyclesRenderer.cpp`): new `splitMeshByCornerNormals` expands
   the local Cycles mesh only where a vertex's corner normals disagree
   (tolerance 1e-3, so smooth faceVarying normals stay un-split) and feeds
@@ -632,14 +638,18 @@ DONE (helper `usdhelper_native 0.12.0`, Cycles fidelity):
   Viewport/ScanlineRender still derive normals from winding.
 - **Fixtures/tests**: `make_usd_normals_sample.py` writes
   `usd_normals_cube.usda` (`HardCube` faceVarying flat normals on 8 verts,
-  `SmoothQuad` vertex normals, `HardCubeLH` leftHanded); `usd_normals_test.py`
-  checks the archive; new `usd_normals_render_test.py` renders two lit quads
-  with authored normals `(1,0,0)` vs `(0,0,1)` and asserts the dim/bright
-  ratio. All 12 USD suites DONE_OK.
-- **Limitations**: authored normals are ignored for subdivided and animated
-  (skinned/blend-shape) meshes; `Material3D` and the viewport/ScanlineRender
-  do not consume authored normals; `usdhelper.py` (Python parity helper) does
-  not emit them.
+  `SmoothQuad` vertex normals, `HardCubeLH` leftHanded) and
+  `usd_normals_anim.usda` (`SpinQuad`: animated points + vertex normals,
+  (0,0,1) at frame 1 -> (0,-1,0) at frame 11); `make_usd_skel_sample.py`
+  authors radial vertex normals on the skinned column (top ring rotates with
+  the Tip joint); `usd_normals_test.py` checks the archive (including
+  `anim.normals` for `SpinQuad` and the 11-sample skinned column);
+  `usd_normals_render_test.py` renders two lit quads with authored normals
+  `(1,0,0)` vs `(0,0,1)` and asserts the dim/bright ratio. All 12 USD suites
+  DONE_OK.
+- **Limitations**: authored normals are ignored for subdivided meshes;
+  `Material3D` and the viewport/ScanlineRender do not consume authored
+  normals; `usdhelper.py` (Python parity helper) does not emit them.
 
 ### Verification harness
 

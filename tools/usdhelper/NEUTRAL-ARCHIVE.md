@@ -106,24 +106,30 @@ into their instancer's local frame).
   "hasNormals":  false,
   "anim": {                    // OPTIONAL: point (vertex) time samples
     "times": [0.0417, 1.0],
-    "points": {offset,count,type:"f32"}     // N * numVertices * 3
+    "points": {offset,count,type:"f32"},    // N * numVertices * 3
+    "normals": {offset,count,type:"f32"}    // optional (helper 0.13.0): N * numCorners * 3
   }
 }
 ```
 
 Mesh `anim` carries per-time vertex positions (same vertex count, so topology,
 UVs and vertex colors are reused). Topology animation is not carried; instancer
-transforms are still a single static sample in v1.
+transforms are still a single static sample in v1. `anim.normals` (native helper
+0.13.0) carries per-frame authored per-corner normals for animated / skinned
+meshes, parallel to `faceIndices` (one block per `times` entry); the engine
+samples it in `evaluateUsdNeutralArchiveFrame` and renormalises.
 
 `normals` + `hasNormals` (native helper 0.12.0) carry the mesh's authored
 `UsdGeomPointBased.normals` converted to face-corner order parallel to
 `faceIndices` (interpolation `vertex`, `faceVarying`, `uniform` and `constant`
 are expanded; `leftHanded` winding reversal also reorders the corners; skinned
 vertices use the skin normal matrix at the export time code; prototype bake
-transforms apply their inverse-transpose). They are emitted only for
-non-subdivided, non-animated meshes; topology is NOT split in the archive —
-`CyclesRenderer` duplicates vertices in its own Cycles mesh when a vertex's
-corner normals disagree beyond 1e-3, and smooth corners share a vertex.
+transforms apply their inverse-transpose). They are emitted for non-subdivided
+meshes (level 0) — including animated/skinned ones, where they are the rest
+sample and `anim.normals` holds the per-frame deformation (each frame's skin
+normal matrix); topology is NOT split in the archive — `CyclesRenderer`
+duplicates vertices in its own Cycles mesh when a vertex's corner normals
+disagree beyond 1e-3, and smooth corners share a vertex.
 
 A mesh with `familyName=materialBind` face `GeomSubset`s is emitted as several
 `meshes[]` entries, one per subset plus a synthetic `__remaining` entry when

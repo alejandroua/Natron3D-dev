@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1042,6 +1043,7 @@ parseUsdNeutralArchive(const unsigned char* fileData, std::size_t fileSize,
                 const json& ja = jmesh["anim"];
                 fillTimes(ja, md.animTimes);
                 md.animPoints = getF32(ja, "points", bin);
+                md.animNormals = getF32(ja, "normals", bin);
             }
             md.mesh = mesh;
         };
@@ -1587,6 +1589,29 @@ evaluateUsdNeutralArchiveFrame(const GeoArchiveResult& data, double srcTime,
         dm->vertices.resize(nv * 3);
         sampleTrack(md.animTimes, md.animPoints, (int)(nv * 3), target,
                     dm->vertices.data());
+        // Per-frame authored normals (helper 0.13.0): sample the corner track
+        // and renormalise (linear interpolation of unit normals is fine after
+        // renormalising).
+        const std::size_t corners = md.mesh->faceIndices.size();
+        const bool animNormals = corners > 0 &&
+            md.animNormals.size() == md.animTimes.size() * corners * 3;
+        if (animNormals) {
+            dm->normals.resize(corners * 3);
+            sampleTrack(md.animTimes, md.animNormals, (int)(corners * 3),
+                        target, dm->normals.data());
+            for (std::size_t i = 0; i + 2 < dm->normals.size(); i += 3) {
+                const double x = dm->normals[i];
+                const double y = dm->normals[i + 1];
+                const double z = dm->normals[i + 2];
+                const double len = std::sqrt(x * x + y * y + z * z);
+                if (len > 1e-12) {
+                    dm->normals[i]     = (float)(x / len);
+                    dm->normals[i + 1] = (float)(y / len);
+                    dm->normals[i + 2] = (float)(z / len);
+                }
+            }
+            dm->hasNormals = true;
+        }
         bumpMeshVersion(*dm);
         out.deformed[m] = dm;
     }
