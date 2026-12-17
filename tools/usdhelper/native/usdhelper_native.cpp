@@ -1657,9 +1657,11 @@ struct Emitter {
         // by the SkelAnimation's blendShapeWeights. Applied to the base cage
         // before subdivision and skinning, matching UsdSkel's deform order.
         bool hasBlend = false;
+        bool hasBlendN = false;
         UsdSkelBlendShapeQuery bsQuery;
         std::vector<VtIntArray> bsPointIdx;
         std::vector<VtVec3fArray> bsOffsets;
+        std::vector<VtVec3fArray> bsNormalOffsets;
         if (skinned) {
             UsdSkelBindingAPI bsApi(prim);
             SdfPathVector bsTargets;
@@ -1670,35 +1672,54 @@ struct Emitter {
                 if (q && q.GetNumBlendShapes() > 0) {
                     bsPointIdx = q.ComputeBlendShapePointIndices();
                     bsOffsets = q.ComputeSubShapePointOffsets();
-                    if (!bsOffsets.empty()) {
+                    bsNormalOffsets = q.ComputeSubShapeNormalOffsets();
+                    for (const VtVec3fArray& no : bsNormalOffsets) {
+                        if (!no.empty()) { hasBlendN = true; break; }
+                    }
+                    if (!bsOffsets.empty() || !bsNormalOffsets.empty()) {
                         bsQuery = q;
                         hasBlend = true;
                     }
                 }
             }
         }
-        auto blendDeform = [&](std::vector<double>& xyz, int n, UsdTimeCode t) {
-            if (!hasBlend || n <= 0) return;
+        // Resolve the sparse sub-shape weights (inbetweens included). The
+        // returned blendShapeIndices index bsPointIdx (per blend shape),
+        // while subShapeIndices index the per-sub-shape offset arrays.
+        auto blendSubShapesAt = [&](UsdTimeCode t, VtFloatArray& subW,
+                                    VtUIntArray& bsIdx,
+                                    VtUIntArray& subIdx) -> bool {
+            if (!hasBlend) return false;
             UsdSkelAnimQuery aq = skelQuery.GetAnimQuery();
-            if (!aq) return;
+            if (!aq) return false;
             VtFloatArray w;
-            if (!aq.ComputeBlendShapeWeights(&w, t)) return;
+            if (!aq.ComputeBlendShapeWeights(&w, t)) return false;
             const UsdSkelAnimMapperRefPtr& mapper = skinQuery.GetBlendShapeMapper();
             VtFloatArray mapped = w;
             if (mapper && !mapper->IsIdentity()) {
                 VtFloatArray tmp;
                 if (mapper->Remap(w, &tmp)) mapped = tmp;
             }
-            VtFloatArray flat;
-            if (!bsQuery.ComputeFlattenedSubShapeWeights(mapped, &flat)) return;
-            const std::size_t ns = std::min(flat.size(), bsOffsets.size());
-            for (std::size_t s = 0; s < ns; ++s) {
-                const float sw = flat[s];
-                if (sw == 0.0f) continue;
-                const VtVec3fArray& off = bsOffsets[s];
+            return bsQuery.ComputeSubShapeWeights(mapped, &subW, &bsIdx,
+                                                  &subIdx);
+        };
+        auto blendDeform = [&](std::vector<double>& xyz, int n, UsdTimeCode t) {
+            if (!hasBlend || n <= 0) return;
+            VtFloatArray subW;
+            VtUIntArray bsIdx, subIdx;
+            if (!blendSubShapesAt(t, subW, bsIdx, subIdx)) return;
+            for (std::size_t i = 0; i < subW.size(); ++i) {
+                const float sw = subW[i];
+                if (sw == 0.0f || i >= bsIdx.size() || i >= subIdx.size())
+                    continue;
+                const std::size_t si = (std::size_t)subIdx[i];
+                if (si >= bsOffsets.size()) continue;
+                const VtVec3fArray& off = bsOffsets[si];
+                if (off.empty()) continue;
+                const std::size_t bi = (std::size_t)bsIdx[i];
                 const VtIntArray* pidx =
-                    (s < bsPointIdx.size() && !bsPointIdx[s].empty())
-                        ? &bsPointIdx[s] : nullptr;
+                    (bi < bsPointIdx.size() && !bsPointIdx[bi].empty())
+                        ? &bsPointIdx[bi] : nullptr;
                 const std::size_t lim = std::min(
                     pidx ? (std::size_t)pidx->size() : off.size(), off.size());
                 for (std::size_t k = 0; k < lim; ++k) {
@@ -1707,6 +1728,35 @@ struct Emitter {
                     xyz[(std::size_t)vi * 3 + 0] += (double)sw * off[k][0];
                     xyz[(std::size_t)vi * 3 + 1] += (double)sw * off[k][1];
                     xyz[(std::size_t)vi * 3 + 2] += (double)sw * off[k][2];
+                }
+            }
+        };
+        auto blendDeformNormals = [&](std::vector<double>& nxyz, int n,
+                                      UsdTimeCode t) {
+            if (!hasBlend || !hasBlendN || n <= 0) return;
+            VtFloatArray subW;
+            VtUIntArray bsIdx, subIdx;
+            if (!blendSubShapesAt(t, subW, bsIdx, subIdx)) return;
+            for (std::size_t i = 0; i < subW.size(); ++i) {
+                const float sw = subW[i];
+                if (sw == 0.0f || i >= bsIdx.size() || i >= subIdx.size())
+                    continue;
+                const std::size_t si = (std::size_t)subIdx[i];
+                if (si >= bsNormalOffsets.size()) continue;
+                const VtVec3fArray& off = bsNormalOffsets[si];
+                if (off.empty()) continue;
+                const std::size_t bi = (std::size_t)bsIdx[i];
+                const VtIntArray* pidx =
+                    (bi < bsPointIdx.size() && !bsPointIdx[bi].empty())
+                        ? &bsPointIdx[bi] : nullptr;
+                const std::size_t lim = std::min(
+                    pidx ? (std::size_t)pidx->size() : off.size(), off.size());
+                for (std::size_t k = 0; k < lim; ++k) {
+                    const int vi = pidx ? (*pidx)[k] : (int)k;
+                    if (vi < 0 || vi >= n) continue;
+                    nxyz[(std::size_t)vi * 3 + 0] += (double)sw * off[k][0];
+                    nxyz[(std::size_t)vi * 3 + 1] += (double)sw * off[k][1];
+                    nxyz[(std::size_t)vi * 3 + 2] += (double)sw * off[k][2];
                 }
             }
         };
@@ -2061,6 +2111,16 @@ struct Emitter {
             else if (mode == 3 && nAuth < 1) mode = -1;
             if (mode < 0 || sm.cv.size() != cornerTotal) return false;
 
+            // Blend-shape normal offsets are per point and only valid for
+            // vertex/varying normals (same limitation as OpenUSD's own
+            // BakeSkinning). Add the weighted offsets to the rest normals and
+            // normalize before skinning, matching ComputeDeformedNormals().
+            std::vector<double> blendN;
+            if (mode == 0 && hasBlend && hasBlendN) {
+                blendN.assign((std::size_t)numVerts * 3, 0.0);
+                blendDeformNormals(blendN, (int)numVerts, t);
+            }
+
             // Per-corner normals in the same corner order as sm.cv
             // (leftHanded winding was already reversed on the cage).
             out.assign(cornerTotal * 3, 0.0f);
@@ -2092,6 +2152,13 @@ struct Emitter {
                 float n[3] = { out[ci * 3 + 0], out[ci * 3 + 1],
                                out[ci * 3 + 2] };
                 const int v = (ci < sm.cv.size()) ? sm.cv[ci] : -1;
+                if (!blendN.empty() && v >= 0 &&
+                    (std::size_t)v < numVerts) {
+                    n[0] += (float)blendN[(std::size_t)v * 3 + 0];
+                    n[1] += (float)blendN[(std::size_t)v * 3 + 1];
+                    n[2] += (float)blendN[(std::size_t)v * 3 + 2];
+                    normalizeNormal3(n);
+                }
                 if (skinNMat && !skinNMat->empty() && v >= 0 && v < n0)
                     applyNormalMatrix(&(*skinNMat)[(std::size_t)v * 9], n);
                 if (haveBakeN) applyNormalMatrix(bakeNMat, n);
@@ -3677,7 +3744,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.13.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.14.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
@@ -3808,7 +3875,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.13.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.14.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;

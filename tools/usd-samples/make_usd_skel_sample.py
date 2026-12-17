@@ -10,7 +10,8 @@ Writes two fixtures next to the other usd-samples assets
 
 * `usd_skel_cube.usda`  - 2-joint column, tip rotates 90 deg about X over
   frames 1..11 (12 verts / 10 faces / 1 part, skinned, animated).
-* `usd_skel_morph.usda` - same column, static pose, one BlendShape (`Bulge`)
+* `usd_skel_morph.usda` - same column, static pose, one BlendShape (`Bulge`
+  with an inbetween `Mid` at weight 0.5, sparse pointIndices and normalOffsets)
   whose weight animates 0 -> 1 over frames 1..11 (skinned + blend shape).
 
 Both use `subdivisionScheme = none`. The local-only manifest
@@ -138,15 +139,24 @@ def build(path, morph):
     meshApi.CreateSkeletonRel().SetTargets([Sdf.Path("/SkelScene/Skel")])
 
     if morph:
-        # Bulge pushes the middle ring outward in X (rest-space offsets).
-        offsets = []
-        for i in range(12):
-            if 4 <= i < 8:
-                offsets.append(Gf.Vec3f(0.8 if i % 2 == 1 else -0.8, 0.0, 0.0))
-            else:
-                offsets.append(Gf.Vec3f(0.0, 0.0, 0.0))
+        # Bulge pushes the middle ring outward in X (rest-space offsets) using
+        # a sparse pointIndices list. An inbetween at weight 0.5 gives that
+        # blend shape a second sub-shape, and normalOffsets bend the authored
+        # radial normals upward when the sub-shape is active.
+        point_indices = Vt.IntArray([4, 5, 6, 7])
+        offsets = [Gf.Vec3f(-0.8, 0.0, 0.0), Gf.Vec3f(0.8, 0.0, 0.0),
+                   Gf.Vec3f(-0.8, 0.0, 0.0), Gf.Vec3f(0.8, 0.0, 0.0)]
+        normal_offsets = [Gf.Vec3f(0.0, 1.0, 0.0) for _ in range(4)]
         bs = UsdSkel.BlendShape.Define(stage, "/SkelScene/Bulge")
+        bs.CreatePointIndicesAttr().Set(point_indices)
         bs.CreateOffsetsAttr().Set(Vt.Vec3fArray(offsets))
+        bs.CreateNormalOffsetsAttr().Set(Vt.Vec3fArray(normal_offsets))
+        mid = bs.CreateInbetween("Mid")
+        mid.SetWeight(0.5)
+        mid.SetOffsets(Vt.Vec3fArray(
+            [Gf.Vec3f(o[0] * 0.5, 0.0, 0.0) for o in offsets]))
+        mid.SetNormalOffsets(Vt.Vec3fArray(
+            [Gf.Vec3f(0.0, 0.5, 0.0) for _ in range(4)]))
         meshApi.CreateBlendShapesAttr().Set(Vt.TokenArray(["Bulge"]))
         meshApi.CreateBlendShapeTargetsRel().SetTargets(
             [Sdf.Path("/SkelScene/Bulge")])

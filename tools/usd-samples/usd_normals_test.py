@@ -14,6 +14,10 @@
 #                samples, (0,0,1) at frame 1 and (0,-1,0) at frame 11.
 #   Skinned    - usd_skel_cube.usda: authored radial normals; top-ring corners
 #                must rotate with the Tip joint per frame (helper 0.13.0).
+#   Morph      - usd_skel_morph.usda: Bulge blend shape has an inbetween at
+#                weight 0.5, sparse pointIndices and normalOffsets; middle-ring
+#                normals must bend upward by 0.5 at frame 6 and 1.0 at frame 11
+#                (helper 0.14.0).
 #
 # Prints "NORMALS PASS/FAIL" lines and "NORMALS RESULT DONE_OK" on success.
 
@@ -31,6 +35,22 @@ FIXTURE = "usd_normals_cube.usda"
 FACE_AXES = [(0.0, 0.0, -1.0), (0.0, 0.0, 1.0), (0.0, -1.0, 0.0),
              (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (-1.0, 0.0, 0.0)]
 SMOOTH_N = (0.6, 0.0, 0.8)
+RADIAL = [(-0.70710678, 0.0, -0.70710678),
+          (0.70710678, 0.0, -0.70710678),
+          (0.70710678, 0.0, 0.70710678),
+          (-0.70710678, 0.0, 0.70710678)]
+
+
+def unit3(v):
+    length = (v[0] ** 2 + v[1] ** 2 + v[2] ** 2) ** 0.5
+    return (v[0] / length, v[1] / length, v[2] / length)
+
+
+def morph_normal(v, up):
+    r = RADIAL[v % 4]
+    if 4 <= v < 8:
+        return unit3((r[0], r[1] + up, r[2]))
+    return r
 
 
 def emit(msg):
@@ -346,6 +366,56 @@ def main():
                     else:
                         emit("PASS Skinned column per-frame normals "
                              "(%d samples)" % len(times))
+
+    # ---- blend-shape normal offsets + inbetween/sparse indices (0.14.0) ---
+    morph_fixture = "usd_skel_morph.usda"
+    morph_path = os.path.join(ASSETS, morph_fixture)
+    if not os.path.isfile(morph_path):
+        fail("fixture missing: %s" % morph_path)
+    else:
+        _, info_m = load_geo(morph_path, "morph", True)
+        found_m = newest_archive(
+            lambda s: s.replace("\\", "/").endswith(morph_fixture))
+        if "| USD" not in info_m:
+            fail("morph parse failed: %r" % info_m)
+        elif not found_m:
+            fail("no archive found for %s" % morph_fixture)
+        else:
+            arc_m, man_m, base_m, _ = found_m
+            meshes_m = man_m.get("meshes") or []
+            mesh_m = meshes_m[0] if meshes_m else None
+            anim_m = (mesh_m or {}).get("anim") or {}
+            times = anim_m.get("times") or []
+            nref = anim_m.get("normals")
+            if not (mesh_m and mesh_m.get("hasNormals")):
+                fail("morph column hasNormals is not set")
+            elif not nref or len(times) != 11:
+                fail("morph column expected 11 anim normal samples, got %r"
+                     % (len(times),))
+            else:
+                fv = ints(arc_m, base_m, mesh_m["faceIndices"])
+                ns = floats(arc_m, base_m, nref, 3)
+                corners = len(fv)
+                if len(ns) != corners * len(times):
+                    fail("morph anim normals count %d != %d"
+                         % (len(ns), corners * len(times)))
+                else:
+                    bad = None
+                    for fi, up in ((0, 0.0), (5, 0.5), (10, 1.0)):
+                        block = ns[fi * corners:(fi + 1) * corners]
+                        for ci, v in enumerate(fv):
+                            exp = morph_normal(v, up)
+                            if not approx(block[ci], exp, 2e-3):
+                                bad = (fi, ci, v, block[ci], exp)
+                                break
+                        if bad:
+                            break
+                    if bad:
+                        fail("morph normals frame %d corner %d (v%d): "
+                             "%r != %r" % bad)
+                    else:
+                        emit("PASS Blend-shape normal offsets + inbetween/"
+                             "sparse indices (frames 1/6/11)")
 
     geo1, info1 = load_geo(path, "single", True)
     if "| USD" not in info1:

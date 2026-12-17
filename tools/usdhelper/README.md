@@ -186,11 +186,16 @@ and `curveRibbons` so tessellation error is observable.
   texture, so the map channel and leaf path follow the routed texture.
   Remaining: arbitrary arithmetic shader networks and Combine over several
   textures.
-- Authored normals (helper 0.12.0): `UsdGeomPointBased.normals` (`vertex`,
-  `faceVarying`, `uniform`, `constant`) are emitted per face corner as
-  `meshes[].normals` (parallel to `faceIndices`; left-handed corner order,
-  static skinned pose and prototype bake transforms applied). Not emitted for
-  subdivided or animated meshes (Cycles derives those). `MeshData::normals`
+- Authored normals (helper 0.12.0, animated/skinned 0.13.0, blend-shape
+  offsets 0.14.0): `UsdGeomPointBased.normals` (`vertex`, `faceVarying`,
+  `uniform`, `constant`) are emitted per face corner as `meshes[].normals`
+  (parallel to `faceIndices`; left-handed corner order, static skinned pose
+  and prototype bake transforms applied). Not emitted for subdivided meshes
+  (Cycles derives those); animated/skinned meshes carry per-frame normals in
+  `anim.normals`. Helper 0.14.0 applies blend-shape normal offsets (including
+  inbetweens and sparse `pointIndices`) to `vertex`/`varying` normals before
+  skinning; `faceVarying`/`uniform`/`constant` skip normal offsets (OpenUSD
+  `BakeSkinning` limitation). `MeshData::normals`
   keeps the topology untouched; `CyclesRenderer` expands vertices only in its
   local Cycles mesh where corner normals disagree (hard edges), while smooth
   faceVarying normals stay un-split. The viewport and ScanlineRender still
@@ -200,8 +205,10 @@ and `curveRibbons` so tessellation error is observable.
   by any material subset are emitted as a synthetic `__remaining` entry bound
   to the mesh's own material.
 - Blend shapes deform skinned meshes only (a morph-only mesh with no
-  `SkelRoot` weight animation is not applied); blend-shape normal offsets and
-  inbetween non-point channels are not carried.
+  `SkelRoot` weight animation is not applied); blend-shape point and
+  `vertex`/`varying` normal offsets (including inbetweens and sparse
+  `pointIndices`) are applied; `faceVarying`/`uniform`/`constant` normals skip
+  the normal offsets.
 - Set `NATRON_USD_NATIVE_TRACE=1` to print `[trace]` timing marks (main,
   stage open/opened) from the native helper â€” useful when diagnosing slow or
   hung USD opens.

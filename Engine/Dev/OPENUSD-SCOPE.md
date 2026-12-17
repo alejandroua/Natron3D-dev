@@ -618,6 +618,13 @@ fidelity):
   skinned meshes also get `anim.normals` (helper 0.13.0): one per-corner block
   per point time sample, each frame's authored cage normals transformed by
   that frame's skin normal matrix (`skinMatricesAt` + `skinNormalMatrices`).
+  Helper 0.14.0 adds blend-shape normal offsets (including inbetweens and
+  sparse `pointIndices`, resolved via `ComputeSubShapeWeights`) for
+  `vertex`/`varying` authored normals before skinning + renormalise, matching
+  OpenUSD's `ComputeDeformedNormals` / `BakeSkinning`; `faceVarying`/`uniform`/
+  `constant` normals skip the normal offsets (OpenUSD limitation). The sparse
+  point-index mapping also fixes point deformation for inbetweens and
+  multi-shape targets (`blendShapeIndices` vs `subShapeIndices`).
   GeomSubset entries slice the
   corner normals alongside UVs/colors.
 - **Archive + engine**: `MeshData::normals` + `hasNormals` (per face corner;
@@ -642,14 +649,43 @@ fidelity):
   `usd_normals_anim.usda` (`SpinQuad`: animated points + vertex normals,
   (0,0,1) at frame 1 -> (0,-1,0) at frame 11); `make_usd_skel_sample.py`
   authors radial vertex normals on the skinned column (top ring rotates with
-  the Tip joint); `usd_normals_test.py` checks the archive (including
-  `anim.normals` for `SpinQuad` and the 11-sample skinned column);
-  `usd_normals_render_test.py` renders two lit quads with authored normals
-  `(1,0,0)` vs `(0,0,1)` and asserts the dim/bright ratio. All 12 USD suites
-  DONE_OK.
+  the Tip joint); its `Bulge` morph also carries an inbetween at weight 0.5,
+  sparse `pointIndices` and `normalOffsets`; `usd_normals_test.py` checks the
+  archive (including `anim.normals` for `SpinQuad`, the 11-sample skinned
+  column, and morph normals at frames 1/6/11); `usd_normals_render_test.py`
+  renders two lit quads with authored normals `(1,0,0)` vs `(0,0,1)` and
+  asserts the dim/bright ratio. All 12 USD suites DONE_OK.
 - **Limitations**: authored normals are ignored for subdivided meshes;
   `Material3D` and the viewport/ScanlineRender do not consume authored
-  normals; `usdhelper.py` (Python parity helper) does not emit them.
+  normals; `usdhelper.py` (Python parity helper) does not emit them;
+  blend-shape normal offsets skip `faceVarying`/`uniform`/`constant` normals
+  (same as OpenUSD `BakeSkinning`).
+
+### 11.11 Hydra renderer host (LOW PRIORITY, plan only — 2026-12-17)
+
+**Not started; low priority after the USD import/fidelity work.** Goal: an
+optional path to render USD stages through a Hydra render delegate (e.g.
+3Delight `hdNSI`) without making Hydra a requirement for Cycles/ScanlineRender.
+
+- **Architecture constraint**: the `usd-core 26.11` wheel ships only the
+  `pxr.UsdHydra` schema; it carries no Hydra runtime/libs. Upstream OpenUSD /
+  Hydra on Windows is MSVC-built while Natron is MinGW, so the preferred shape
+  is an **out-of-process MSVC Hydra host** (like `usdhelper_native.exe`),
+  exchanging scene sync/dirty updates and `HdRenderBuffer` readbacks with
+  Natron. Building OpenUSD + Hydra from source is the fallback.
+- **Hydra stack**: Hydra 2.0 scene indices (`UsdImagingStageSceneIndex`,
+  `HdSceneIndexPluginRegistry`), persistent `HdRenderIndex`, delegate
+  discovery via `HdRenderDelegateRegistry`, and `HdChangeTracker` dirty
+  propagation for interactive edits.
+- **Planned features**: delegate selection (with ABI/version diagnostics and
+  crash isolation); dynamic render settings + AOVs; native USD scene data and
+  custom `Scene3D` scene-index adapters; UsdShade/UsdPreviewSurface/Sdr
+  material translation; UsdLux/cameras/instancing/subdivision/motion blur;
+  `HdRenderBuffer` readback into Natron images; OCIO display/view handling;
+  headless `NatronRenderer` support; reference-delegate regression tests. Keep
+  Cycles behind a shared renderer-backend abstraction rather than forking the
+  graph.
+- **Reference delegate**: 3Delight `hdNSI` (`https://gitlab.com/3Delight/HydraNSI`).
 
 ### Verification harness
 

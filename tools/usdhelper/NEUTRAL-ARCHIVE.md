@@ -131,6 +131,14 @@ normal matrix); topology is NOT split in the archive — `CyclesRenderer`
 duplicates vertices in its own Cycles mesh when a vertex's corner normals
 disagree beyond 1e-3, and smooth corners share a vertex.
 
+Native helper 0.14.0 also applies `UsdSkel` blend-shape normal offsets
+(including inbetweens, with sparse `pointIndices` resolved through
+`ComputeSubShapeWeights`) to `vertex`/`varying` authored normals before
+skinning and normalises, matching OpenUSD's `ComputeDeformedNormals` /
+`BakeSkinning` deformation order. `faceVarying`, `uniform` and `constant`
+normals skip blend-shape normal offsets, matching OpenUSD's own `BakeSkinning`
+limitation.
+
 A mesh with `familyName=materialBind` face `GeomSubset`s is emitted as several
 `meshes[]` entries, one per subset plus a synthetic `__remaining` entry when
 some faces are unassigned. The entries **share** the vertex and per-frame point
