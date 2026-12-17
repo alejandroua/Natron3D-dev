@@ -2372,7 +2372,7 @@ extractGeometries(EffectInstancePtr effect, double time, ViewIdx view, std::vect
             // prototype group's instance transforms; the draw shares the VBO.
             if (abcArchive->isInstancerAt(i)) {
                 GeoArchiveInstancerData inst;
-                if (!abcArchive->getInstancerAt(i, inst)) continue;
+                if (!abcArchive->getInstancerAtTime(i, time, inst)) continue;
                 float iw[16];
                 if (!abcArchive->getEntryWorldMatrix(i, time, iw)) continue;
                 for (std::size_t pi = 0; pi < inst.prototypes.size(); ++pi) {

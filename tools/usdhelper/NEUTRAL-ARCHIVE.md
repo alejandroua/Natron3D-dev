@@ -113,11 +113,16 @@ into their instancer's local frame).
 ```
 
 Mesh `anim` carries per-time vertex positions (same vertex count, so topology,
-UVs and vertex colors are reused). Topology animation is not carried; instancer
-transforms are still a single static sample in v1. `anim.normals` (native helper
+UVs and vertex colors are reused). Topology animation is not carried. Animated
+PointInstancer transforms are carried per prototype in
+`instancers[].prototypes[].anim` (see below). `anim.normals` (native helper
 0.13.0) carries per-frame authored per-corner normals for animated / skinned
 meshes, parallel to `faceIndices` (one block per `times` entry); the engine
-samples it in `evaluateUsdNeutralArchiveFrame` and renormalises.
+samples it in `evaluateUsdNeutralArchiveFrame` and renormalises. Helper 0.17.0
+also uses this mesh schema for tessellated curve entries: curve `normals` holds
+per-corner shading normals (analytic radial normals for round tubes, geometric
+`cross(side, tangent)` for ribbons), and animated/skinned/blended curves emit
+per-frame `anim.normals` alongside `anim.points`.
 
 `normals` + `hasNormals` (native helper 0.12.0) carry the mesh's authored
 `UsdGeomPointBased.normals` converted to face-corner order parallel to
@@ -155,10 +160,14 @@ so the archive has no joint palette or engine-side skinning. A skinned mesh with
 no authored animation keeps its rest/bind pose in `vertices` only. With
 subdivision enabled the native helper applies blend -> subdivide -> skin; the
 Python parity helper deforms the cage and then subdivides (skin-then-subdivide),
-which is a documented approximation. On curves the helper applies joint skinning
-to the control points before basis evaluation (and skins authored ribbon
-normals) and emits the result as per-frame `anim.points`; blend shapes on curves
-are not applied.
+which is a documented approximation. On curves the helper applies blend shapes
+(helper 0.17.0; point offsets and normal offsets, including inbetweens and
+sparse `pointIndices`) to the control points and authored normals, then joint
+skinning, before basis evaluation and emits the result as per-frame
+`anim.points` + `anim.normals`. Non-skinned curves resolve blend weights from
+the inherited SkelAnimation source and remap the animation's `blendShapes`
+order to the prim's `skel:blendShapes` order; skinned curves use the skinning
+query's blend-shape mapper.
 
 ### materials[]
 
@@ -222,11 +231,30 @@ prototypes by their real USD paths.
       "meshIndices": [4],
       "meshPaths": ["/MediterraneanHills/Buildings/Prototypes/prototype_0/mesh_0"],
       "meshNames": ["mesh_0"],
-      "transforms": {offset,count,type:"f32"}  // N*16, optional
+      "transforms": {offset,count,type:"f32"},  // N*16 rest sample, optional
+      "anim": {                                 // optional (helper 0.17.0)
+        "times": [0.0417, 0.4583],              // seconds, ascending
+        "transforms": {offset,count,type:"f32"} // times.size() * N * 16, frame-major
+      }
     }
   ]
 }
 ```
+
+When any of the PointInstancer's `positions`, `orientations`, `scales` or
+`protoIndices` has more than one authored time sample, each prototype with
+instances emits `anim`. `times` is the union of all four attributes' authored
+time samples (divided by `timeCodesPerSecond`); `transforms` stores each sample
+as one frame-major block of that prototype's N column-major instance transforms
+(`times.size() * N * 16` floats, same N as `transforms`). Instance membership
+is assumed static: the per-prototype instance count must equal the rest count
+at every sampled time, otherwise the animation is skipped. The neutral
+evaluator samples each prototype with the mesh point-track interpolator and
+concatenates prototypes in order into
+`GeoArchiveFrameEval::instancerTransforms`; consumers use
+`ArchiveProvider::getInstancerAtTime(idx, time, out)`, whose prototype
+`restTransforms` are replaced by that frame's slice (falling back to rest for
+static archives/prototypes).
 
 Prototype meshes are emitted as ordinary `meshes[]` entries only (the helper bakes
 the prototype subtree's local-to-instancer transform into their vertices) and are
@@ -279,17 +307,21 @@ authored, matching the tinyusdz `listUsdSceneObjects` leg.
 
 Xform + mesh-point animation samplers are carried (absolute-time seconds); the
 neutral evaluator interpolates them. UsdSkel skinning/blend shapes are baked to
-per-frame points by the helper (see above). Not carried: topology animation,
-animated instancer transforms, inbetween shapes' non-point channels. Native
-curves evaluate their basis (linear, cubic Bezier/B-spline/Catmull-Rom, periodic
-BasisCurves wrap, rational/non-rational NURBS via de Boor including periodic
-NURBS per the USD extrapolated-knot convention) into
+per-frame points by the helper (see above); inbetween blend shapes' point and
+normal offsets are consumed. PointInstancer transforms are carried per prototype
+with static instance membership (animated member counts are skipped). Not
+carried: topology animation. Native curves evaluate their basis (linear, cubic
+Bezier/B-spline/Catmull-Rom, periodic BasisCurves wrap, rational/non-rational
+NURBS via de Boor including periodic NURBS per the USD extrapolated-knot
+convention and authored NURBS `ranges` domain narrowing) into
 `NATRON_USD_CURVE_SIDES`-sided tubes (default 12) with
 `NATRON_USD_CURVE_SEGMENTS` samples per cubic span plus per-span adaptive
 refinement (`NATRON_USD_CURVE_ADAPTIVE_TOL`, default 0.075, `0` disables;
-`NATRON_USD_CURVE_ADAPTIVE_DEPTH`, default 4); widths
-interpolate linearly along each span; skinned curves bake joint skinning of the
-control points (and authored ribbon normals) into per-frame `anim.points` with
-the same flat F32 layout as mesh point tracks (blend shapes on curves are not
-applied); deeper `UsdShade` deferred. See `Engine/Dev/OPENUSD-SCOPE.md`.
+`NATRON_USD_CURVE_ADAPTIVE_DEPTH`, default 4); widths interpolate linearly
+along each span; curve entries carry per-corner `normals` (round tubes analytic
+radial normals, ribbons geometric `cross(side, tangent)`); skinned/blended
+curves bake blend shapes + joint skinning of the control points (and authored
+ribbon normals) into per-frame `anim.points` + `anim.normals` with the same
+flat F32 layout as mesh tracks; deeper `UsdShade` deferred. See
+`Engine/Dev/OPENUSD-SCOPE.md`.
 

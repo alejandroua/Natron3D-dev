@@ -2480,7 +2480,8 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
             ArchiveProvider* instAp = instEff
                 ? dynamic_cast<ArchiveProvider*>(instEff.get()) : nullptr;
             GeoArchiveInstancerData instData;
-            if (!instAp || !instAp->getInstancerAt(sn.archiveEntryIdx, instData)) {
+            if (!instAp ||
+                !instAp->getInstancerAtTime(sn.archiveEntryIdx, time, instData)) {
                 continue;
             }
             const ccl::Transform baseTfm = natronMatrixToCyclesTransform(sn.worldMatrix);

@@ -105,19 +105,24 @@ and from `ReadGeo`. Like Blender, `usd_ms.dll` still imports `python314.dll`
 `usdhelper_native.exe`, `usd_ms.dll`, `python314.dll`, `tbb*`, `msvcp140` and the
 `pxr/pluginfo` resources â€” but no `python.exe`/script is used.
 
-Native coverage (v0.16.0): hierarchy, transforms, materials, UVs/vertex colors,
+Native coverage (v0.17.0): hierarchy, transforms, materials, UVs/vertex colors,
 cameras, lights, **Catmull-Clark subdivision**, **curves** (BasisCurves linear
 polylines plus cubic Bezier / B-spline / Catmull-Rom evaluation, periodic wrap,
 per-point/per-curve widths; **rational + non-rational NURBS** via de Boor,
-including **periodic NURBS**; per-span adaptive midpoint refinement;
-12-sided round tubes with rotation-minimizing frames by default, and
-authored-normal **ribbon** profiles), **PointInstancer** (prototype bake +
-instance transforms),
+including **periodic NURBS** and NURBS **`ranges`** domain narrowing;
+per-span adaptive midpoint refinement; 12-sided round tubes with
+rotation-minimizing frames by default and analytic radial **per-corner
+normals**, or authored-normal **ribbon** profiles with geometric normals),
+**PointInstancer** (prototype bake + instance transforms, including
+**animated per-prototype instance transforms**),
 **xform + mesh-point animation**, **per-frame subdivided animation**,
 **UsdSkel** (baked per frame via pxr `ComputeSkinnedPoints`, so skinned
 meshes and curves deform correctly), **blend shapes** (`UsdSkelBlendShapeQuery`:
 `skel:blendShapeTargets` + animated `blendShapeWeights`, applied to the cage
-before subdivision/skinning), **GeomSubset multi-material splits**
+before subdivision/skinning, and to curve control points/normals before basis
+evaluation/skinning; non-skinned curves resolve weights via the inherited
+animation source and `skel:blendShapes` order; inbetween point + normal offsets
+consumed), **GeomSubset multi-material splits**
 (`familyName=materialBind`, face subsets become one mesh entry each sharing the
 point/UV/animation buffers; the split is taken after subdivision by mapping
 each refined face back to its cage face), and **deeper UsdShade**: base color
@@ -171,20 +176,27 @@ The `--report` JSON records `curvePrims`, `curveControlPoints`,
   report instead of an OpenUSD `ArchDebuggerAttach` trap if plugins are missing).
 - Skinned curves (helper 0.15.0): joint skinning is applied to the control
   points before basis evaluation and emitted as per-frame `anim.points`;
-  authored ribbon normals are skinned too. Blend shapes on curves are not
-  applied.
+  authored ribbon normals are skinned too. Curve blend shapes (helper 0.17.0)
+  are applied to the control points and authored normals before skinning, for
+  skinned and non-skinned curves alike.
 - Curves: cubic bases and NURBS are evaluated (not just the control polygon).
   The round profile is an n-gon (default 12) with a rotation-minimizing frame
   rather than an exact circle; a curve with authored `normals` uses the flat
   ribbon profile by default (`NATRON_USD_CURVE_PROFILE` overrides). Widths are
-  interpolated linearly along each span. NURBS honour per-point `pointWeights`
-  (rational) and the USD periodic knot convention (extrapolated open ends;
-  domain `[knots[order-1], knots[numPoints]]`, closing seam without an extra
-  duplicate ring). Cubic bases and NURBS use per-span adaptive midpoint
-  refinement (`NATRON_USD_CURVE_ADAPTIVE_TOL/DEPTH`); the evaluated start of
-  non-periodic basis curves/NURBS is emitted first rather than the raw first
-  control point. The NURBS `ranges` attribute is not used to narrow the domain
-  yet.
+  interpolated linearly along each span (control indices mapped by
+  `j - degree`). NURBS honour per-point `pointWeights` (rational) and the USD
+  periodic knot convention (extrapolated open ends; domain
+  `[knots[order-1], knots[numPoints]]`, closing seam without an extra
+  duplicate ring). An authored NURBS `ranges` attribute narrows the sampled
+  domain (each curve's `(vmin, vmax)` clamped to the valid domain; the initial
+  ring radius comes from the span containing the clipped start). Cubic bases
+  and NURBS use per-span adaptive midpoint refinement
+  (`NATRON_USD_CURVE_ADAPTIVE_TOL/DEPTH`); the evaluated start of non-periodic
+  basis curves/NURBS is emitted first rather than the raw first control point.
+  Curve mesh entries carry per-corner `normals`/`hasNormals`: round tubes use
+  analytic radial normals for smooth shading, ribbons use the geometric
+  `cross(side, tangent)` normal. Animated/skinned/blended curves emit
+  per-frame `anim.normals` alongside `anim.points`.
 - Deeper UsdShade: the **diffuse** texture's UV set and `UsdTransform2d` are
   baked into each mesh entry's primary `uvs`. A map with a different UV
   set/transform (metallicRoughness, opacity, emissive, normal) gets its own
@@ -219,12 +231,21 @@ The `--report` JSON records `curvePrims`, `curveControlPoints`,
   only; other subset families stay in the parent entry, and faces not covered
   by any material subset are emitted as a synthetic `__remaining` entry bound
   to the mesh's own material.
-- Blend shapes deform skinned meshes only (curves get joint skinning only,
-  no blend shapes; a morph-only mesh with no `SkelRoot` weight animation is
-  not applied); blend-shape point and
-  `vertex`/`varying` normal offsets (including inbetweens and sparse
-  `pointIndices`) are applied; `faceVarying`/`uniform`/`constant` normals skip
-  the normal offsets.
+- Blend shapes deform skinned/animated meshes and curves (helper 0.17.0; a
+  morph-only mesh/curve with no `SkelRoot` animation source is not applied);
+  blend-shape point and `vertex`/`varying` normal offsets (including inbetweens
+  and sparse `pointIndices`) are applied; `faceVarying`/`uniform`/`constant`
+  normals skip the normal offsets. Curves apply point/normal offsets to control
+  points before basis evaluation and (ribbon) skinning. Non-skinned curves
+  resolve weights from the inherited animation source, remapping the
+  animation's `blendShapes` order to the prim's `skel:blendShapes` order.
+- PointInstancer animation (helper 0.17.0): if any of `positions`,
+  `orientations`, `scales` or `protoIndices` has more than one authored time
+  sample, each prototype with instances emits `anim.times` + frame-major
+  `anim.transforms` (`times.size() * N * 16` floats). Sample times are the
+  union of all four attributes' authored time samples; membership must stay
+  static (per-prototype instance counts must match the rest sample at every
+  time or the animation is skipped).
 - Set `NATRON_USD_NATIVE_TRACE=1` to print `[trace]` timing marks (main,
   stage open/opened) from the native helper â€” useful when diagnosing slow or
   hung USD opens.
@@ -273,13 +294,17 @@ in-process by the neutral path (`evaluateUsdNeutralArchiveFrame`); verified on
 `usd_anim_cube.usda`. `UsdSkel`
 skinning and blend shapes are baked into the mesh `anim.points` at export
 (native), so the engine needs no skin evaluation. Not carried: topology
-animation, animated instancer transforms, deeper `UsdShade`. Native instancer
-data is parsed into `GeoArchiveResult::instancers` and rendered with
-Cycles/Scanline/Viewport native instancing.
+animation, deeper `UsdShade`. Native instancer data is parsed into
+`GeoArchiveResult::instancers` and rendered with Cycles/Scanline/Viewport native
+instancing; animated PointInstancer transforms are carried as per-prototype
+`anim` blocks (static instance membership only) and evaluated by
+`evaluateUsdNeutralArchiveFrame`.
 
 Curves are tessellated: round tubes use an n-gon cross-section (default 12
 sides, rotation-minimizing frames) or, when authored `normals` exist, the flat
-ribbon profile; NURBS are rational when `pointWeights` are authored. The
+ribbon profile; NURBS are rational when `pointWeights` are authored and honor
+authored `ranges`; curve mesh entries carry per-corner normals (analytic radial
+for round tubes, geometric `cross(side, tangent)` for ribbons). The
 authored `CurveWidths` are
 clamped to half the median point spacing so exported hair/guide curves (wide
 `width` on densely sampled points) no longer blow up into metre-scale blobs;

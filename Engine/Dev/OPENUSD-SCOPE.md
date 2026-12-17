@@ -373,9 +373,10 @@ skips the skeletal animation). `humanfemale_walk` is therefore `parity:
 "exclude"` in the render harness, and `humanfemale` (whose harness beauty has
 always rendered near-black) is `parity: "geometry"` (depth/silhouette only).
 
-Remaining limits: inbetween non-point channels are not consumed; blend shapes
-on curves are not applied (skinned curves bake joint skinning and per-frame
-`anim.points` — helper 0.15.0, §11.12).
+Inbetween blend shapes' point and normal offsets are consumed (meshes helper
+0.14.0, curves 0.17.0); curves apply blend shapes before skinning and basis
+evaluation — see §11.14. Remaining limit: arbitrary non-offset inbetween
+channels do not exist in the UsdSkel schema.
 
 
 ### 11.2 GeomSubset multi-material splits
@@ -486,20 +487,24 @@ control points, so cubic bases and NURBS were imported as coarse polylines.
   0.909/0.952/0.983 -> 0.915/0.955/0.987. Tier-1 calibration untouched;
   `usd_read_test` 22/22, subset/shade/skinning acceptance green.
 - **Skinned curves (helper 0.15.0)**: joint skinning and per-frame curve
-  `anim.points` DONE — see §11.12.
-- **Remaining**: exact circular cross-section (the n-gon is a polygon) and
-  honoring the NURBS `ranges` attribute to narrow the sampled domain.
+  `anim.points` DONE - see §11.12.
+- **Ranges/normals/blend shapes (helper 0.17.0)**: NURBS `ranges` domain
+  narrowing, analytic curve normals, and curve blend shapes are DONE - see
+  §11.14.
+- **Remaining**: exact circular cross-section (the n-gon is a polygon).
 
 ### 11.5 Native-helper coverage + load perf
 
 Status 2026-12-17: **coverage DONE; load perf partial.**
 
-- `usdhelper_native.exe` (0.16.0) covers instancers, curves (rational and
-  periodic NURBS, adaptive sampling, round/ribbon profiles), animation, skinning,
-  blend shapes, GeomSubset splits and the deeper-UsdShade subset, so **all
-  Tier-1 scenes load natively; there is no Python-helper fallback left** (the
-  engine's USD path is native-only). Remaining coverage gaps: NURBS `ranges`
-  domain narrowing (skinned curves DONE in helper 0.15.0, §11.12).
+- `usdhelper_native.exe` (0.17.0) covers instancers (including animated
+  per-prototype instance transforms), curves (rational and periodic NURBS,
+  `ranges` narrowing, adaptive sampling, round/ribbon profiles, per-corner
+  normals, blend shapes), animation, skinning, blend shapes, GeomSubset splits
+  and the deeper-UsdShade subset, so **all Tier-1 scenes load natively; there is
+  no Python-helper fallback left** (the engine's USD path is native-only).
+  Remaining coverage gaps: none known beyond exact circular tube silhouettes
+  (documented limitation). See §11.14 for the 0.17.0 additions.
 - **Load perf**: the neutral-archive reader is **memory-mapped/zero-copy**
   (`NATRON_USD_NO_MMAP=1` restores the buffered path), the helper streams the
   archive over a pipe (`--stdout`) so the cold path has no intermediate write
@@ -725,8 +730,8 @@ points are evaluated at each skeleton time sample and emitted as per-frame curve
   a normals-backed `Ribbon` at x=1. `usd_curve_test.py` checks rest rings, 11
   anim frames, frame-11 deformed rings (`(0,0,0)`, `(0,1,0)`, `(0,1,1)`) and
   skinned ribbon normals. All USD suites and `07-verify` DONE_OK.
-- **Limitations**: blend shapes are not applied to curves (joint skinning
-  only); the §11.4 curve tessellation limits still apply.
+- **Limitations**: blend shapes on curves are now applied (helper 0.17.0,
+  §11.14); the §11.4 curve tessellation limits still apply.
 
 ### 11.13 Curve fidelity follow-up: periodic NURBS + adaptive sampling (2026-12-17)
 
@@ -753,6 +758,68 @@ adaptive midpoint refinement for cubic bases and NURBS.
   beyond 1+STEPS rings with centres matching the recursively refined times;
   all existing fixture counts remain unchanged at the default tolerance. All
   USD suites and `07-verify` DONE_OK.
+
+### 11.14 Curve ranges/normals/blend shapes + animated PointInstancer (2026-12-17)
+
+DONE (helper `usdhelper_native 0.17.0`).
+
+- **NURBS `ranges`**: `buildCurveGeometryAt` reads per-curve `(vmin, vmax)`
+  pairs at the sampled time and passes the curve's pair into
+  `sampleCurveGeometry`, which clamps it to the valid domain
+  `[knots[order-1], knots[numPoints]]`; the initial ring is evaluated at the
+  clipped domain start with the radius from the span containing that parameter
+  (not control point 0). The non-periodic NURBS width mapping now uses control
+  indices `j - degree` / `j - degree + 1`, matching the periodic path.
+- **Curve normals**: curve entries emit `normals` + `hasNormals` per face
+  corner. Round tubes carry analytic radial per-corner normals (smooth shading
+  independent of the n-gon face winding); ribbons carry
+  `normalize(cross(side, tangent))` geometric normals. Animated/skinned/blended
+  curves emit per-frame `anim.normals` alongside `anim.points`.
+- **Curve blend shapes**: `setupCurveBlend` / `CurveBlendState` resolve
+  `skel:blendShapeTargets` for skinned and non-skinned curves. Skinned curves
+  use `skinQuery.GetBlendShapeMapper()`; non-skinned curves fetch the inherited
+  `UsdSkelAnimation` via `GetInheritedAnimationSource()` (ancestor fallback) and
+  `GetAnimQuery()` without `Populate()`, mapping animation
+  `blendShapeWeights` (`GetBlendShapeOrder`) to the prim's `skel:blendShapes`
+  targets. Point offsets and normal offsets (inbetweens + sparse `pointIndices`
+  via `ComputeSubShapeWeights`) are applied before skinning and basis
+  evaluation; authored ribbon normals take blended normal offsets before
+  `ComputeSkinnedNormals`. Per-frame animation is emitted when
+  `skinned || blendActive`.
+- **Animated PointInstancer**: the helper collects the union of authored time
+  samples of `positions`, `orientations`, `scales`, `protoIndices`; when more
+  than one it samples `ComputeInstanceTransformsAtTime` per time, groups by
+  `protoIndices`, requires per-prototype counts to equal rest counts at every
+  time (static membership; otherwise omits animation), and emits per-prototype
+  `anim.times` + frame-major `anim.transforms` (`times.size()*N*16`). Engine:
+  `GeoArchiveInstancerPrototype::animTimes/animTransforms`, parser,
+  `evaluateUsdNeutralArchiveFrame` fills
+  `GeoArchiveFrameEval::instancerTransforms` (concatenated prototypes), new
+  `ArchiveProvider::getInstancerAtTime` default and `ReadGeo` override
+  (replaces prototype `restTransforms` from the frame eval; sequence mode key
+  0, otherwise the `frameOffset` mapping), `getMeshDataByMeshIndex` now honors
+  `time` for animated/skinned prototype meshes, the flatten path uses the frame
+  eval instancer transforms, and `CyclesRenderer` / `ScanlineRender` call
+  `getInstancerAtTime`.
+- **Fixtures / acceptance**: `make_usd_curve_sample.py` adds `NurbsRanged`
+  (range `[0.5, 1.5]` clipping both spans + per-point widths) and
+  `usd_skel_curve_morph.usda` (non-skinned `MorphCurve`, skinned
+  `SkinnedMorphCurve`, normals-backed `MorphRibbon`; `Bulge` with inbetween
+  `Mid` at weight 0.5, sparse `pointIndices`, point + normal offsets, weights
+  0 -> 1 frames 1..11). New `make_usd_instancer_sample.py` +
+  `usd_instancer_anim.usda` (2 prototypes, static `protoIndices [0,1,0,1,0]`,
+  positions moving +1 Y at frames 1/11). `usd_curve_test.py` checks range
+  centres/radii, tube radial normals, ribbon geometric normals, skinned
+  curve/ribbon `anim.normals`, inbetween point offset (0.2 at frame 6, not 0.5),
+  skinned morph, and ribbon normal-offset tilt. New `usd_instancer_test.py`
+  checks rest grouping, animated `anim.times`/`transforms`, and a Cycles render
+  of frames 1 and 11 whose lit-pixel centroid moves upward (proving
+  `getInstancerAtTime` reaches the renderer). All USD suites + `07-verify`
+  DONE_OK.
+- **Limitations**: exact circular tube silhouette (still an n-gon); animated
+  PointInstancer membership counts changing over time are skipped;
+  `getInstancerAtTime` samples integer frame keys (no subframe transform
+  interpolation).
 
 ### Verification harness
 

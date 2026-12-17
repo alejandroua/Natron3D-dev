@@ -3512,24 +3512,45 @@ geoBuildSceneMeshCore(const GeoArchiveRuntime& rt,
                 data.instancers[nd.instancerIndex];
             float iw[16];
             rt.worldMatrixAt((int)n, timeEff, fps, 0, iw);
+            std::size_t totalProtoFloats = 0;
+            for (const GeoArchiveInstancerPrototype& proto : inst.prototypes)
+                totalProtoFloats += proto.restTransforms.size();
+            const std::vector<float>* animFull = nullptr;
+            if (st && nd.instancerIndex >= 0 &&
+                nd.instancerIndex < (int)st->instancerTransforms.size()) {
+                const std::vector<float>& cand =
+                    st->instancerTransforms[(std::size_t)nd.instancerIndex];
+                if (!cand.empty() && cand.size() == totalProtoFloats)
+                    animFull = &cand;
+            }
+            std::size_t xoff = 0;
             for (std::size_t pi = 0; pi < inst.prototypes.size(); ++pi) {
                 const GeoArchiveInstancerPrototype& proto = inst.prototypes[pi];
-                const std::size_t nInst = proto.restTransforms.size() / 16;
-                for (std::size_t t = 0; t < nInst; ++t) {
-                    float w[16];
-                    geoArchiveMatMul(iw, &proto.restTransforms[t * 16], w);
-                    for (std::size_t k = 0; k < proto.meshIndices.size(); ++k) {
-                        const int mi = proto.meshIndices[k];
-                        if (mi < 0 || mi >= (int)st->deformed.size() ||
-                            !st->deformed[mi]) {
-                            continue;
+                const std::size_t len = proto.restTransforms.size();
+                const float* xbase = nullptr;
+                if (len) {
+                    xbase = animFull ? (&(*animFull)[xoff])
+                                     : proto.restTransforms.data();
+                }
+                const std::size_t nInst = len / 16;
+                if (xbase) {
+                    for (std::size_t t = 0; t < nInst; ++t) {
+                        float w[16];
+                        geoArchiveMatMul(iw, xbase + t * 16, w);
+                        for (std::size_t k = 0; k < proto.meshIndices.size(); ++k) {
+                            const int mi = proto.meshIndices[k];
+                            if (mi < 0 || mi >= (int)st->deformed.size() ||
+                                !st->deformed[mi]) {
+                                continue;
+                            }
+                            InstDraw d;
+                            d.meshIndex = mi;
+                            std::memcpy(d.world, w, sizeof(w));
+                            instDraws.push_back(d);
                         }
-                        InstDraw d;
-                        d.meshIndex = mi;
-                        std::memcpy(d.world, w, sizeof(w));
-                        instDraws.push_back(d);
                     }
                 }
+                xoff += len;
             }
         }
 
@@ -5898,8 +5919,72 @@ ReadGeo::getInstancerAt(int idx, GeoArchiveInstancerData& out) const
     return true;
 }
 
+bool
+ReadGeo::getInstancerAtTime(int idx, double time,
+                            GeoArchiveInstancerData& out) const
+{
+    std::lock_guard<std::mutex> lk(_meshMutex);
+    if (_imp->abcLoaded || !_imp->sceneLoaded) return false;
+    if (idx < 0 || idx >= (int)_imp->visible.size()) return false;
+    const int srcIdx = _imp->visible[idx];
+    if (srcIdx < 0 || srcIdx >= (int)_imp->rt.data.nodes.size()) return false;
+    const GeoArchiveNodeData& nd = _imp->rt.data.nodes[srcIdx];
+    if (!nd.isInstancer || nd.instancerIndex < 0 ||
+        nd.instancerIndex >= (int)_imp->rt.data.instancers.size()) {
+        return false;
+    }
+    const int instIdx = nd.instancerIndex;
+    out = _imp->rt.data.instancers[instIdx];
+    if (time < 0.0) return true;
+
+    bool anyAnim = false;
+    std::size_t totalFloats = 0;
+    for (const GeoArchiveInstancerPrototype& proto : out.prototypes) {
+        totalFloats += proto.restTransforms.size();
+        if (!proto.restTransforms.empty() && !proto.animTimes.empty() &&
+            proto.animTransforms.size() ==
+                proto.animTimes.size() * proto.restTransforms.size()) {
+            anyAnim = true;
+        }
+    }
+    if (!anyAnim || totalFloats == 0) return true;
+
+    std::shared_ptr<const GeoArchiveFrameEval> st;
+    if (_imp->seq.isSequence) {
+        bool fallback = true;
+        std::shared_ptr<GeoArchiveRuntime> frameRt =
+            ensureSequenceFrameArch(time, &fallback);
+        if (frameRt && !fallback)
+            st = frameRt->ensureFrameState(archiveFps(), 0);
+    } else {
+        const int frameOffset = _imp->frameOffset.lock()
+            ? _imp->frameOffset.lock()->getValue() : 0;
+        int key = (int)std::floor(time - 1.0 - (double)frameOffset);
+        if (key < 0) key = 0;
+        st = _imp->rt.ensureFrameState(archiveFps(), key);
+    }
+    if (!st || instIdx < 0 ||
+        instIdx >= (int)st->instancerTransforms.size()) {
+        return true;
+    }
+    const std::vector<float>& full =
+        st->instancerTransforms[(std::size_t)instIdx];
+    if (full.size() != totalFloats) return true;
+
+    std::size_t off = 0;
+    for (GeoArchiveInstancerPrototype& proto : out.prototypes) {
+        const std::size_t len = proto.restTransforms.size();
+        if (len && off + len <= full.size()) {
+            std::memcpy(proto.restTransforms.data(), &full[off],
+                        len * sizeof(float));
+        }
+        off += len;
+    }
+    return true;
+}
+
 MeshDataPtr
-ReadGeo::getMeshDataByMeshIndex(int meshIndex, double /*time*/) const
+ReadGeo::getMeshDataByMeshIndex(int meshIndex, double time) const
 {
     std::lock_guard<std::mutex> lk(_meshMutex);
     if (_imp->abcLoaded || !_imp->sceneLoaded) return MeshDataPtr();
@@ -5909,10 +5994,42 @@ ReadGeo::getMeshDataByMeshIndex(int meshIndex, double /*time*/) const
     }
     const GeoArchiveMeshData& md = data.meshes[meshIndex];
     if (!md.mesh) return MeshDataPtr();
-    // Native-instancer prototype meshes are emitted by the OpenUSD helper as
-    // pre-baked static samples (the prototype subtree transform is baked into
-    // the vertices); serve that persistent payload. Per-frame prototype
-    // deformation is a later phase.
+    if (time < 0.0) return md.mesh;
+
+    if (_imp->seq.isSequence) {
+        bool fallback = true;
+        std::shared_ptr<GeoArchiveRuntime> frameRt =
+            ensureSequenceFrameArch(time, &fallback);
+        if (frameRt && !fallback) {
+            std::shared_ptr<const GeoArchiveFrameEval> st =
+                frameRt->ensureFrameState(archiveFps(), 0);
+            if (meshIndex < (int)st->deformed.size() &&
+                st->deformed[meshIndex]) {
+                return st->deformed[meshIndex];
+            }
+            if (meshIndex < (int)frameRt->data.meshes.size() &&
+                frameRt->data.meshes[meshIndex].mesh) {
+                return frameRt->data.meshes[meshIndex].mesh;
+            }
+        }
+        return md.mesh;
+    }
+
+    // Native-instancer prototype meshes have no owning node (the bake post-pass
+    // skips them), so only their own deformation needs a frame evaluation.
+    const bool needsFrame = (md.skinIndex >= 0) ||
+                            !md.animTimes.empty() ||
+                            (md.morphs && !md.morphs->targets.empty());
+    if (!needsFrame) return md.mesh;
+    const int frameOffset = _imp->frameOffset.lock()
+        ? _imp->frameOffset.lock()->getValue() : 0;
+    int key = (int)std::floor(time - 1.0 - (double)frameOffset);
+    if (key < 0) key = 0;
+    applyMorphOverrideAt((double)(key + 1) + (double)frameOffset);
+    std::shared_ptr<const GeoArchiveFrameEval> st =
+        _imp->rt.ensureFrameState(archiveFps(), key);
+    if (meshIndex < (int)st->deformed.size() && st->deformed[meshIndex])
+        return st->deformed[meshIndex];
     return md.mesh;
 }
 

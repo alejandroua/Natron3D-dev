@@ -296,6 +296,11 @@ struct GeoArchiveInstancerPrototype
     std::vector<std::string> meshPaths;
     std::vector<std::string> meshNames;
     std::vector<float> restTransforms; // N*16 column-major; empty = none
+    // Animated PointInstancer instance transforms (helper 0.17.0): per-time
+    // blocks of the prototype's N instances, frame-major (times.size()*N*16
+    // floats, same N as restTransforms). Empty = static package.
+    std::vector<double> animTimes;
+    std::vector<float> animTransforms;
 };
 
 /** A native instancer record attached to a node (node.isInstancer). */
@@ -335,8 +340,10 @@ struct GeoArchiveFrameEval
 {
     std::vector<float> nodeLocals;    // nodes.size() * 16, column-major
     std::vector<MeshDataPtr> deformed; // meshes.size() entries (may alias rest)
-    // Per-instancer instance transforms for this frame (N*16 column-major),
-    // parallel to GeoArchiveResult::instancers. Empty entries fall back to the
+    // Per-instancer instance transforms for this frame, parallel to
+    // GeoArchiveResult::instancers: all prototypes' transforms concatenated in
+    // prototype order (each prototype contributes N*16 column-major floats,
+    // matching its restTransforms size). Empty entries fall back to the
     // instancer's restTransforms (static scenes).
     std::vector<std::vector<float>> instancerTransforms;
 };

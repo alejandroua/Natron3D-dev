@@ -34,6 +34,7 @@
 #include "pxr/usd/usdSkel/cache.h"
 #include "pxr/usd/usdSkel/blendShapeQuery.h"
 #include "pxr/usd/usdSkel/animMapper.h"
+#include "pxr/usd/usdSkel/animation.h"
 #include "pxr/usd/usdSkel/skeletonQuery.h"
 #include "pxr/usd/usdSkel/skinningQuery.h"
 
@@ -852,7 +853,7 @@ struct Emitter {
     long long curveControlPts = 0;
     long long curveOutPts = 0;
     long long curveAdaptiveSplits = 0;
-    int curveSides = 8;
+    int curveSides = 12;
     int curveSegSamples = 8;
     int curveAdaptiveDepth = 4;
     double curveAdaptiveTol = 0.075;
@@ -1595,6 +1596,9 @@ struct Emitter {
     }
 
     std::map<std::string, std::shared_ptr<UsdSkelCache>> skelCaches;
+    // Lightweight cache for non-skinned blend-shape weight queries
+    // (GetAnimQuery does not require Populate()).
+    UsdSkelCache auxSkelCache;
 
     bool skinSetup(const UsdPrim& prim, UsdSkelSkeleton& skel,
                    UsdSkelCache** outCache) {
@@ -1622,6 +1626,161 @@ struct Emitter {
             it = skelCaches.emplace(rootPath, c).first;
         }
         *outCache = it->second.get();
+        return true;
+    }
+
+    // Blend-shape state for curves (skinned or not). Weights are resolved from
+    // the SkelAnimation bound via skel:animationSource, remapped from the
+    // animation's blendShapes order to the prim's skel:blendShapes order.
+    struct CurveBlendState {
+        bool hasBlend = false;
+        bool hasBlendN = false;
+        bool useMapper = false;
+        UsdSkelBlendShapeQuery query;
+        std::vector<VtIntArray> pointIdx;
+        std::vector<VtVec3fArray> offsets;
+        std::vector<VtVec3fArray> normalOffsets;
+        UsdSkelAnimQuery animQuery;
+        UsdSkelAnimMapperRefPtr mapper;
+        VtTokenArray primOrder;
+
+        bool subShapesAt(UsdTimeCode t, VtFloatArray& subW,
+                         VtUIntArray& bsIdx, VtUIntArray& subIdx) const {
+            if (!hasBlend || !animQuery) return false;
+            VtFloatArray w;
+            if (!animQuery.ComputeBlendShapeWeights(&w, t)) return false;
+            VtFloatArray mapped = w;
+            if (useMapper) {
+                if (mapper && !mapper->IsIdentity()) {
+                    VtFloatArray tmp;
+                    if (mapper->Remap(w, &tmp)) mapped = tmp;
+                }
+            } else {
+                const VtTokenArray order = animQuery.GetBlendShapeOrder();
+                const std::size_t numBS = query.GetNumBlendShapes();
+                VtFloatArray m(numBS, 0.0f);
+                if (!primOrder.empty() && order != primOrder) {
+                    for (std::size_t i = 0; i < numBS && i < primOrder.size(); ++i) {
+                        for (std::size_t j = 0; j < order.size(); ++j) {
+                            if (order[j] == primOrder[i]) {
+                                if (j < w.size()) m[i] = w[j];
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    for (std::size_t i = 0; i < numBS && i < w.size(); ++i)
+                        m[i] = w[i];
+                }
+                mapped.swap(m);
+            }
+            return query.ComputeSubShapeWeights(mapped, &subW, &bsIdx, &subIdx);
+        }
+
+        void deformPoints(std::vector<GfVec3d>& P, UsdTimeCode t) const {
+            if (!hasBlend || P.empty()) return;
+            VtFloatArray subW;
+            VtUIntArray bsIdx, subIdx;
+            if (!subShapesAt(t, subW, bsIdx, subIdx)) return;
+            const int n = (int)P.size();
+            for (std::size_t i = 0; i < subW.size(); ++i) {
+                const float sw = subW[i];
+                if (sw == 0.0f || i >= bsIdx.size() || i >= subIdx.size())
+                    continue;
+                const std::size_t si = (std::size_t)subIdx[i];
+                if (si >= offsets.size()) continue;
+                const VtVec3fArray& off = offsets[si];
+                if (off.empty()) continue;
+                const std::size_t bi = (std::size_t)bsIdx[i];
+                const VtIntArray* pidx =
+                    (bi < pointIdx.size() && !pointIdx[bi].empty())
+                        ? &pointIdx[bi] : nullptr;
+                const std::size_t lim = std::min(
+                    pidx ? (std::size_t)pidx->size() : off.size(), off.size());
+                for (std::size_t k = 0; k < lim; ++k) {
+                    const int vi = pidx ? (*pidx)[k] : (int)k;
+                    if (vi < 0 || vi >= n) continue;
+                    P[(std::size_t)vi] +=
+                        GfVec3d(off[k][0], off[k][1], off[k][2]) * (double)sw;
+                }
+            }
+        }
+
+        void deformNormals(std::vector<GfVec3d>& N, UsdTimeCode t) const {
+            if (!hasBlend || !hasBlendN || N.empty()) return;
+            VtFloatArray subW;
+            VtUIntArray bsIdx, subIdx;
+            if (!subShapesAt(t, subW, bsIdx, subIdx)) return;
+            const int n = (int)N.size();
+            for (std::size_t i = 0; i < subW.size(); ++i) {
+                const float sw = subW[i];
+                if (sw == 0.0f || i >= bsIdx.size() || i >= subIdx.size())
+                    continue;
+                const std::size_t si = (std::size_t)subIdx[i];
+                if (si >= normalOffsets.size()) continue;
+                const VtVec3fArray& off = normalOffsets[si];
+                if (off.empty()) continue;
+                const std::size_t bi = (std::size_t)bsIdx[i];
+                const VtIntArray* pidx =
+                    (bi < pointIdx.size() && !pointIdx[bi].empty())
+                        ? &pointIdx[bi] : nullptr;
+                const std::size_t lim = std::min(
+                    pidx ? (std::size_t)pidx->size() : off.size(), off.size());
+                for (std::size_t k = 0; k < lim; ++k) {
+                    const int vi = pidx ? (*pidx)[k] : (int)k;
+                    if (vi < 0 || vi >= n) continue;
+                    N[(std::size_t)vi] +=
+                        GfVec3d(off[k][0], off[k][1], off[k][2]) * (double)sw;
+                }
+            }
+        }
+    };
+
+    bool setupCurveBlend(const UsdPrim& prim, bool skinned,
+                         const UsdSkelSkinningQuery& skinQuery,
+                         const UsdSkelSkeletonQuery& skelQuery,
+                         CurveBlendState& bs) {
+        bs = CurveBlendState();
+        UsdSkelBindingAPI bsApi(prim);
+        SdfPathVector bsTargets;
+        if (!(bsApi &&
+              bsApi.GetBlendShapeTargetsRel().GetTargets(&bsTargets) &&
+              !bsTargets.empty())) {
+            return false;
+        }
+        UsdSkelBlendShapeQuery q(bsApi);
+        if (!(q && q.GetNumBlendShapes() > 0)) return false;
+        bs.pointIdx = q.ComputeBlendShapePointIndices();
+        bs.offsets = q.ComputeSubShapePointOffsets();
+        bs.normalOffsets = q.ComputeSubShapeNormalOffsets();
+        for (const VtVec3fArray& no : bs.normalOffsets) {
+            if (!no.empty()) { bs.hasBlendN = true; break; }
+        }
+        if (bs.offsets.empty() && bs.normalOffsets.empty()) return false;
+        bs.query = q;
+        bs.hasBlend = true;
+        if (skinned) {
+            bs.animQuery = skelQuery.GetAnimQuery();
+            bs.mapper = skinQuery.GetBlendShapeMapper();
+            bs.useMapper = true;
+        } else {
+            UsdPrim animPrim = bsApi.GetInheritedAnimationSource();
+            if (!animPrim) {
+                for (UsdPrim a = prim; a && !animPrim; a = a.GetParent()) {
+                    UsdSkelBindingAPI api(a);
+                    if (!api) continue;
+                    UsdPrim p;
+                    if (api.GetAnimationSource(&p)) animPrim = p;
+                }
+            }
+            if (animPrim) {
+                UsdSkelAnimation anim(animPrim);
+                if (anim) {
+                    bs.animQuery = auxSkelCache.GetAnimQuery(anim);
+                    bsApi.GetBlendShapesAttr().Get(&bs.primOrder);
+                }
+            }
+        }
         return true;
     }
 
@@ -2802,6 +2961,7 @@ struct Emitter {
                              const double* knots, int knotsLen,
                              int nurbsOrder,
                              const std::vector<double>& wts,
+                             const GfVec2d* range,
                              double adaptiveTol, int adaptiveDepth,
                              long long* adaptiveSplits) {
         outP.clear();
@@ -2826,9 +2986,17 @@ struct Emitter {
                     knots[1] > knots[0] + 1e-9 &&
                     knots[knotsLen - 1] > knots[knotsLen - 2] + 1e-9;
                 const int uniquePts = periodic ? std::max(1, n - deg) : n;
-                const double u0 = knots[deg];
-                const double u1 = knots[n];
-                if (u1 > u0 + 1e-12) {
+                double domA = knots[deg];
+                double domB = knots[n];
+                if (range) {
+                    const double ra = std::max(domA, (*range)[0]);
+                    const double rb = std::min(domB, (*range)[1]);
+                    if (rb > ra + 1e-12) {
+                        domA = ra;
+                        domB = rb;
+                    }
+                }
+                if (domB > domA + 1e-12) {
                     bool any = false;
                     auto radFor = [&](int j, double frac) -> double {
                         if (periodic) {
@@ -2838,17 +3006,41 @@ struct Emitter {
                             return radiusAt(ia) * (1.0 - frac) +
                                    radiusAt(ib) * frac;
                         }
-                        return lerpR(std::min(j, n - 1),
-                                     std::min(j + 1, n - 1), frac);
+                        const int ia = std::max(0, std::min(j - deg, n - 1));
+                        const int ib = std::max(0, std::min(j - deg + 1, n - 1));
+                        return lerpR(ia, ib, frac);
                     };
-                    push(evalNurbs(poly, wts, knots, nurbsOrder, u0),
-                         radiusAt(0));
+                    // Span containing u, preferring the span that starts at an
+                    // interior knot, else the last nonzero span ending there.
+                    auto spanFor = [&](double u) -> int {
+                        int best = deg;
+                        for (int j = deg; j < n; ++j) {
+                            const double a = knots[j];
+                            const double b = knots[j + 1];
+                            if (b <= a + 1e-12) continue;
+                            if (u >= a - 1e-12 && u <= b + 1e-12) {
+                                if (u < b - 1e-12) return j;
+                                best = j;
+                            }
+                        }
+                        return best;
+                    };
+                    auto radiusAtU = [&](double u) -> double {
+                        const int j = spanFor(u);
+                        const double a = knots[j];
+                        const double b = knots[j + 1];
+                        const double frac = (b > a + 1e-12)
+                            ? (u - a) / (b - a) : 0.0;
+                        return radFor(j, frac);
+                    };
+                    push(evalNurbs(poly, wts, knots, nurbsOrder, domA),
+                         radiusAtU(domA));
                     for (int j = deg; j < n; ++j) {
                         const double a = knots[j];
                         const double b = knots[j + 1];
                         if (b <= a + 1e-12) continue;
-                        const double sa = std::max(a, u0);
-                        const double sb = std::min(b, u1);
+                        const double sa = std::max(a, domA);
+                        const double sb = std::min(b, domB);
                         if (sb <= sa + 1e-12) continue;
                         any = true;
                         auto evalSpan = [&](double t) -> GfVec3d {
@@ -2947,10 +3139,12 @@ struct Emitter {
                               const UsdSkelSkeleton& skel,
                               const UsdSkelSkinningQuery& skinQuery,
                               const UsdSkelSkeletonQuery& skelQuery,
+                              const CurveBlendState& blend,
                               bool collectStats,
                               std::vector<double>& verts,
                               std::vector<int>& fi,
-                              std::vector<int>& fc) {
+                              std::vector<int>& fc,
+                              std::vector<float>& normals) {
         UsdGeomCurves curve(prim);
         VtArray<GfVec3f> pts;
         VtArray<int> counts;
@@ -2959,6 +3153,11 @@ struct Emitter {
             return false;
         }
         if (pts.empty() || counts.empty()) return false;
+        // UsdSkel deform order: blend shapes on the base cage first, then
+        // joint skinning of the deformed control points.
+        std::vector<GfVec3d> P(pts.size());
+        for (std::size_t i = 0; i < pts.size(); ++i) P[i] = GfVec3d(pts[i]);
+        if (blend.hasBlend) blend.deformPoints(P, t);
         VtArray<GfMatrix4d> skinXforms;
         GfMatrix4d skinConv;
         if (skinned) {
@@ -2970,12 +3169,15 @@ struct Emitter {
             const GfMatrix4d mw = xc.GetLocalToWorldTransform(prim);
             const GfMatrix4d sw = xc.GetLocalToWorldTransform(skel.GetPrim());
             skinConv = sw * mw.GetInverse();
-            VtVec3fArray sp = pts;
+            VtVec3fArray sp((std::size_t)P.size());
+            for (std::size_t i = 0; i < P.size(); ++i)
+                sp[i] = GfVec3f(P[i]);
             if (!skinQuery.ComputeSkinnedPoints(skinXforms, &sp, t))
                 return false;
-            for (std::size_t i = 0; i < sp.size(); ++i)
+            for (std::size_t i = 0; i < sp.size(); ++i) {
                 sp[i] = GfVec3f(skinConv.Transform(GfVec3d(sp[i])));
-            pts = sp;
+                P[i] = GfVec3d(sp[i]);
+            }
         }
         VtArray<float> widths;
         bool haveW = false;
@@ -2988,8 +3190,6 @@ struct Emitter {
             }
         }
         if (widthsScale <= 0) widthsScale = 1.0;
-        std::vector<GfVec3d> P(pts.size());
-        for (std::size_t i = 0; i < pts.size(); ++i) P[i] = GfVec3d(pts[i]);
         std::vector<int> cnt(counts.begin(), counts.end());
         const bool perCurveWidth = haveW && (int)widths.size() == (int)cnt.size();
         auto cross = [](const GfVec3d& u, const GfVec3d& v) {
@@ -3014,6 +3214,7 @@ struct Emitter {
         verts.clear();
         fi.clear();
         fc.clear();
+        normals.clear();
         int cursor = 0;
         const int sides = std::max(3, std::min(16, envInt("NATRON_USD_CURVE_SIDES", 12)));
         const int segSamples =
@@ -3028,10 +3229,12 @@ struct Emitter {
         curveAdaptiveDepth = adaptiveDepth;
         const bool isNurbs = prim.IsA<UsdGeomNurbsCurves>();
         VtArray<double> nknots;
+        VtArray<GfVec2d> nranges;
         std::vector<int> norders;
         if (isNurbs) {
             UsdGeomNurbsCurves nc(prim);
             nc.GetKnotsAttr().Get(&nknots);
+            nc.GetRangesAttr().Get(&nranges, t);
             VtArray<int> ov;
             if (nc.GetOrderAttr().Get(&ov) && !ov.empty())
                 norders.assign(ov.begin(), ov.end());
@@ -3043,6 +3246,17 @@ struct Emitter {
             if (pb && pb.GetNormalsAttr().Get(&authoredNormals, t) &&
                 authoredNormals.size() == P.size()) {
                 haveNormals = true;
+            }
+        }
+        if (haveNormals && blend.hasBlend && blend.hasBlendN) {
+            std::vector<GfVec3d> N(P.size());
+            for (std::size_t i = 0; i < P.size(); ++i)
+                N[i] = GfVec3d(authoredNormals[i]);
+            blend.deformNormals(N, t);
+            for (std::size_t i = 0; i < N.size(); ++i) {
+                const double len = N[i].GetLength();
+                if (len > 1e-12) N[i] /= len;
+                authoredNormals[i] = GfVec3f(N[i]);
             }
         }
         if (skinned && haveNormals) {
@@ -3105,9 +3319,12 @@ struct Emitter {
                 if (off + kLen <= (int)nknots.size())
                     kPtr = &nknots[(std::size_t)off];
             }
+            const GfVec2d* rangePtr = nullptr;
+            if (isNurbs && ci < (int)nranges.size())
+                rangePtr = &nranges[(std::size_t)ci];
             long long adaptiveSplits = 0;
             sampleCurveGeometry(prim, poly, segSamples, radiusAt, samp, srad,
-                                kPtr, kLen, norder, curveW,
+                                kPtr, kLen, norder, curveW, rangePtr,
                                 adaptiveTol, adaptiveDepth, &adaptiveSplits);
             if (collectStats) {
                 curvePrims++;
@@ -3117,9 +3334,16 @@ struct Emitter {
             }
             if (samp.size() < 2) continue;
             const int base = (int)verts.size() / 3;
+            auto pushNormal = [&](const GfVec3d& n) {
+                normals.push_back((float)n[0]);
+                normals.push_back((float)n[1]);
+                normals.push_back((float)n[2]);
+            };
             if (preferRibbon) {
                 std::vector<GfVec3d> sideDir;
+                std::vector<GfVec3d> ribbonNormals;
                 sideDir.reserve(samp.size());
+                ribbonNormals.reserve(samp.size());
                 for (std::size_t pi = 0; pi < samp.size(); ++pi) {
                     const GfVec3d pt = samp[pi];
                     GfVec3d d = (pi + 1 < samp.size()) ? (samp[pi + 1] - pt)
@@ -3149,6 +3373,20 @@ struct Emitter {
                     if (sl < 1e-12) side = GfVec3d(1, 0, 0);
                     else side /= sl;
                     sideDir.push_back(side);
+                    // Ribbon face winding: width runs along `side`, length
+                    // along the tangent `d`; the shading normal follows the
+                    // geometric face normal.
+                    GfVec3d gn = cross(side, d);
+                    double gl = gn.GetLength();
+                    if (gl < 1e-12) {
+                        const GfVec3d up = (std::abs(d[1]) < 0.9) ? GfVec3d(0, 1, 0)
+                                                                  : GfVec3d(1, 0, 0);
+                        gn = cross(d, up);
+                        gl = gn.GetLength();
+                    }
+                    if (gl < 1e-12) gn = GfVec3d(0, 1, 0);
+                    else gn /= gl;
+                    ribbonNormals.push_back(gn);
                 }
                 for (std::size_t pi = 0; pi < samp.size(); ++pi) {
                     const GfVec3d& side = sideDir[pi];
@@ -3166,14 +3404,22 @@ struct Emitter {
                     fi.push_back(a0); fi.push_back(a1);
                     fi.push_back(b1); fi.push_back(b0);
                     fc.push_back(4);
+                    pushNormal(ribbonNormals[ri]);
+                    pushNormal(ribbonNormals[ri]);
+                    pushNormal(ribbonNormals[ri + 1]);
+                    pushNormal(ribbonNormals[ri + 1]);
                 }
                 if (collectStats) curveRibbons++;
             } else {
                 // Round tube with a rotation-minimizing (parallel transport)
                 // frame so the cross-section does not twist where the tangent
-                // passes near the reference up vector.
+                // passes near the reference up vector. Each vertex carries its
+                // analytic radial normal, giving smooth shading independent of
+                // the n-gon cross-section's face winding.
                 std::vector<std::vector<GfVec3d>> rings;
+                std::vector<std::vector<GfVec3d>> ringNormals;
                 rings.reserve(samp.size());
+                ringNormals.reserve(samp.size());
                 GfVec3d prevD(0, 0, 0), prevA(0, 0, 0);
                 for (std::size_t pi = 0; pi < samp.size(); ++pi) {
                     const GfVec3d pt = samp[pi];
@@ -3216,12 +3462,17 @@ struct Emitter {
                     const GfVec3d b = cross(d, a);
                     const double r = srad[pi];
                     std::vector<GfVec3d> ring;
+                    std::vector<GfVec3d> rn;
                     ring.reserve(sides);
+                    rn.reserve(sides);
                     for (int s = 0; s < sides; ++s) {
                         const double ang = 2.0 * PI * s / sides;
-                        ring.push_back(pt + (a * std::cos(ang) + b * std::sin(ang)) * r);
+                        const GfVec3d radial = a * std::cos(ang) + b * std::sin(ang);
+                        ring.push_back(pt + radial * r);
+                        rn.push_back(radial);
                     }
                     rings.push_back(std::move(ring));
+                    ringNormals.push_back(std::move(rn));
                     prevD = d;
                     prevA = a;
                 }
@@ -3242,6 +3493,10 @@ struct Emitter {
                         fi.push_back(a0); fi.push_back(a1);
                         fi.push_back(b1); fi.push_back(b0);
                         fc.push_back(4);
+                        pushNormal(ringNormals[(std::size_t)ri][(std::size_t)s]);
+                        pushNormal(ringNormals[(std::size_t)ri][(std::size_t)s2]);
+                        pushNormal(ringNormals[(std::size_t)ri + 1][(std::size_t)s2]);
+                        pushNormal(ringNormals[(std::size_t)ri + 1][(std::size_t)s]);
                     }
                 }
             }
@@ -3260,10 +3515,15 @@ struct Emitter {
             skelQuery = scache->GetSkelQuery(skel);
             if (!skinQuery.HasJointInfluences()) skinned = false;
         }
+        CurveBlendState blend;
+        setupCurveBlend(prim, skinned, skinQuery, skelQuery, blend);
+        const bool blendActive = blend.hasBlend && (bool)blend.animQuery;
         std::vector<double> verts;
         std::vector<int> fi, fc;
+        std::vector<float> normals;
         if (!buildCurveGeometryAt(prim, tc, widthsScale, skinned, skel,
-                                  skinQuery, skelQuery, true, verts, fi, fc) ||
+                                  skinQuery, skelQuery, blend, true,
+                                  verts, fi, fc, normals) ||
             fc.empty()) {
             return -1;
         }
@@ -3277,12 +3537,18 @@ struct Emitter {
         md["vertices"] = buffers.addF32(vf.data(), vf.size());
         md["faceIndices"] = buffers.addI32(fi.data(), fi.size());
         md["faceCounts"] = buffers.addI32(fc.data(), fc.size());
+        if (normals.size() == fi.size() * 3 && !normals.empty()) {
+            md["normals"] = buffers.addF32(normals.data(), normals.size());
+            md["hasNormals"] = true;
+        } else {
+            md["hasNormals"] = false;
+        }
         md["hasUVs"] = false;
         md["texCoordComponents"] = 0;
         md["hasVertexColors"] = false;
         md["vertexColorsAreMaterial"] = false;
 
-        if (skinned) {
+        if (skinned || blendActive) {
             std::vector<double> ts;
             if (stage->HasAuthoredTimeCodeRange() &&
                 stage->GetEndTimeCode() > stage->GetStartTimeCode()) {
@@ -3290,28 +3556,48 @@ struct Emitter {
                      t <= stage->GetEndTimeCode() + 0.5; t += 1.0)
                     ts.push_back(t);
             } else {
+                std::set<double> tset;
                 std::vector<double> samples;
                 UsdGeomCurves curve(prim);
-                if (curve.GetPointsAttr().GetTimeSamples(&samples) &&
-                    samples.size() >= 2)
-                    ts = samples;
+                if (curve.GetPointsAttr().GetTimeSamples(&samples))
+                    tset.insert(samples.begin(), samples.end());
+                if (blendActive) {
+                    UsdSkelBindingAPI api(prim);
+                    UsdPrim ap = api ? api.GetInheritedAnimationSource()
+                                     : UsdPrim();
+                    if (ap) {
+                        UsdSkelAnimation anim(ap);
+                        if (anim &&
+                            anim.GetBlendShapeWeightsAttr().GetTimeSamples(
+                                &samples)) {
+                            tset.insert(samples.begin(), samples.end());
+                        }
+                    }
+                }
+                if (tset.size() >= 2)
+                    ts.assign(tset.begin(), tset.end());
             }
             if (ts.size() >= 2) {
                 const double tps_ = (tps > 1e-9) ? tps : 24.0;
-                std::vector<float> flat;
+                std::vector<float> flat, flatNormals;
                 std::vector<double> times;
                 bool ok = true;
                 for (double t : ts) {
                     std::vector<double> fv;
                     std::vector<int> ffi, ffc;
+                    std::vector<float> ffn;
                     if (!buildCurveGeometryAt(prim, UsdTimeCode(t), widthsScale,
-                                              true, skel, skinQuery, skelQuery,
-                                              false, fv, ffi, ffc) ||
-                        ffi != fi || ffc != fc) {
+                                              skinned, skel, skinQuery,
+                                              skelQuery, blend, false,
+                                              fv, ffi, ffc, ffn) ||
+                        ffi != fi || ffc != fc ||
+                        ffn.size() != fi.size() * 3) {
                         ok = false;
                         break;
                     }
                     for (double x : fv) flat.push_back((float)x);
+                    flatNormals.insert(flatNormals.end(), ffn.begin(),
+                                       ffn.end());
                     times.push_back(t / tps_);
                     allAnimTimes.push_back(t / tps_);
                 }
@@ -3320,6 +3606,11 @@ struct Emitter {
                     a["times"] = json::array();
                     for (double t : times) a["times"].push_back(t);
                     a["points"] = buffers.addF32(flat.data(), flat.size());
+                    if (flatNormals.size() ==
+                        times.size() * fi.size() * 3) {
+                        a["normals"] = buffers.addF32(flatNormals.data(),
+                                                      flatNormals.size());
+                    }
                     md["anim"] = a;
                 }
             }
@@ -3758,7 +4049,76 @@ struct Emitter {
                 }
             }
         }
+
+        // Animated instance transforms: collect every authored time sample of
+        // the attribute that drives ComputeInstanceTransformsAtTime, sample
+        // the full per-prototype groups at each time, and emit frame-major
+        // N*16 transform blocks per prototype. Instance membership must stay
+        // static (one instance count per prototype at every time) because the
+        // engine keeps N instances per prototype and only animates transforms.
+        std::set<double> xformTimes;
+        {
+            UsdAttribute attrs[4] = {
+                pi.GetPositionsAttr(), pi.GetOrientationsAttr(),
+                pi.GetScalesAttr(), pi.GetProtoIndicesAttr()
+            };
+            for (const UsdAttribute& a : attrs) {
+                std::vector<double> samples;
+                if (a && a.GetTimeSamples(&samples) && !samples.empty())
+                    xformTimes.insert(samples.begin(), samples.end());
+            }
+        }
+        std::vector<double> animTimes;
+        std::vector<std::vector<float>> animGroups(protos.size());
+        bool animOk = xformTimes.size() >= 2 && okx;
+        if (animOk) {
+            const double tps_ = (tps > 1e-9) ? tps : 24.0;
+            for (double tval : xformTimes) {
+                VtArray<GfMatrix4d> xf;
+                if (!pi.ComputeInstanceTransformsAtTime(
+                        &xf, UsdTimeCode(tval), UsdTimeCode(tval),
+                        UsdGeomPointInstancer::ExcludeProtoXform)) {
+                    animOk = false;
+                    break;
+                }
+                VtIntArray pidx;
+                if (!pi.GetProtoIndicesAttr().Get(&pidx, UsdTimeCode(tval))) {
+                    animOk = false;
+                    break;
+                }
+                std::vector<std::vector<float>> tg(protos.size());
+                for (std::size_t i = 0; i < xf.size(); ++i) {
+                    if ((int)i >= (int)pidx.size()) break;
+                    const int pv = pidx[i];
+                    if (pv >= 0 && pv < (int)tg.size()) {
+                        float c[16];
+                        matColMajor(xf[i], c);
+                        for (int k = 0; k < 16; ++k) tg[pv].push_back(c[k]);
+                    }
+                }
+                for (std::size_t gi = 0; gi < protos.size(); ++gi) {
+                    if (tg[gi].size() != groups[gi].size()) {
+                        animOk = false;
+                        break;
+                    }
+                }
+                if (!animOk) break;
+                for (std::size_t gi = 0; gi < protos.size(); ++gi) {
+                    animGroups[gi].insert(animGroups[gi].end(),
+                                          tg[gi].begin(), tg[gi].end());
+                }
+                animTimes.push_back(tval / tps_);
+            }
+        }
+        if (animOk) {
+            for (double tval : animTimes) allAnimTimes.push_back(tval);
+        }
+
         json protoRecords = json::array();
+        json animTimesJson = json::array();
+        if (animOk) {
+            for (double tval : animTimes) animTimesJson.push_back(tval);
+        }
         for (std::size_t gi = 0; gi < protos.size(); ++gi) {
             json e;
             e["path"] = protos[gi].path;
@@ -3774,6 +4134,15 @@ struct Emitter {
             }
             if (!groups[gi].empty())
                 e["transforms"] = buffers.addF32(groups[gi].data(), groups[gi].size());
+            if (animOk && !groups[gi].empty() &&
+                animGroups[gi].size() ==
+                    animTimes.size() * groups[gi].size()) {
+                json a;
+                a["times"] = animTimesJson;
+                a["transforms"] = buffers.addF32(animGroups[gi].data(),
+                                                 animGroups[gi].size());
+                e["anim"] = a;
+            }
             protoRecords.push_back(e);
         }
         json inst;
@@ -3969,7 +4338,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.16.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.17.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
@@ -4100,7 +4469,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.16.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.17.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;

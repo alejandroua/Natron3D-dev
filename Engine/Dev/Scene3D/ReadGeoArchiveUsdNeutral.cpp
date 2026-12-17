@@ -1173,6 +1173,11 @@ parseUsdNeutralArchive(const unsigned char* fileData, std::size_t fileSize,
                         }
                     }
                     proto.restTransforms = getF32(jp, "transforms", bin);
+                    if (jp.contains("anim") && jp["anim"].is_object()) {
+                        const json& ja = jp["anim"];
+                        fillTimes(ja, proto.animTimes);
+                        proto.animTransforms = getF32(ja, "transforms", bin);
+                    }
                     inst.prototypes.push_back(proto);
                 }
             }
@@ -1614,6 +1619,45 @@ evaluateUsdNeutralArchiveFrame(const GeoArchiveResult& data, double srcTime,
         }
         bumpMeshVersion(*dm);
         out.deformed[m] = dm;
+    }
+
+    // Animated PointInstancer transforms: per prototype, its N instance
+    // matrices are stored as per-time blocks (N*16 floats each). Concatenate
+    // prototypes in order so consumers can replace each prototype's
+    // restTransforms from the same slice offsets.
+    out.instancerTransforms.assign(data.instancers.size(),
+                                   std::vector<float>());
+    for (std::size_t ii = 0; ii < data.instancers.size(); ++ii) {
+        const GeoArchiveInstancerData& inst = data.instancers[ii];
+        bool anyAnim = false;
+        std::size_t totalFloats = 0;
+        for (const GeoArchiveInstancerPrototype& proto : inst.prototypes) {
+            totalFloats += proto.restTransforms.size();
+            if (!proto.restTransforms.empty() && !proto.animTimes.empty() &&
+                proto.animTransforms.size() ==
+                    proto.animTimes.size() * proto.restTransforms.size()) {
+                anyAnim = true;
+            }
+        }
+        if (!anyAnim) continue;
+        std::vector<float>& full = out.instancerTransforms[ii];
+        full.resize(totalFloats);
+        std::size_t off = 0;
+        for (const GeoArchiveInstancerPrototype& proto : inst.prototypes) {
+            const std::size_t len = proto.restTransforms.size();
+            if (len == 0) continue;
+            const bool animated = !proto.animTimes.empty() &&
+                proto.animTransforms.size() ==
+                    proto.animTimes.size() * len;
+            if (animated) {
+                sampleTrack(proto.animTimes, proto.animTransforms,
+                            (int)len, target, &full[off]);
+            } else {
+                std::memcpy(&full[off], proto.restTransforms.data(),
+                            len * sizeof(float));
+            }
+            off += len;
+        }
     }
     return true;
 }

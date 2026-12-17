@@ -146,6 +146,14 @@ public:
     virtual bool getInstancerAt(int idx, GeoArchiveInstancerData& out) const
     { (void)idx; (void)out; return false; }
 
+    /** @brief Fill the instancer record for visible entry `idx` at `time`.
+     *  Prototype `restTransforms` are replaced by the evaluated per-frame
+     *  instance transforms when the archive carries animated PointInstancer
+     *  transforms; static archives behave like getInstancerAt(). */
+    virtual bool getInstancerAtTime(int idx, double time,
+                                    GeoArchiveInstancerData& out) const
+    { (void)time; return getInstancerAt(idx, out); }
+
     /** @brief Fetch a mesh by its ARCHIVE MESH INDEX (not entry index) — used
      *  for instancer prototypes, which have no owning node entry. Returns the
      *  persistent rest/evaluated payload (same address across calls) or null.

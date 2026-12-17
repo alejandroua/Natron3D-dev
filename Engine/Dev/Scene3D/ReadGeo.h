@@ -207,6 +207,8 @@ public:
     MaterialProvider* getEntryMaterialProvider(int idx) const OVERRIDE;
     bool isInstancerAt(int idx) const OVERRIDE;
     bool getInstancerAt(int idx, GeoArchiveInstancerData& out) const OVERRIDE;
+    bool getInstancerAtTime(int idx, double time,
+                            GeoArchiveInstancerData& out) const OVERRIDE;
     MeshDataPtr getMeshDataByMeshIndex(int meshIndex, double time = -1.0) const OVERRIDE;
     MaterialProvider* getMeshMaterialProviderByMeshIndex(int meshIndex) const OVERRIDE;
     /** @brief Per-face file materials of the single-mode MERGED mesh

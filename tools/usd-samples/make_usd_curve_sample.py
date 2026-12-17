@@ -16,6 +16,10 @@ Writes (into the local asset directory):
   profile can be checked.
 * `usd_subdiv_cube.usda` - one catmullClark cube (6 quads). With the default
   level 1 the helper must emit the 26-vert / 24-face refined cage.
+* `usd_skel_curve_morph.usda` - a SkelRoot with an animated blend shape
+  (`Bulge` with inbetween `Mid`, sparse pointIndices, point + normal offsets)
+  driven over frames 1..11, applied to a non-skinned morph curve, a skinned
+  morph curve, and a normals-backed ribbon (helper 0.17.0 curve blend shapes).
 """
 
 import os
@@ -96,6 +100,21 @@ def build_curves():
     nur.CreateKnotsAttr().Set(Vt.DoubleArray([0, 0, 0, 1, 2, 2, 2]))
     nur.CreateWidthsAttr().Set(Vt.FloatArray([0.1] * 4))
     UsdShade.MaterialBindingAPI.Apply(nur.GetPrim()).Bind(mat)
+
+    # Quadratic NURBS with an authored `ranges` narrowing the valid domain to
+    # [0.5, 1.5] (clipping both spans) and per-point widths, so the helper must
+    # start at eval(0.5) with the width interpolated inside the first clipped
+    # span rather than at control point 0's radius.
+    rang = UsdGeom.NurbsCurves.Define(stage, "/CurveScene/NurbsRanged")
+    rang.CreatePointsAttr().Set(Vt.Vec3fArray(
+        [Gf.Vec3f(0, 0, 7), Gf.Vec3f(1, 1, 7),
+         Gf.Vec3f(2, 1, 7), Gf.Vec3f(3, 0, 7)]))
+    rang.CreateCurveVertexCountsAttr().Set(Vt.IntArray([4]))
+    rang.CreateOrderAttr().Set(Vt.IntArray([3]))
+    rang.CreateKnotsAttr().Set(Vt.DoubleArray([0, 0, 0, 1, 2, 2, 2]))
+    rang.CreateRangesAttr().Set(Vt.Vec2dArray([Gf.Vec2d(0.5, 1.5)]))
+    rang.CreateWidthsAttr().Set(Vt.FloatArray([0.1, 0.3, 0.5, 0.1]))
+    UsdShade.MaterialBindingAPI.Apply(rang.GetPrim()).Bind(mat)
 
     # Rational quadratic NURBS circle: control points on the unit square with
     # the standard 1/sqrt(2) corner weights. With the weights honoured the
@@ -263,10 +282,112 @@ def build_skinned_curves():
     print("wrote", path)
 
 
+def build_blended_curves():
+    stage, path = scene("usd_skel_curve_morph.usda", UsdGeom.Tokens.y)
+    stage.SetStartTimeCode(1)
+    stage.SetEndTimeCode(11)
+    stage.SetTimeCodesPerSecond(24)
+    root = UsdGeom.Xform.Define(stage, "/CurveMorphScene")
+    stage.SetDefaultPrim(root.GetPrim())
+    rootPrim = root.GetPrim()
+    rootPrim.SetTypeName("SkelRoot")
+    rootApi = UsdSkel.BindingAPI.Apply(rootPrim)
+
+    skel = UsdSkel.Skeleton.Define(stage, "/CurveMorphScene/Skel")
+    joints = Vt.TokenArray(["Root", "Tip"])
+    skel.CreateJointsAttr().Set(joints)
+    bind = Vt.Matrix4dArray([Gf.Matrix4d(1),
+                             Gf.Matrix4d(1).SetTranslate(Gf.Vec3d(0, 1, 0))])
+    skel.CreateBindTransformsAttr().Set(bind)
+    skel.CreateRestTransformsAttr().Set(bind)
+    rootApi.CreateSkeletonRel().SetTargets([Sdf.Path("/CurveMorphScene/Skel")])
+
+    anim = UsdSkel.Animation.Define(stage, "/CurveMorphScene/Anim")
+    anim.CreateJointsAttr().Set(joints)
+    tr = anim.CreateTranslationsAttr()
+    rot = anim.CreateRotationsAttr()
+    sc = anim.CreateScalesAttr()
+    q0 = Gf.Quatf(1.0, Gf.Vec3f(0, 0, 0))
+    for t in (1, 11):
+        tr.Set(Vt.Vec3fArray([Gf.Vec3f(0, 0, 0), Gf.Vec3f(0, 1, 0)]), t)
+        sc.Set(Vt.Vec3fArray([Gf.Vec3f(1, 1, 1), Gf.Vec3f(1, 1, 1)]), t)
+        rot.Set(Vt.QuatfArray([q0, q0]), t)
+    anim.CreateBlendShapesAttr().Set(Vt.TokenArray(["Bulge"]))
+    bw = anim.CreateBlendShapeWeightsAttr()
+    bw.Set(Vt.FloatArray([0.0]), 1)
+    bw.Set(Vt.FloatArray([1.0]), 11)
+    skelApi = UsdSkel.BindingAPI.Apply(skel.GetPrim())
+    skelApi.CreateAnimationSourceRel().SetTargets(
+        [Sdf.Path("/CurveMorphScene/Anim")])
+    rootApi.CreateAnimationSourceRel().SetTargets(
+        [Sdf.Path("/CurveMorphScene/Anim")])
+
+    # Bulge moves control point 1 by +X. The Mid inbetween at weight 0.5 uses a
+    # non-linear 0.2 offset, so a weight of 0.5 selects 0.2 (not 0.5) at the
+    # frame midpoint - proving the inbetween offsets are consumed. The normal
+    # offsets tilt the authored ribbon normality on the same point.
+    bs = UsdSkel.BlendShape.Define(stage, "/CurveMorphScene/Bulge")
+    bs.CreatePointIndicesAttr().Set(Vt.IntArray([1]))
+    bs.CreateOffsetsAttr().Set(Vt.Vec3fArray([Gf.Vec3f(1.0, 0.0, 0.0)]))
+    bs.CreateNormalOffsetsAttr().Set(Vt.Vec3fArray([Gf.Vec3f(1.0, 0.0, 0.0)]))
+    mid = bs.CreateInbetween("Mid")
+    mid.SetWeight(0.5)
+    mid.SetOffsets(Vt.Vec3fArray([Gf.Vec3f(0.2, 0.0, 0.0)]))
+    mid.SetNormalOffsets(Vt.Vec3fArray([Gf.Vec3f(0.2, 0.0, 0.0)]))
+
+    def bind_blend(c):
+        api = UsdSkel.BindingAPI.Apply(c.GetPrim())
+        api.CreateBlendShapesAttr().Set(Vt.TokenArray(["Bulge"]))
+        api.CreateBlendShapeTargetsRel().SetTargets(
+            [Sdf.Path("/CurveMorphScene/Bulge")])
+        return api
+
+    # Non-skinned morph curve (blend shapes without joint influences).
+    mc = basis_curve(stage, "/CurveMorphScene/MorphCurve",
+                     [(0, 0, 0), (0, 1, 0), (0, 2, 0)],
+                     [0.2] * 3,
+                     UsdGeom.Tokens.linear, UsdGeom.Tokens.bezier,
+                     UsdGeom.Tokens.nonperiodic)
+    bind_blend(mc)
+
+    # Skinned morph curve: joint influences all on Root (identity pose) so the
+    # observed deformation is purely the blend shape applied before skinning.
+    scv = basis_curve(stage, "/CurveMorphScene/SkinnedMorphCurve",
+                      [(5, 0, 0), (5, 1, 0), (5, 2, 0)],
+                      [0.2] * 3,
+                      UsdGeom.Tokens.linear, UsdGeom.Tokens.bezier,
+                      UsdGeom.Tokens.nonperiodic)
+    api = UsdGeom.PrimvarsAPI(scv.GetPrim())
+    ji = api.CreatePrimvar("skel:jointIndices", Sdf.ValueTypeNames.IntArray,
+                           UsdGeom.Tokens.vertex)
+    ji.Set(Vt.IntArray([0, 0, 0]))
+    ji.SetElementSize(1)
+    jw = api.CreatePrimvar("skel:jointWeights", Sdf.ValueTypeNames.FloatArray,
+                           UsdGeom.Tokens.vertex)
+    jw.Set(Vt.FloatArray([1.0, 1.0, 1.0]))
+    jw.SetElementSize(1)
+    scApi = bind_blend(scv)
+    scApi.CreateSkeletonRel().SetTargets([Sdf.Path("/CurveMorphScene/Skel")])
+
+    # Non-skinned normals-backed ribbon: blends the authored normal on point 1.
+    mr = basis_curve(stage, "/CurveMorphScene/MorphRibbon",
+                     [(10, 0, 0), (10, 1, 0), (10, 2, 0)],
+                     [0.2] * 3,
+                     UsdGeom.Tokens.linear, UsdGeom.Tokens.bezier,
+                     UsdGeom.Tokens.nonperiodic)
+    mr.CreateNormalsAttr().Set(Vt.Vec3fArray([Gf.Vec3f(0, 0, 1)] * 3))
+    mr.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
+    bind_blend(mr)
+
+    stage.GetRootLayer().Save()
+    print("wrote", path)
+
+
 def main():
     build_curves()
     build_subdiv()
     build_skinned_curves()
+    build_blended_curves()
     return 0
 
 
