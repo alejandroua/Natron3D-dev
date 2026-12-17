@@ -1064,6 +1064,116 @@ struct Emitter {
                 }
                 return false;
             };
+            // Constant-only shader graph folding (helper 0.20.0): common
+            // arithmetic nodes with no texture/primvar dependency are reduced
+            // to a constant RGBA value so they can feed UsdPreviewSurface
+            // inputs even when authored as a node network.
+            std::function<bool(UsdShadeInput, float[4], int)> evalConst;
+            evalConst = [&](UsdShadeInput in, float out[4], int depth) -> bool {
+                if (!in || depth > 16) return false;
+                UsdShadeShader src;
+                TfToken outName;
+                if (!connectedShader(in, src, outName)) {
+                    const float zero[4] = {0.f, 0.f, 0.f, 0.f};
+                    return readVec4(in, zero, out);
+                }
+                TfToken id;
+                if (!src.GetIdAttr().Get(&id)) return false;
+                const std::string idl = lowerCopy(id.GetString());
+                struct Operand {
+                    std::string name;
+                    float v[4];
+                };
+                std::vector<Operand> ops;
+                for (UsdShadeInput ci : src.GetInputs()) {
+                    float v[4] = {0.f, 0.f, 0.f, 0.f};
+                    const bool conn = hasConnection(ci);
+                    if (conn) {
+                        if (!evalConst(ci, v, depth + 1)) return false;
+                    } else {
+                        const float zero[4] = {0.f, 0.f, 0.f, 0.f};
+                        if (!readVec4(ci, zero, v)) return false;
+                    }
+                    Operand op;
+                    op.name = lowerCopy(ci.GetBaseName().GetString());
+                    for (int c = 0; c < 4; ++c) op.v[c] = v[c];
+                    ops.push_back(op);
+                }
+                if (ops.size() < 2) return false;
+                std::sort(ops.begin(), ops.end(),
+                          [](const Operand& a, const Operand& b) {
+                              return a.name < b.name;
+                          });
+                if (idl.find("multiply") != std::string::npos) {
+                    for (int c = 0; c < 4; ++c) out[c] = 1.f;
+                    for (const Operand& o : ops)
+                        for (int c = 0; c < 4; ++c) out[c] *= o.v[c];
+                    return true;
+                }
+                if (idl.find("divide") != std::string::npos) {
+                    for (int c = 0; c < 4; ++c) out[c] = ops[0].v[c];
+                    for (std::size_t k = 1; k < ops.size(); ++k)
+                        for (int c = 0; c < 4; ++c) {
+                            if (std::abs(ops[k].v[c]) < 1e-20f) return false;
+                            out[c] /= ops[k].v[c];
+                        }
+                    return true;
+                }
+                if (idl.find("subtract") != std::string::npos ||
+                    idl.find("sub_") != std::string::npos) {
+                    for (int c = 0; c < 4; ++c) out[c] = ops[0].v[c];
+                    for (std::size_t k = 1; k < ops.size(); ++k)
+                        for (int c = 0; c < 4; ++c) out[c] -= ops[k].v[c];
+                    return true;
+                }
+                if (idl.find("add") != std::string::npos) {
+                    for (int c = 0; c < 4; ++c) out[c] = 0.f;
+                    for (const Operand& o : ops)
+                        for (int c = 0; c < 4; ++c) out[c] += o.v[c];
+                    return true;
+                }
+                if (idl.find("mix") != std::string::npos ||
+                    idl.find("lerp") != std::string::npos) {
+                    if (ops.size() < 3) return false;
+                    int facIdx = -1;
+                    for (std::size_t k = 0; k < ops.size(); ++k) {
+                        if (ops[k].name.find("fac") != std::string::npos ||
+                            ops[k].name == "mix" || ops[k].name == "alpha" ||
+                            ops[k].name == "t") {
+                            facIdx = (int)k;
+                            break;
+                        }
+                    }
+                    if (facIdx < 0) facIdx = (int)ops.size() - 1;
+                    int aIdx = -1, bIdx = -1;
+                    for (std::size_t k = 0; k < ops.size(); ++k) {
+                        if ((int)k == facIdx) continue;
+                        if (aIdx < 0) aIdx = (int)k;
+                        else if (bIdx < 0) bIdx = (int)k;
+                    }
+                    if (aIdx < 0 || bIdx < 0) return false;
+                    for (int c = 0; c < 4; ++c) {
+                        const float f = ops[(std::size_t)facIdx].v[c];
+                        out[c] = ops[(std::size_t)aIdx].v[c] * (1.f - f) +
+                                 ops[(std::size_t)bIdx].v[c] * f;
+                    }
+                    return true;
+                }
+                return false;
+            };
+            auto constVec = [&](UsdShadeInput in, float out[3], int depth = 0) -> bool {
+                float v[4] = {0.f, 0.f, 0.f, 0.f};
+                if (!evalConst(in, v, depth)) return false;
+                out[0] = v[0]; out[1] = v[1]; out[2] = v[2];
+                return true;
+            };
+            auto constScalar = [&](UsdShadeInput in, double& out, int depth = 0) -> bool {
+                float v[4] = {0.f, 0.f, 0.f, 0.f};
+                if (!evalConst(in, v, depth)) return false;
+                out = (double)v[0];
+                return true;
+            };
+
             struct TexRef {
                 std::string path;
                 int channel = -1;   // scalar output: texture channel (-1 = color)
@@ -1380,6 +1490,12 @@ struct Emitter {
                         storeUV("diffuse", uvSet, uvXf);
                         storeFx("diffuse", fx);
                         diffuseHandled = true;
+                    } else {
+                        float cc[3];
+                        if (constVec(diffuse, cc)) {
+                            m["baseColor"] = json::array({cc[0], cc[1], cc[2]});
+                            diffuseHandled = true;
+                        }
                     }
                 }
             }
@@ -1410,7 +1526,7 @@ struct Emitter {
                 storeUV("metallicRoughness", uvSet, uvXf);
                 storeFx("roughness", fx);
                 mrUVStored = true;
-            } else if (getFloat("roughness", d)) {
+            } else if (constScalar(rough, d) || getFloat("roughness", d)) {
                 m["roughness"] = d;
             }
             UsdShadeInput metal = shader.GetInput(TfToken("metallic"));
@@ -1422,10 +1538,14 @@ struct Emitter {
                 m["metallicMapChannel"] = (ch >= 0) ? ch : 2;
                 storeFx("metallic", fx);
                 if (!mrUVStored) storeUV("metallicRoughness", uvSet, uvXf);
-            } else if (getFloat("metallic", d)) {
+            } else if (constScalar(metal, d) || getFloat("metallic", d)) {
                 m["metallic"] = d;
             }
-            if (getFloat("specular", d)) m["specular"] = d;
+            {
+                UsdShadeInput specScalar = shader.GetInput(TfToken("specular"));
+                if (constScalar(specScalar, d) || getFloat("specular", d))
+                    m["specular"] = d;
+            }
             {
                 // UsdPreviewSurface specularColor (color3, specular workflow):
                 // either a texture (mapped to Cycles' Specular Tint color, as
@@ -1441,15 +1561,20 @@ struct Emitter {
                         storeFx("specularTint", fx);
                     } else {
                         float sc[3];
-                        if (getVec3("specularColor", sc)) {
+                        if (constVec(specIn, sc) ||
+                            getVec3("specularColor", sc)) {
                             m["specularTint"] = json::array({sc[0], sc[1], sc[2]});
-                        } else if (getFloat("specularColor", d)) {
+                        } else if (constScalar(specIn, d) ||
+                                   getFloat("specularColor", d)) {
                             m["specularTint"] = json::array({d, d, d});
                         }
                     }
                 }
             }
-            if (getFloat("ior", d)) m["ior"] = d;
+            {
+                UsdShadeInput iorIn = shader.GetInput(TfToken("ior"));
+                if (constScalar(iorIn, d) || getFloat("ior", d)) m["ior"] = d;
+            }
             UsdShadeInput opacity = shader.GetInput(TfToken("opacity"));
             uvSet.clear();
             uvXf = json();
@@ -1458,12 +1583,12 @@ struct Emitter {
                 m["opacityMapPath"] = p;
                 storeUV("opacity", uvSet, uvXf);
                 storeFx("opacity", fx);
-            } else if (getFloat("opacity", d)) {
+            } else if (constScalar(opacity, d) || getFloat("opacity", d)) {
                 m["opacity"] = d;
             }
             float c[3];
             UsdShadeInput emisIn = shader.GetInput(TfToken("emissiveColor"));
-            if (getVec3("emissiveColor", c)) {
+            if (constVec(emisIn, c) || getVec3("emissiveColor", c)) {
                 m["emission"] = json::array({c[0], c[1], c[2]});
                 if (c[0] > 0.0f || c[1] > 0.0f || c[2] > 0.0f) m["emissionStrength"] = 1.0;
             } else {
@@ -4405,7 +4530,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.19.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.20.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
@@ -4536,7 +4661,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.19.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.20.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;

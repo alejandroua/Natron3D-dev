@@ -178,7 +178,9 @@ Mirrors `GeoImportMaterial` (see `ReadGeoImport.h`): `present`, `name`,
 `metallicRoughnessMapPath`, `roughnessMapChannel`, `metallicMapChannel`,
 `normalMapPath`, `displacementMapPath`, `displacementScale`,
 `displacementMidlevel`, `displacementMethod`, `baseColorFromVertexColor`,
-`ormMetallicEnabled`.
+`ormMetallicEnabled`. Constant-only arithmetic shader networks feeding
+UsdPreviewSurface inputs are evaluated by the helper and baked into these
+scalar/color fields (helper 0.20.0); archive schema is unchanged.
 
 Deeper-UsdShade fields (native helper 0.6.0, optional):
 

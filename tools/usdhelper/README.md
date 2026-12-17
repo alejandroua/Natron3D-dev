@@ -105,7 +105,7 @@ and from `ReadGeo`. Like Blender, `usd_ms.dll` still imports `python314.dll`
 `usdhelper_native.exe`, `usd_ms.dll`, `python314.dll`, `tbb*`, `msvcp140` and the
 `pxr/pluginfo` resources â€” but no `python.exe`/script is used.
 
-Native coverage (v0.19.0): hierarchy, transforms, materials, UVs/vertex colors,
+Native coverage (v0.20.0): hierarchy, transforms, materials, UVs/vertex colors,
 cameras, lights, **Catmull-Clark subdivision**, **curves** (BasisCurves linear
 polylines plus cubic Bezier / B-spline / Catmull-Rom evaluation, periodic wrap,
 per-point/per-curve widths; **rational + non-rational NURBS** via de Boor,
@@ -217,9 +217,11 @@ The `--report` JSON records `curvePrims`, `curveControlPoints`,
   `displacement` height textures map their `UsdUVTexture` scale/bias to the
   Cycles Displacement node Scale/Midlevel (`avg(scale)`, `-avg(bias)/avg(scale)`)
   with displacement method **Both** (move + bump), like Blender's USD reader.
-  Remaining: arbitrary arithmetic shader networks and Combine over several
-  textures; legacy Material3D specular/transmission maps stay on the standard
-  UV channel.
+  Helper 0.20.0 evaluates constant-only arithmetic shader networks
+  (`multiply`/`divide`/`subtract`/`add`/`mix`/`lerp`, scalar or color3) feeding
+  any UsdPreviewSurface input and folds them into scalar/color material fields.
+  Remaining: arithmetic over textures and Combine over several textures;
+  legacy Material3D specular/transmission maps stay on the standard UV channel.
 - Authored normals (helper 0.12.0, animated/skinned 0.13.0, blend-shape
   offsets 0.14.0): `UsdGeomPointBased.normals` (`vertex`, `faceVarying`,
   `uniform`, `constant`) are emitted per face corner as `meshes[].normals`

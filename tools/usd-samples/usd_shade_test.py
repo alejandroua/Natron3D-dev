@@ -464,6 +464,29 @@ def main():
                     if mt.get("specularTintMapPath"):
                         fail("MatTint should have no specularTint map")
 
+                    if "MatMath" in p_by_name:
+                        _, mm = p_by_name["MatMath"]
+                        def near_list(label, got, want, tol=1e-4):
+                            if not isinstance(got, list) or len(got) != len(want) or \
+                                    max(abs(float(got[i]) - want[i])
+                                        for i in range(len(want))) > tol:
+                                fail("%s=%r != %r" % (label, got, want))
+                        near_list("MatMath baseColor", mm.get("baseColor"),
+                                  [0.3, 0.3, 0.4])
+                        near_list("MatMath specularTint", mm.get("specularTint"),
+                                  [0.4, 0.4, 0.3])
+                        near_list("MatMath emission", mm.get("emission"),
+                                  [0.2, 0.1, 0.05])
+                        if abs(float(mm.get("roughness", -1)) - 0.3) > 1e-4:
+                            fail("MatMath roughness=%r != 0.3" % mm.get("roughness"))
+                        if abs(float(mm.get("metallic", -1)) - 0.3) > 1e-4:
+                            fail("MatMath metallic=%r != 0.3" % mm.get("metallic"))
+                        if abs(float(mm.get("emissionStrength", -1)) - 1.0) > 1e-4:
+                            fail("MatMath emissionStrength=%r != 1.0"
+                                 % mm.get("emissionStrength"))
+                    else:
+                        fail("expected material MatMath, got %r" % sorted(p_by_name))
+
     geo1, info1 = load_geo(path, "single", True)
     if "| USD" not in info1:
         fail("single-mesh parse failed: %r" % info1)

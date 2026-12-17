@@ -348,6 +348,58 @@ def build_pbr_polish(path, tex_rel):
     UsdShade.MaterialBindingAPI.Apply(
         stage.GetPrimAtPath("/PolishScene/ConstantTintCube")).Bind(mat_t)
 
+    # Constant arithmetic networks folded into material constants (helper 0.20.0).
+    cube(stage, "/PolishScene/MathCube", 6.0, uv_sets={"st": st_plain})
+    mat_m, sh_m = surface_material(
+        stage, "/PolishScene/Materials/MatMath", 0.5)
+
+    def math_node(name, node_id, inputs, out_type):
+        sh = UsdShade.Shader.Define(
+            stage, "/PolishScene/Materials/MatMath/" + name)
+        sh.CreateIdAttr(node_id)
+        for iname, (vtype, val) in inputs.items():
+            sh.CreateInput(iname, vtype).Set(val)
+        sh.CreateOutput("out", out_type)
+        return sh
+
+    # diffuseColor = add(color3(0.1,0.2,0.3), color3(0.2,0.1,0.1))
+    dadd = math_node("DiffAdd", "ND_add_color3", {
+        "in1": (Sdf.ValueTypeNames.Color3f, Gf.Vec3f(0.1, 0.2, 0.3)),
+        "in2": (Sdf.ValueTypeNames.Color3f, Gf.Vec3f(0.2, 0.1, 0.1)),
+    }, Sdf.ValueTypeNames.Color3f)
+    sh_m.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f) \
+        .ConnectToSource(dadd.ConnectableAPI(), "out")
+    # roughness = multiply(0.25, 1.2) = 0.3
+    rmul = math_node("RoughMul", "ND_multiply_float", {
+        "in1": (Sdf.ValueTypeNames.Float, 0.25),
+        "in2": (Sdf.ValueTypeNames.Float, 1.2),
+    }, Sdf.ValueTypeNames.Float)
+    sh_m.CreateInput("roughness", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(rmul.ConnectableAPI(), "out")
+    # metallic = add(0.1, 0.2) = 0.3
+    madd = math_node("MetalAdd", "ND_add_float", {
+        "in1": (Sdf.ValueTypeNames.Float, 0.1),
+        "in2": (Sdf.ValueTypeNames.Float, 0.2),
+    }, Sdf.ValueTypeNames.Float)
+    sh_m.CreateInput("metallic", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(madd.ConnectableAPI(), "out")
+    # specularColor = multiply((0.2,0.4,0.6), (2,1,0.5)) = (0.4,0.4,0.3)
+    smul = math_node("SpecMul", "ND_multiply_color3", {
+        "in1": (Sdf.ValueTypeNames.Color3f, Gf.Vec3f(0.2, 0.4, 0.6)),
+        "in2": (Sdf.ValueTypeNames.Color3f, Gf.Vec3f(2.0, 1.0, 0.5)),
+    }, Sdf.ValueTypeNames.Color3f)
+    sh_m.CreateInput("specularColor", Sdf.ValueTypeNames.Color3f) \
+        .ConnectToSource(smul.ConnectableAPI(), "out")
+    # emissiveColor = multiply((1,0.5,0.25), 0.2) = (0.2,0.1,0.05)
+    emul = math_node("EmisMul", "ND_multiply_color3", {
+        "in1": (Sdf.ValueTypeNames.Color3f, Gf.Vec3f(1.0, 0.5, 0.25)),
+        "in2": (Sdf.ValueTypeNames.Float, 0.2),
+    }, Sdf.ValueTypeNames.Color3f)
+    sh_m.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f) \
+        .ConnectToSource(emul.ConnectableAPI(), "out")
+    UsdShade.MaterialBindingAPI.Apply(
+        stage.GetPrimAtPath("/PolishScene/MathCube")).Bind(mat_m)
+
     stage.GetRootLayer().Save()
     print("wrote", path)
 

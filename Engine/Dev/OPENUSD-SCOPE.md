@@ -441,10 +441,13 @@ texture FX through `MaterialProvider` / `CyclesRenderer`.
   maps to Cycles' Specular Tint color, and `displacement` height textures map
   to Cycles Displacement with texture scale/bias folded into Scale/Midlevel and
   method Both (matching Blender's USD importer). See §11.15.
-- **Remaining**: general PreviewSurface shader networks beyond
-  texture -> (`Separate`/`Combine`) -> input (arithmetic nodes, multi-texture
-  Combines); `Material3D` has no per-map layer or FX knobs (Cycles is the
-  fidelity target; viewport/Scanline do not sample file textures).
+- **Constant networks (helper 0.20.0)**: `multiply`/`divide`/`subtract`/`add`/
+  `mix`/`lerp` arithmetic networks over constants (scalar or color3) feeding
+  UsdPreviewSurface inputs are evaluated and folded into the material's fields
+  (§11.17).
+- **Remaining**: arithmetic over textures and multi-texture `Combine`; general
+  PreviewSurface shader networks; `Material3D` per-map layer/FX knobs (Cycles
+  is the fidelity target; viewport/Scanline do not sample file textures).
 
 ### 11.4 Subdivision surfaces + NURBS/curve fidelity
 
@@ -866,6 +869,26 @@ DONE (helper `usdhelper_native 0.19.0`).
 - **Remaining instancer items**: preserved `instanceable` and IES light
   profiles (deferred), plus viewport's static `getInstancerAt` path (viewport
   does not evaluate per-frame instancer transforms/membership).
+
+### 11.17 Deeper UsdShade: constant arithmetic networks (helper 0.20.0)
+
+DONE (helper `usdhelper_native 0.20.0`).
+
+- **Helper**: `evalConst` folds constant-only UsdShade math nodes
+  (`multiply`, `divide`, `subtract`, `add`, `mix`/`lerp` scalar/color3) feeding
+  UsdPreviewSurface inputs (diffuseColor, roughness, metallic, specular,
+  specularColor, ior, opacity, emissiveColor). Values resolved through
+  `UsdShadeInput::Get`/`readVec4`; no archive schema change needed because the
+  result is a constant material field.
+- **Fixture / test**: `usd_pbr_polish.usda` adds `MathCube`/`MatMath` with
+  constant add/multiply networks for diffuseColor `[0.3,0.3,0.4]`, roughness
+  0.3, metallic 0.3, specularTint `[0.4,0.4,0.3]`, emission
+  `[0.2,0.1,0.05]`; `usd_shade_test.py` checks all folded values. All USD
+  suites + `07-verify` DONE_OK.
+- **Remaining**: arithmetic nodes combining textures (e.g. texture * texture
+  or texture + constant beyond affine scale/bias) and multi-texture `Combine`
+  still require a richer per-map expression representation in the archive and
+  Cycles graph builder.
 
 ### Verification harness
 
