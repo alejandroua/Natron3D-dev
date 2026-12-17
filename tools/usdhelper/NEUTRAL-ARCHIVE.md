@@ -155,7 +155,10 @@ so the archive has no joint palette or engine-side skinning. A skinned mesh with
 no authored animation keeps its rest/bind pose in `vertices` only. With
 subdivision enabled the native helper applies blend -> subdivide -> skin; the
 Python parity helper deforms the cage and then subdivides (skin-then-subdivide),
-which is a documented approximation.
+which is a documented approximation. On curves the helper applies joint skinning
+to the control points before basis evaluation (and skins authored ribbon
+normals) and emits the result as per-frame `anim.points`; blend shapes on curves
+are not applied.
 
 ### materials[]
 
@@ -281,6 +284,8 @@ animated instancer transforms, inbetween shapes' non-point channels. Native
 curves evaluate their basis (linear, cubic Bezier/B-spline/Catmull-Rom, periodic
 wrap, non-rational NURBS via de Boor) into `NATRON_USD_CURVE_SIDES`-sided tubes
 (default 12) with `NATRON_USD_CURVE_SEGMENTS` samples per cubic span; widths
-interpolate linearly along each span; deeper `UsdShade` deferred. See
-`Engine/Dev/OPENUSD-SCOPE.md`.
+interpolate linearly along each span; skinned curves bake joint skinning of the
+control points (and authored ribbon normals) into per-frame `anim.points` with
+the same flat F32 layout as mesh point tracks (blend shapes on curves are not
+applied); deeper `UsdShade` deferred. See `Engine/Dev/OPENUSD-SCOPE.md`.
 

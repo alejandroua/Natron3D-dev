@@ -373,8 +373,9 @@ skips the skeletal animation). `humanfemale_walk` is therefore `parity:
 "exclude"` in the render harness, and `humanfemale` (whose harness beauty has
 always rendered near-black) is `parity: "geometry"` (depth/silhouette only).
 
-Remaining limits: blend-shape normal offsets and inbetween non-point channels
-are not consumed; skinned curves are tessellated but not skinned.
+Remaining limits: inbetween non-point channels are not consumed; blend shapes
+on curves are not applied (skinned curves bake joint skinning and per-frame
+`anim.points` — helper 0.15.0, §11.12).
 
 
 ### 11.2 GeomSubset multi-material splits
@@ -473,8 +474,10 @@ were imported as coarse polylines.
   PSNR 41.02 -> 38.51 (brighter curves redistribute local pixels), rig IoU
   0.909/0.952/0.983 -> 0.915/0.955/0.987. Tier-1 calibration untouched;
   `usd_read_test` 22/22, subset/shade/skinning acceptance green.
+- **Skinned curves (helper 0.15.0)**: joint skinning and per-frame curve
+  `anim.points` DONE — see §11.12.
 - **Remaining**: exact circular cross-section (the n-gon is a polygon), periodic
-  NURBS, per-span adaptive sampling, and skinned curves.
+  NURBS, and per-span adaptive sampling.
 
 ### 11.5 Native-helper coverage + load perf
 
@@ -484,8 +487,8 @@ Status 2026-12-13: **coverage DONE; load perf partial.**
   round/ribbon profiles), animation, skinning, blend shapes, GeomSubset splits
   and the deeper-UsdShade subset, so **all Tier-1 scenes load natively; there is
   no Python-helper fallback left** (the engine's USD path is native-only).
-  Remaining coverage gaps: skinned curves (tessellated, not skinned), periodic
-  NURBS, per-map UV transforms distinct from the diffuse map.
+  Remaining coverage gaps: periodic NURBS, per-map UV transforms distinct from
+  the diffuse map (skinned curves DONE in helper 0.15.0, §11.12).
 - **Load perf**: the neutral-archive reader is **memory-mapped/zero-copy**
   (`NATRON_USD_NO_MMAP=1` restores the buffered path), the helper streams the
   archive over a pipe (`--stdout`) so the cold path has no intermediate write
@@ -686,6 +689,33 @@ optional path to render USD stages through a Hydra render delegate (e.g.
   Cycles behind a shared renderer-backend abstraction rather than forking the
   graph.
 - **Reference delegate**: 3Delight `hdNSI` (`https://gitlab.com/3Delight/HydraNSI`).
+
+### 11.12 Skinned curves (2026-12-17)
+
+DONE (helper `usdhelper_native 0.15.0`): `UsdGeom.BasisCurves`/NURBS control
+points are evaluated at each skeleton time sample and emitted as per-frame curve
+`anim.points`.
+
+- **Helper** (`usdhelper_native.cpp`): `tessellateCurves` resolves
+  `skinSetup`/`GetSkinningQuery`/`GetSkelQuery` and delegates to
+  `buildCurveGeometryAt` per time sample. Control points are skinned with
+  `ComputeSkinningTransforms` + `ComputeSkinnedPoints` in skeleton space, then
+  converted to mesh-local by `skinWorld * inv(meshWorld)` (`UsdGeomXformCache`)
+  before basis evaluation; ribbon authored normals go through
+  `ComputeSkinnedNormals` plus the inverse-transpose skin normal matrix and are
+  renormalised. Frames come from the authored stage time range (fallback: >1
+  point time samples), topology is checked against the rest frame, and
+  `anim.times` = `t / timeCodesPerSecond` with flat F32 `anim.points`; curve
+  stats are counted once (rest frame only).
+- **Fixture / acceptance**: `make_usd_curve_sample.py` writes
+  `usd_skel_curves.usda` — `/SkelCurveScene` with a 2-joint `Root`/`Tip`
+  skeleton, Tip rotated 90° about X at frame 11 (11 frames, 24 tps), a linear
+  `Curve` (points `(0,0,0)`, `(0,1,0)`, `(0,2,0)`, joint indices `[0,0,1]`) and
+  a normals-backed `Ribbon` at x=1. `usd_curve_test.py` checks rest rings, 11
+  anim frames, frame-11 deformed rings (`(0,0,0)`, `(0,1,0)`, `(0,1,1)`) and
+  skinned ribbon normals. All USD suites and `07-verify` DONE_OK.
+- **Limitations**: blend shapes are not applied to curves (joint skinning
+  only); the §11.4 curve tessellation limits still apply.
 
 ### Verification harness
 

@@ -257,6 +257,91 @@ def check_curves():
                 break
 
 
+def check_skinned_curves():
+    path = os.path.join(ASSETS, "usd_skel_curves.usda")
+    if not os.path.isfile(path):
+        fail("missing usd_skel_curves.usda")
+        return
+    geo, info = load_geo(path, "skel_curves")
+    if "| USD" not in info:
+        fail("skinned curves parse failed: %r" % info)
+        return
+    found = newest_archive(
+        lambda s: s.replace("\\", "/").endswith("usd_skel_curves.usda"))
+    if not found:
+        fail("no skinned curves archive")
+        return
+    archive, manifest, base, _ = found
+    by_name = {}
+    for n in manifest.get("nodes") or []:
+        if n.get("isMesh"):
+            by_name[str(n.get("name", ""))] = (manifest.get("meshes") or [])[
+                int(n["meshIndex"])]
+    m = by_name.get("Curve")
+    if m is None:
+        fail("skinned curve has no mesh entry")
+        return
+    if int(m.get("numVertices", -1)) != 3 * SIDES or \
+            int(m.get("numFaces", -1)) != 2 * SIDES:
+        fail("skinned curve topology %r/%r" %
+             (m.get("numVertices"), m.get("numFaces")))
+    verts = f32(archive, base, m["vertices"])
+    centers = ring_centers(verts, SIDES)
+    for j, want in enumerate([(0.0, 0.0, 0.0), (0.0, 1.0, 0.0),
+                              (0.0, 2.0, 0.0)]):
+        if not on_spine(centers[j], want):
+            fail("skinned rest ring %d %r != %r" % (j, centers[j], want))
+            break
+    anim = m.get("anim")
+    if not anim:
+        fail("skinned curve has no anim")
+        return
+    times = anim.get("times") or []
+    if len(times) != 11:
+        fail("skinned curve anim frames %d != 11" % len(times))
+        return
+    pts = f32(archive, base, anim["points"])
+    nv = int(m["numVertices"])
+    stride = nv * 3
+    if len(pts) != len(times) * stride:
+        fail("skinned curve anim points %d != %d" %
+             (len(pts), len(times) * stride))
+        return
+    last = pts[(len(times) - 1) * stride:]
+    centers = ring_centers(last, SIDES)
+    for j, want in enumerate([(0.0, 0.0, 0.0), (0.0, 1.0, 0.0),
+                              (0.0, 1.0, 1.0)]):
+        if not on_spine(centers[j], want):
+            fail("skinned frame 11 ring %d %r != %r" %
+                 (j, centers[j], want))
+            break
+
+    rm = by_name.get("Ribbon")
+    if rm is None:
+        fail("skinned ribbon has no mesh entry")
+        return
+    if int(rm.get("numVertices", -1)) != 6 or \
+            int(rm.get("numFaces", -1)) != 2:
+        fail("skinned ribbon topology %r/%r" %
+             (rm.get("numVertices"), rm.get("numFaces")))
+    ranim = rm.get("anim")
+    if not ranim or len(ranim.get("times") or []) != 11:
+        fail("skinned ribbon anim missing/short")
+        return
+    rpts = f32(archive, base, ranim["points"])
+    rstride = int(rm["numVertices"]) * 3
+    rlast = rpts[10 * rstride:(10 + 1) * rstride]
+    v0 = rlast[12:15]
+    v1 = rlast[15:18]
+    if abs(v0[0] - 1.0) > 2e-3 or abs(v1[0] - 1.0) > 2e-3 or \
+            abs(v0[2] - 1.0) > 2e-3 or abs(v1[2] - 1.0) > 2e-3 or \
+            abs(abs(v0[1] - 1.0) - 0.1) > 2e-3 or \
+            abs(abs(v1[1] - 1.0) - 0.1) > 2e-3 or \
+            abs(v0[1] + v1[1] - 2.0) > 2e-3:
+        fail("skinned ribbon frame 11 tip %r %r not skinned normal" %
+             (v0, v1))
+
+
 def check_subdiv():
     path = os.path.join(ASSETS, "usd_subdiv_cube.usda")
     if not os.path.isfile(path):
@@ -293,6 +378,10 @@ def main():
         check_subdiv()
     except Exception as exc:
         fail("subdiv exception: %s" % exc)
+    try:
+        check_skinned_curves()
+    except Exception as exc:
+        fail("skinned curves exception: %s" % exc)
 
     try:
         c = app.createNode("fr.inria.built-in.Constant")

@@ -18,7 +18,7 @@ Writes (into the local asset directory):
 import os
 import sys
 
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, Vt
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, UsdSkel, Vt
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.path.abspath(os.path.join(HERE, "..", "geoio-tests", "assets"))
@@ -148,9 +148,97 @@ def build_subdiv():
     print("wrote", path)
 
 
+def build_skinned_curves():
+    stage, path = scene("usd_skel_curves.usda", UsdGeom.Tokens.y)
+    stage.SetStartTimeCode(1)
+    stage.SetEndTimeCode(11)
+    stage.SetTimeCodesPerSecond(24)
+    root = UsdGeom.Xform.Define(stage, "/SkelCurveScene")
+    stage.SetDefaultPrim(root.GetPrim())
+    rootPrim = root.GetPrim()
+    rootPrim.SetTypeName("SkelRoot")
+    rootApi = UsdSkel.BindingAPI.Apply(rootPrim)
+
+    skel = UsdSkel.Skeleton.Define(stage, "/SkelCurveScene/Skel")
+    joints = Vt.TokenArray(["Root", "Tip"])
+    skel.CreateJointsAttr().Set(joints)
+    bind = Vt.Matrix4dArray([Gf.Matrix4d(1),
+                             Gf.Matrix4d(1).SetTranslate(Gf.Vec3d(0, 1, 0))])
+    skel.CreateBindTransformsAttr().Set(bind)
+    skel.CreateRestTransformsAttr().Set(bind)
+    rootApi.CreateSkeletonRel().SetTargets([Sdf.Path("/SkelCurveScene/Skel")])
+
+    anim = UsdSkel.Animation.Define(stage, "/SkelCurveScene/Anim")
+    anim.CreateJointsAttr().Set(joints)
+    tr = anim.CreateTranslationsAttr()
+    rot = anim.CreateRotationsAttr()
+    sc = anim.CreateScalesAttr()
+    q0 = Gf.Quatf(1.0, Gf.Vec3f(0, 0, 0))
+    q1 = Gf.Quatf(0.70710678, Gf.Vec3f(0.70710678, 0, 0))
+    for t in (1, 11):
+        tr.Set(Vt.Vec3fArray([Gf.Vec3f(0, 0, 0), Gf.Vec3f(0, 1, 0)]), t)
+        sc.Set(Vt.Vec3fArray([Gf.Vec3f(1, 1, 1), Gf.Vec3f(1, 1, 1)]), t)
+    rot.Set(Vt.QuatfArray([q0, q0]), 1)
+    rot.Set(Vt.QuatfArray([q0, q1]), 11)
+    skelApi = UsdSkel.BindingAPI.Apply(skel.GetPrim())
+    skelApi.CreateAnimationSourceRel().SetTargets(
+        [Sdf.Path("/SkelCurveScene/Anim")])
+    rootApi.CreateAnimationSourceRel().SetTargets(
+        [Sdf.Path("/SkelCurveScene/Anim")])
+
+    curve = UsdGeom.BasisCurves.Define(stage, "/SkelCurveScene/Curve")
+    curve.CreateTypeAttr().Set(UsdGeom.Tokens.linear)
+    curve.CreateBasisAttr().Set(UsdGeom.Tokens.bezier)
+    curve.CreateWrapAttr().Set(UsdGeom.Tokens.nonperiodic)
+    curve.CreatePointsAttr().Set(Vt.Vec3fArray([
+        Gf.Vec3f(0, 0, 0), Gf.Vec3f(0, 1, 0), Gf.Vec3f(0, 2, 0)]))
+    curve.CreateCurveVertexCountsAttr().Set(Vt.IntArray([3]))
+    curve.CreateWidthsAttr().Set(Vt.FloatArray([0.2, 0.2, 0.2]))
+
+    api = UsdGeom.PrimvarsAPI(curve.GetPrim())
+    ji = api.CreatePrimvar("skel:jointIndices", Sdf.ValueTypeNames.IntArray,
+                           UsdGeom.Tokens.vertex)
+    ji.Set(Vt.IntArray([0, 0, 1]))
+    ji.SetElementSize(1)
+    jw = api.CreatePrimvar("skel:jointWeights", Sdf.ValueTypeNames.FloatArray,
+                           UsdGeom.Tokens.vertex)
+    jw.Set(Vt.FloatArray([1.0, 1.0, 1.0]))
+    jw.SetElementSize(1)
+    curveApi = UsdSkel.BindingAPI.Apply(curve.GetPrim())
+    curveApi.CreateSkeletonRel().SetTargets([Sdf.Path("/SkelCurveScene/Skel")])
+
+    rib = UsdGeom.BasisCurves.Define(stage, "/SkelCurveScene/Ribbon")
+    rib.CreateTypeAttr().Set(UsdGeom.Tokens.linear)
+    rib.CreateBasisAttr().Set(UsdGeom.Tokens.bezier)
+    rib.CreateWrapAttr().Set(UsdGeom.Tokens.nonperiodic)
+    rib.CreatePointsAttr().Set(Vt.Vec3fArray([
+        Gf.Vec3f(1, 0, 0), Gf.Vec3f(1, 1, 0), Gf.Vec3f(1, 2, 0)]))
+    rib.CreateCurveVertexCountsAttr().Set(Vt.IntArray([3]))
+    rib.CreateWidthsAttr().Set(Vt.FloatArray([0.2, 0.2, 0.2]))
+    rib.CreateNormalsAttr().Set(Vt.Vec3fArray([
+        Gf.Vec3f(0, 0, 1), Gf.Vec3f(0, 0, 1), Gf.Vec3f(0, 0, 1)]))
+    rib.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
+    rapi = UsdGeom.PrimvarsAPI(rib.GetPrim())
+    rji = rapi.CreatePrimvar("skel:jointIndices", Sdf.ValueTypeNames.IntArray,
+                             UsdGeom.Tokens.vertex)
+    rji.Set(Vt.IntArray([0, 0, 1]))
+    rji.SetElementSize(1)
+    rjw = rapi.CreatePrimvar("skel:jointWeights",
+                             Sdf.ValueTypeNames.FloatArray,
+                             UsdGeom.Tokens.vertex)
+    rjw.Set(Vt.FloatArray([1.0, 1.0, 1.0]))
+    rjw.SetElementSize(1)
+    ribApi = UsdSkel.BindingAPI.Apply(rib.GetPrim())
+    ribApi.CreateSkeletonRel().SetTargets([Sdf.Path("/SkelCurveScene/Skel")])
+
+    stage.GetRootLayer().Save()
+    print("wrote", path)
+
+
 def main():
     build_curves()
     build_subdiv()
+    build_skinned_curves()
     return 0
 
 
