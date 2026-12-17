@@ -220,11 +220,15 @@ The `--report` JSON records `curvePrims`, `curveControlPoints`,
   Helper 0.20.0 evaluates constant-only arithmetic shader networks
   (`multiply`/`divide`/`subtract`/`add`/`mix`/`lerp`, scalar or color3) feeding
   any UsdPreviewSurface input and folds them into scalar/color material fields.
-  Helper 0.21.0 reads `UsdLuxShapingAPI` `inputs:shaping:ies:file` into
-  `lights[].iesFile`; Import Lights sets Light3D's new **IES Profile** knob and
-  Cycles wires `ccl::IESLightNode` into the light emission strength. Remaining:
-  arithmetic over textures and Combine over several textures; legacy Material3D
-  specular/transmission maps stay on the standard UV channel.
+  Helper 0.21.0 reads `UsdLuxShapingAPI` `inputs:shaping:ies:file`,
+  `angleScale` and `normalize` into `lights[].iesFile` /
+  `iesAngleScale` / `iesNormalize`; Import Lights sets Light3D's **IES
+  Profile** / **IES Angle Scale** / **IES Normalize** knobs and Cycles wires
+  `ccl::IESLightNode` into the light emission strength. Remaining: arithmetic
+  over textures and Combine over several textures; legacy Material3D
+  specular/transmission maps stay on the standard UV channel. Cycles'
+  IES node currently consumes the profile file only; `angleScale`/`normalize`
+  are carried to Light3D knobs but not yet applied by the Cycles IES sampler.
 - Authored normals (helper 0.12.0, animated/skinned 0.13.0, blend-shape
   offsets 0.14.0): `UsdGeomPointBased.normals` (`vertex`, `faceVarying`,
   `uniform`, `constant`) are emitted per face corner as `meshes[].normals`

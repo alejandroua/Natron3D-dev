@@ -50,6 +50,8 @@ struct Light3DPrivate
     KnobDoubleWPtr spread;
     KnobFileWPtr environmentMap;
     KnobFileWPtr iesFile;
+    KnobDoubleWPtr iesAngleScale;
+    KnobBoolWPtr iesNormalize;
     KnobDoubleWPtr shadowDensity;
     KnobIntWPtr shadowSteps;
     KnobStringWPtr lightGroup;
@@ -241,6 +243,22 @@ Light3D::initializeKnobs()
         lightPage->addKnob(k); _imp->iesFile = k;
     }
     {
+        KnobDoublePtr k = AppManager::createKnob<KnobDouble>(this, tr("IES Angle Scale"));
+        k->setName("iesAngleScale");
+        k->setDefaultValue(0.0);
+        k->setDisplayMinimum(-4.0);
+        k->setDisplayMaximum(4.0);
+        k->setHintToolTip(tr("UsdLuxShapingAPI inputs:shaping:ies:angleScale (0 = unscaled)."));
+        lightPage->addKnob(k); _imp->iesAngleScale = k;
+    }
+    {
+        KnobBoolPtr k = AppManager::createKnob<KnobBool>(this, tr("IES Normalize"));
+        k->setName("iesNormalize");
+        k->setDefaultValue(false);
+        k->setHintToolTip(tr("UsdLuxShapingAPI inputs:shaping:ies:normalize."));
+        lightPage->addKnob(k); _imp->iesNormalize = k;
+    }
+    {
         KnobDoublePtr k = AppManager::createKnob<KnobDouble>(this, tr("Shadow Density"));
         k->setName("shadowDensity"); k->setDefaultValue(1.0); k->setAnimationEnabled(true);
         k->setMinimum(0.0); k->setDisplayMinimum(0.0); k->setDisplayMaximum(5.0);
@@ -323,6 +341,20 @@ Light3D::getIESFile() const
 {
     KnobFilePtr k = _imp->iesFile.lock();
     return k ? k->getValue() : std::string();
+}
+
+double
+Light3D::getIESAngleScale() const
+{
+    KnobDoublePtr k = _imp->iesAngleScale.lock();
+    return k ? k->getValue() : 0.0;
+}
+
+bool
+Light3D::getIESNormalize() const
+{
+    KnobBoolPtr k = _imp->iesNormalize.lock();
+    return k ? k->getValue() : false;
 }
 
 double Light3D::getSpotAngle(double time) const

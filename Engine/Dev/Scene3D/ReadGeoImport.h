@@ -581,6 +581,8 @@ struct GeoArchiveLightData
     double angle = 45.0;           // spot cone / distant angular diameter (deg)
     std::string textureFile;       // DomeLight inputs:texture:file (resolved)
     std::string iesFile;           // UsdLuxShapingAPI inputs:shaping:ies:file (resolved)
+    double iesAngleScale = 0.0;    // inputs:shaping:ies:angleScale (0 = unscaled)
+    bool iesNormalize = false;     // inputs:shaping:ies:normalize
 };
 
 /** Collect `sourcePath`'s UsdGeomCamera prims + UsdLux light prims. Runs (or

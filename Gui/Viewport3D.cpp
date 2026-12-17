@@ -2495,13 +2495,20 @@ Viewport3D::paintGL()
             case eSceneNodeInstancer: {
                 // Native instancer: draw each prototype mesh once per instance
                 // transform (the instancer world matrix is already pushed).
+                double instTime = 0.0;
+                if (Gui* g = getGui()) {
+                    if (GuiAppInstancePtr a = g->getApp()) {
+                        instTime = a->getTimeLine()->currentFrame();
+                    }
+                }
                 NodePtr instNode = sn.sourceNode.lock();
                 EffectInstancePtr instEff = instNode ? instNode->getEffectInstance()
                                                      : EffectInstancePtr();
                 ArchiveProvider* instAp = instEff
                     ? dynamic_cast<ArchiveProvider*>(instEff.get()) : nullptr;
                 GeoArchiveInstancerData inst;
-                if (!instAp || !instAp->getInstancerAt(sn.archiveEntryIdx, inst)) {
+                if (!instAp ||
+                    !instAp->getInstancerAtTime(sn.archiveEntryIdx, instTime, inst)) {
                     break;
                 }
 
@@ -2520,7 +2527,7 @@ Viewport3D::paintGL()
                     for (std::size_t pi = 0; pi < inst.prototypes.size() && allReady; ++pi) {
                         const GeoArchiveInstancerPrototype& proto = inst.prototypes[pi];
                         for (std::size_t mi = 0; mi < proto.meshIndices.size(); ++mi) {
-                            MeshDataPtr pm = instAp->getMeshDataByMeshIndex(proto.meshIndices[mi], -1.0);
+                            MeshDataPtr pm = instAp->getMeshDataByMeshIndex(proto.meshIndices[mi], instTime);
                             GpuMeshBuffers* g = ensureGpuMeshBuffers(_imp->meshGpuCache, pm,
                                                                     _imp->paintSerial,
                                                                     _imp->vboBuildCount);
@@ -2557,7 +2564,7 @@ Viewport3D::paintGL()
                 for (std::size_t pi = 0; pi < inst.prototypes.size(); ++pi) {
                     const GeoArchiveInstancerPrototype& proto = inst.prototypes[pi];
                     for (std::size_t mi = 0; mi < proto.meshIndices.size(); ++mi) {
-                        MeshDataPtr pm = instAp->getMeshDataByMeshIndex(proto.meshIndices[mi], -1.0);
+                        MeshDataPtr pm = instAp->getMeshDataByMeshIndex(proto.meshIndices[mi], instTime);
                         if (!pm || pm->numVertices == 0) continue;
                         SceneNode tmp = sn;
                         tmp.type = eSceneNodeMesh;

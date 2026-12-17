@@ -6245,6 +6245,14 @@ rgSetFile(const NodePtr& n, const char* name, const std::string& v)
     }
 }
 
+void
+rgSetBool(const NodePtr& n, const char* name, bool v)
+{
+    if (KnobBoolPtr k = std::dynamic_pointer_cast<KnobBool>(n->getKnobByName(name))) {
+        k->setValue(v);
+    }
+}
+
 // Decompose a column-major world matrix into translation + Euler XYZ degrees
 // (rotation columns normalised so a scaled parent doesn't skew the angles).
 void
@@ -6726,6 +6734,10 @@ ReadGeo::importUsdSceneObjects(bool wantCameras)
             }
             if (!l.iesFile.empty()) {
                 rgSetFile(light, "iesFile", l.iesFile);
+                if (std::abs(l.iesAngleScale) > 1e-9)
+                    rgSetDouble(light, "iesAngleScale", l.iesAngleScale);
+                if (l.iesNormalize)
+                    rgSetBool(light, "iesNormalize", true);
             }
             if (l.kind == GEO_ARCHIVE_LIGHT_AREA) {
                 rgSetDouble(light, "areaSizeU", l.width);

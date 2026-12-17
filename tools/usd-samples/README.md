@@ -72,6 +72,13 @@ camera lens (focal length + apertures), light type/color/intensity, and that a
 single `Scene3D` labelled `USD_Scene_<node>` gathers the ReadGeo plus the new
 objects. Prints `USD CAMLIGHT RESULT DONE_OK` on success.
 
+`usd_ies_render_test.py` is the dedicated UsdLuxShapingAPI IES check: it writes
+a minimal `.ies` + inline USD `SphereLight` with `inputs:shaping:ies:file`,
+`angleScale=0.75` and `normalize=1`, triggers Import Lights, verifies the three
+Light3D knobs (`iesFile`, `iesAngleScale`, `iesNormalize`) are populated, then
+renders through Cycles with `ccl::IESLightNode` and asserts the PNG has lit
+pixels. Prints `IES R RESULT DONE_OK`.
+
 Notes (tinyusdz quirks handled by the importer): `RectLight` is detected by
 prim type NAME (the parser assigns it an out-of-range type-id) and falls back
 to default size; `DistantLight` also comes through as a correct type but with

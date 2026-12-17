@@ -861,14 +861,17 @@ DONE (helper `usdhelper_native 0.19.0`).
   `restTransforms`/`instanceCount` per frame (subframe interpolation only when
   counts match), and the single-mesh flatten path consumes per-frame counts.
   Cycles/Scanline consumers already size instance loops from `restTransforms`.
+  `Viewport3D` now calls `getInstancerAtTime(..., currentFrame)` and
+  `getMeshDataByMeshIndex(..., time)` for both retained-VBO and immediate
+  instancer paths, so the viewport follows animated instance transforms and
+  membership too.
 - **Fixture / test**: `usd_instancer_anim.usda` now keys `protoIndices` from
   `[0,1,0,1,0]` (frame 1) to `[1,1,0,1,1]` (frame 11): counts ProtoA `[3,1]`,
   ProtoB `[2,4]`; `usd_instancer_test.py` checks counts, per-time transforms and
   the two-frame Cycles render. `usd_read_test` + all USD suites + `07-verify`
   DONE_OK.
-- **Remaining instancer items**: preserved `instanceable` and IES light
-  profiles (deferred), plus viewport's static `getInstancerAt` path (viewport
-  does not evaluate per-frame instancer transforms/membership).
+- **Remaining instancer items**: preserved `instanceable` native instancing
+  (deferred). Viewport animated instancer path is now wired (§11.18).
 
 ### 11.17 Deeper UsdShade: constant arithmetic networks (helper 0.20.0)
 
@@ -896,16 +899,26 @@ DONE (helper `usdhelper_native 0.21.0`).
 
 - **Helper**: `collectLight` reads `inputs:shaping:ies:file` resolved against
   the file directory/texture search and emits `lights[].iesFile` when the file
-  exists; `GeoArchiveLightData::iesFile` carries it through the parser.
-- **Engine**: `Light3D` gains an **IES Profile** file knob
-  (`getIESFile`); Import Lights sets it from `l.iesFile`. `CyclesRenderer`
-  adds `ccl::IESLightNode(filename)` to the light shader graph and connects its
-  `Fac` output to `EmissionNode` Strength, while the light object's color/
-  intensity convention stays unchanged.
-- **Status**: existing `usd_camlight_test.py`, all USD suites and `07-verify`
-  still PASS; a dedicated IES fixture/render test remains to be added.
-  Remaining instancer/light items: preserved `instanceable` native instancing
-  and a formal IES render test.
+  exists, plus optional `iesAngleScale` and `iesNormalize` when authored;
+  `GeoArchiveLightData` carries all three through the parser.
+- **Engine**: `Light3D` gains **IES Profile**, **IES Angle Scale** and **IES
+  Normalize** knobs; Import Lights sets them from the archive light record.
+  `CyclesRenderer` adds `ccl::IESLightNode(filename)` to the light shader graph
+  and connects its `Fac` output to `EmissionNode` Strength, while the light
+  object's color/intensity convention stays unchanged. Cycles' IES node
+  currently consumes the profile file only; `angleScale`/`normalize` are
+  preserved on Light3D but not applied by the Cycles IES sampler (kernel
+  limitation).
+- **Viewport instancers**: `Viewport3D` now evaluates
+  `getInstancerAtTime(..., currentFrame)` and passes the current time to
+  `getMeshDataByMeshIndex`, so both retained-VBO and immediate paths draw
+  animated instance transforms/membership.
+- **Acceptance**: new `usd_ies_render_test.py` writes an inline IES + USD
+  `SphereLight` (`inputs:shaping:ies:file`, `angleScale=.75`, `normalize=1`),
+  triggers Import Lights, checks the three Light3D knobs and renders a
+  non-empty Cycles image; existing `usd_camlight_test.py`, all USD suites and
+  `07-verify` PASS. Remaining: preserved `instanceable` native instancing;
+  applying IES angleScale/normalize in Cycles requires kernel support.
 
 ### Verification harness
 

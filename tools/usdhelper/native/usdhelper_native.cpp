@@ -2984,6 +2984,15 @@ struct Emitter {
                     l["iesFile"] = ip;
                 }
             }
+            if (attrNum(prim, "inputs:shaping:ies:angleScale", d) &&
+                std::abs(d) > 1e-9) {
+                l["iesAngleScale"] = d;
+            }
+            UsdAttribute normAttr = prim.GetAttribute(TfToken("inputs:shaping:ies:normalize"));
+            if (normAttr) {
+                bool nb = false;
+                if (normAttr.Get(&nb, tc) && nb) l["iesNormalize"] = true;
+            }
         }
         lights.push_back(l);
     }
