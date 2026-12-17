@@ -105,7 +105,7 @@ and from `ReadGeo`. Like Blender, `usd_ms.dll` still imports `python314.dll`
 `usdhelper_native.exe`, `usd_ms.dll`, `python314.dll`, `tbb*`, `msvcp140` and the
 `pxr/pluginfo` resources â€” but no `python.exe`/script is used.
 
-Native coverage (v0.18.0): hierarchy, transforms, materials, UVs/vertex colors,
+Native coverage (v0.19.0): hierarchy, transforms, materials, UVs/vertex colors,
 cameras, lights, **Catmull-Clark subdivision**, **curves** (BasisCurves linear
 polylines plus cubic Bezier / B-spline / Catmull-Rom evaluation, periodic wrap,
 per-point/per-curve widths; **rational + non-rational NURBS** via de Boor,
@@ -255,13 +255,14 @@ The `--report` JSON records `curvePrims`, `curveControlPoints`,
   points before basis evaluation and (ribbon) skinning. Non-skinned curves
   resolve weights from the inherited animation source, remapping the
   animation's `blendShapes` order to the prim's `skel:blendShapes` order.
-- PointInstancer animation (helper 0.17.0): if any of `positions`,
-  `orientations`, `scales` or `protoIndices` has more than one authored time
-  sample, each prototype with instances emits `anim.times` + frame-major
-  `anim.transforms` (`times.size() * N * 16` floats). Sample times are the
-  union of all four attributes' authored time samples; membership must stay
-  static (per-prototype instance counts must match the rest sample at every
-  time or the animation is skipped).
+- PointInstancer animation (helper 0.17.0, variable membership 0.19.0): if any
+  of `positions`, `orientations`, `scales` or `protoIndices` has more than one
+  authored time sample, each prototype with instances emits `anim.times`,
+  per-time `anim.counts`, and concatenated `anim.transforms` blocks
+  (`sum(counts) * 16` floats). Sample times are the union of all four
+  attributes' authored time samples; per-prototype counts may change over time
+  (animated `protoIndices`) and the engine resizes each prototype's active
+  instances per frame.
 - Set `NATRON_USD_NATIVE_TRACE=1` to print `[trace]` timing marks (main,
   stage open/opened) from the native helper â€” useful when diagnosing slow or
   hung USD opens.
@@ -314,7 +315,8 @@ animation, deeper `UsdShade`. Native instancer data is parsed into
 `GeoArchiveResult::instancers` and rendered with Cycles/Scanline/Viewport native
 instancing; animated PointInstancer transforms are carried as per-prototype
 `anim` blocks (static instance membership only) and evaluated by
-`evaluateUsdNeutralArchiveFrame`.
+`evaluateUsdNeutralArchiveFrame`; per-time counts support animated
+`protoIndices` membership.
 
 Curves are tessellated: round tubes use an n-gon cross-section (default 12
 sides, rotation-minimizing frames) or, when authored `normals` exist, the flat

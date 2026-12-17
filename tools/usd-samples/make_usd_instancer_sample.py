@@ -6,10 +6,12 @@ Run with any Python that has usd-core (e.g. the staged helper interpreter):
       Natron/tools/usd-samples/make_usd_instancer_sample.py
 
 Writes `usd_instancer_anim.usda` into the local asset directory. Two prototype
-primitives (ProtoA, ProtoB) are instanced by a PointInstancer with static
-`protoIndices` [0, 1, 0, 1, 0] (3 + 2 instances). `positions` is authored at
-time codes 1 and 11 (moving +1 along Y), so the helper must emit per-prototype
-`anim.times` / `anim.transforms` blocks in addition to the rest transforms.
+primitives (ProtoA, ProtoB) are instanced by a PointInstancer with `protoIndices`
+[0, 1, 0, 1, 0] at frame 1 (3 + 2 instances) and [1, 1, 0, 1, 1] at frame 11
+(1 + 4 instances), changing per-prototype membership. `positions` is authored
+at time codes 1 and 11 (moving +1 along Y), so the helper must emit
+per-prototype `anim.times` / `anim.counts` / `anim.transforms` blocks in
+addition to the rest transforms.
 """
 
 import os
@@ -45,7 +47,9 @@ def build_instancer():
         Sdf.Path("/InstScene/Prototypes/ProtoA"),
         Sdf.Path("/InstScene/Prototypes/ProtoB"),
     ])
-    inst.CreateProtoIndicesAttr().Set(Vt.IntArray([0, 1, 0, 1, 0]))
+    proto_indices = inst.CreateProtoIndicesAttr()
+    proto_indices.Set(Vt.IntArray([0, 1, 0, 1, 0]), 1)
+    proto_indices.Set(Vt.IntArray([1, 1, 0, 1, 1]), 11)
     positions = inst.CreatePositionsAttr()
     base = [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (4.0, 0.0, 0.0),
             (6.0, 0.0, 0.0), (8.0, 0.0, 0.0)]

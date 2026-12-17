@@ -321,6 +321,10 @@ struct GeoArchiveInstancerPrototype
     // floats, same N as restTransforms). Empty = static package.
     std::vector<double> animTimes;
     std::vector<float> animTransforms;
+    // Optional per-time instance counts (helper 0.19.0): parallel to
+    // animTimes; animTransforms is the concatenation of each time's
+    // count*16 transforms. Empty = fixed membership (restTransforms count).
+    std::vector<int> animCounts;
 };
 
 /** A native instancer record attached to a node (node.isInstancer). */
@@ -366,6 +370,10 @@ struct GeoArchiveFrameEval
     // matching its restTransforms size). Empty entries fall back to the
     // instancer's restTransforms (static scenes).
     std::vector<std::vector<float>> instancerTransforms;
+    // Per-instancer, per-prototype instance counts for this frame (parallel
+    // to instancerTransforms; empty for static instancers). A prototype's
+    // transforms occupy counts[p] * 16 floats in prototype order.
+    std::vector<std::vector<int>> instancerCounts;
 };
 
 /** One non-geometry scene object (camera / light) discovered in the file, kept

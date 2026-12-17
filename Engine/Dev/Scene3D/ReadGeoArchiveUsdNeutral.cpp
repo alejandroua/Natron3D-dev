@@ -1201,6 +1201,12 @@ parseUsdNeutralArchive(const unsigned char* fileData, std::size_t fileSize,
                         const json& ja = jp["anim"];
                         fillTimes(ja, proto.animTimes);
                         proto.animTransforms = getF32(ja, "transforms", bin);
+                        if (ja.contains("counts") && ja["counts"].is_array()) {
+                            for (const json& c : ja["counts"]) {
+                                if (c.is_number())
+                                    proto.animCounts.push_back(c.get<int>());
+                            }
+                        }
                     }
                     inst.prototypes.push_back(proto);
                 }
@@ -1576,6 +1582,95 @@ sampleTrack(const std::vector<double>& times, const std::vector<float>& values,
     }
 }
 
+bool
+instancerProtoAnimValid(const GeoArchiveInstancerPrototype& proto)
+{
+    if (proto.animTimes.empty()) return false;
+    if (!proto.animCounts.empty()) {
+        if (proto.animCounts.size() != proto.animTimes.size()) return false;
+        std::size_t sum = 0;
+        for (int c : proto.animCounts) {
+            if (c < 0) return false;
+            sum += (std::size_t)c * 16;
+        }
+        return sum == proto.animTransforms.size();
+    }
+    return !proto.restTransforms.empty() &&
+           proto.animTransforms.size() ==
+               proto.animTimes.size() * proto.restTransforms.size();
+}
+
+void
+sampleInstancerProto(const GeoArchiveInstancerPrototype& proto, double target,
+                     std::vector<float>& out, int& outCount)
+{
+    out.clear();
+    outCount = 0;
+    if (proto.animTimes.empty()) {
+        out = proto.restTransforms;
+        outCount = (int)(out.size() / 16);
+        return;
+    }
+    const std::size_t n = proto.animTimes.size();
+    const bool variable = !proto.animCounts.empty();
+    auto countAt = [&](std::size_t i) -> int {
+        if (variable)
+            return (i < proto.animCounts.size()) ? proto.animCounts[i] : 0;
+        return (int)(proto.restTransforms.size() / 16);
+    };
+    auto offsetAt = [&](std::size_t i) -> std::size_t {
+        if (!variable) return i * proto.restTransforms.size();
+        std::size_t off = 0;
+        for (std::size_t k = 0; k < i && k < proto.animCounts.size(); ++k)
+            off += (std::size_t)proto.animCounts[k] * 16;
+        return off;
+    };
+    auto copyFrame = [&](std::size_t idx) {
+        const int c = countAt(idx);
+        const std::size_t off = offsetAt(idx);
+        const std::size_t len = (std::size_t)c * 16;
+        if (off + len <= proto.animTransforms.size()) {
+            out.assign(proto.animTransforms.begin() + (std::ptrdiff_t)off,
+                       proto.animTransforms.begin() +
+                           (std::ptrdiff_t)(off + len));
+        } else {
+            out.clear();
+        }
+        outCount = (int)(out.size() / 16);
+    };
+
+    if (target <= proto.animTimes.front()) { copyFrame(0); return; }
+    if (target >= proto.animTimes.back()) { copyFrame(n - 1); return; }
+    std::size_t hi = 1;
+    while (hi < n && proto.animTimes[hi] < target) ++hi;
+    if (hi >= n) { copyFrame(n - 1); return; }
+    const std::size_t lo = hi - 1;
+    const int cLo = countAt(lo);
+    const int cHi = countAt(hi);
+    if (cLo == cHi) {
+        const std::size_t offLo = offsetAt(lo);
+        const std::size_t offHi = offsetAt(hi);
+        const std::size_t len = (std::size_t)cLo * 16;
+        if (offLo + len > proto.animTransforms.size() ||
+            offHi + len > proto.animTransforms.size()) {
+            return;
+        }
+        const double span = proto.animTimes[hi] - proto.animTimes[lo];
+        const float a = (span > 1e-12)
+            ? (float)((target - proto.animTimes[lo]) / span) : 0.0f;
+        out.resize(len);
+        for (std::size_t i = 0; i < len; ++i) {
+            out[i] = proto.animTransforms[offLo + i] * (1.0f - a) +
+                     proto.animTransforms[offHi + i] * a;
+        }
+        outCount = cLo;
+    } else {
+        const bool chooseHi = (target - proto.animTimes[lo]) >=
+                              (proto.animTimes[hi] - target);
+        copyFrame(chooseHi ? hi : lo);
+    }
+}
+
 } // namespace
 
 bool
@@ -1651,36 +1746,29 @@ evaluateUsdNeutralArchiveFrame(const GeoArchiveResult& data, double srcTime,
     // restTransforms from the same slice offsets.
     out.instancerTransforms.assign(data.instancers.size(),
                                    std::vector<float>());
+    out.instancerCounts.assign(data.instancers.size(), std::vector<int>());
     for (std::size_t ii = 0; ii < data.instancers.size(); ++ii) {
         const GeoArchiveInstancerData& inst = data.instancers[ii];
         bool anyAnim = false;
-        std::size_t totalFloats = 0;
         for (const GeoArchiveInstancerPrototype& proto : inst.prototypes) {
-            totalFloats += proto.restTransforms.size();
-            if (!proto.restTransforms.empty() && !proto.animTimes.empty() &&
-                proto.animTransforms.size() ==
-                    proto.animTimes.size() * proto.restTransforms.size()) {
-                anyAnim = true;
-            }
+            if (instancerProtoAnimValid(proto)) { anyAnim = true; break; }
         }
         if (!anyAnim) continue;
         std::vector<float>& full = out.instancerTransforms[ii];
-        full.resize(totalFloats);
-        std::size_t off = 0;
-        for (const GeoArchiveInstancerPrototype& proto : inst.prototypes) {
-            const std::size_t len = proto.restTransforms.size();
-            if (len == 0) continue;
-            const bool animated = !proto.animTimes.empty() &&
-                proto.animTransforms.size() ==
-                    proto.animTimes.size() * len;
-            if (animated) {
-                sampleTrack(proto.animTimes, proto.animTransforms,
-                            (int)len, target, &full[off]);
+        std::vector<int>& counts = out.instancerCounts[ii];
+        counts.resize(inst.prototypes.size(), 0);
+        for (std::size_t pi = 0; pi < inst.prototypes.size(); ++pi) {
+            const GeoArchiveInstancerPrototype& proto = inst.prototypes[pi];
+            std::vector<float> block;
+            int count = 0;
+            if (instancerProtoAnimValid(proto)) {
+                sampleInstancerProto(proto, target, block, count);
             } else {
-                std::memcpy(&full[off], proto.restTransforms.data(),
-                            len * sizeof(float));
+                block = proto.restTransforms;
+                count = (int)(block.size() / 16);
             }
-            off += len;
+            counts[pi] = count;
+            full.insert(full.end(), block.begin(), block.end());
         }
     }
     return true;

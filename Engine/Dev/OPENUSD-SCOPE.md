@@ -797,10 +797,10 @@ DONE (helper `usdhelper_native 0.17.0`).
   of frames 1 and 11 whose lit-pixel centroid moves upward (proving
   `getInstancerAtTime` reaches the renderer). All USD suites + `07-verify`
   DONE_OK.
-- **Limitations**: exact circular tube silhouette (still an n-gon); animated
-  PointInstancer membership counts changing over time are skipped.
-  `getInstancerAtTime` now linearly interpolates between integer frame
-  evaluations for sub-frame times (§11.15).
+- **Limitations**: exact circular tube silhouette (still an n-gon);
+  `getInstancerAtTime` linearly interpolates between integer frame evaluations
+  for sub-frame times when membership counts match (§11.15). Animated
+  membership changes are carried by helper 0.19.0 (§11.16).
 
 ### 11.15 USD polish: specularColor + displacement maps, instancer subframe (2026-12-17)
 
@@ -840,6 +840,32 @@ DONE (helper `usdhelper_native 0.18.0`).
   all material fields and both UV layers/transforms. All USD suites +
   `07-verify` DONE_OK. Remaining: general arithmetic shader networks and
   multi-texture Combine; exact circular curve silhouette.
+
+### 11.16 PointInstancer animated membership (2026-12-17)
+
+DONE (helper `usdhelper_native 0.19.0`).
+
+- **Helper**: `emitPointInstancer` now records per-time per-prototype counts
+  (`anim.counts`) while allowing `protoIndices` to change membership over time
+  (`anim.transforms` is concatenated per-time blocks, `sum(counts)*16`
+  floats). Rest/static archives unchanged; old archives without `counts` keep
+  fixed-N semantics.
+- **Engine**: `GeoArchiveInstancerPrototype::animCounts` parsed from
+  `anim.counts`; `GeoArchiveFrameEval::instancerCounts` carries per-prototype
+  counts alongside flattened `instancerTransforms`. The evaluator samples
+  variable-count transforms (linear interpolation when bracketing counts match,
+  else nearest frame), `ReadGeo::getInstancerAtTime` resizes per-prototype
+  `restTransforms`/`instanceCount` per frame (subframe interpolation only when
+  counts match), and the single-mesh flatten path consumes per-frame counts.
+  Cycles/Scanline consumers already size instance loops from `restTransforms`.
+- **Fixture / test**: `usd_instancer_anim.usda` now keys `protoIndices` from
+  `[0,1,0,1,0]` (frame 1) to `[1,1,0,1,1]` (frame 11): counts ProtoA `[3,1]`,
+  ProtoB `[2,4]`; `usd_instancer_test.py` checks counts, per-time transforms and
+  the two-frame Cycles render. `usd_read_test` + all USD suites + `07-verify`
+  DONE_OK.
+- **Remaining instancer items**: preserved `instanceable` and IES light
+  profiles (deferred), plus viewport's static `getInstancerAt` path (viewport
+  does not evaluate per-frame instancer transforms/membership).
 
 ### Verification harness
 

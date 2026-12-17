@@ -4119,12 +4119,12 @@ struct Emitter {
             }
         }
 
-        // Animated instance transforms: collect every authored time sample of
-        // the attribute that drives ComputeInstanceTransformsAtTime, sample
-        // the full per-prototype groups at each time, and emit frame-major
-        // N*16 transform blocks per prototype. Instance membership must stay
-        // static (one instance count per prototype at every time) because the
-        // engine keeps N instances per prototype and only animates transforms.
+        // Animated instance transforms + membership: collect every authored
+        // time sample of the attributes driving ComputeInstanceTransformsAtTime,
+        // sample the per-prototype groups at each time, and emit per-time counts
+        // plus concatenated transform blocks per prototype. Animated membership
+        // changes are carried: counts[t] can differ from the rest count and
+        // across times; the engine resizes each prototype's active instances.
         std::set<double> xformTimes;
         {
             UsdAttribute attrs[4] = {
@@ -4139,6 +4139,7 @@ struct Emitter {
         }
         std::vector<double> animTimes;
         std::vector<std::vector<float>> animGroups(protos.size());
+        std::vector<std::vector<int>> animCounts(protos.size());
         bool animOk = xformTimes.size() >= 2 && okx;
         if (animOk) {
             const double tps_ = (tps > 1e-9) ? tps : 24.0;
@@ -4166,13 +4167,7 @@ struct Emitter {
                     }
                 }
                 for (std::size_t gi = 0; gi < protos.size(); ++gi) {
-                    if (tg[gi].size() != groups[gi].size()) {
-                        animOk = false;
-                        break;
-                    }
-                }
-                if (!animOk) break;
-                for (std::size_t gi = 0; gi < protos.size(); ++gi) {
+                    animCounts[gi].push_back((int)(tg[gi].size() / 16));
                     animGroups[gi].insert(animGroups[gi].end(),
                                           tg[gi].begin(), tg[gi].end());
                 }
@@ -4203,13 +4198,16 @@ struct Emitter {
             }
             if (!groups[gi].empty())
                 e["transforms"] = buffers.addF32(groups[gi].data(), groups[gi].size());
-            if (animOk && !groups[gi].empty() &&
-                animGroups[gi].size() ==
-                    animTimes.size() * groups[gi].size()) {
+            bool anyInstances = false;
+            for (int c : animCounts[gi]) if (c > 0) { anyInstances = true; break; }
+            if (animOk && (!groups[gi].empty() || anyInstances)) {
                 json a;
                 a["times"] = animTimesJson;
-                a["transforms"] = buffers.addF32(animGroups[gi].data(),
-                                                 animGroups[gi].size());
+                a["counts"] = json::array();
+                for (int c : animCounts[gi]) a["counts"].push_back(c);
+                if (!animGroups[gi].empty())
+                    a["transforms"] = buffers.addF32(animGroups[gi].data(),
+                                                     animGroups[gi].size());
                 e["anim"] = a;
             }
             protoRecords.push_back(e);
@@ -4407,7 +4405,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.18.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.19.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
@@ -4538,7 +4536,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.18.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.19.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;

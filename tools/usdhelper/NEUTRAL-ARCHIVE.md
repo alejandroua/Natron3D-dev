@@ -248,9 +248,10 @@ prototypes by their real USD paths.
       "meshPaths": ["/MediterraneanHills/Buildings/Prototypes/prototype_0/mesh_0"],
       "meshNames": ["mesh_0"],
       "transforms": {offset,count,type:"f32"},  // N*16 rest sample, optional
-      "anim": {                                 // optional (helper 0.17.0)
+      "anim": {                                 // optional (helper 0.17.0+)
         "times": [0.0417, 0.4583],              // seconds, ascending
-        "transforms": {offset,count,type:"f32"} // times.size() * N * 16, frame-major
+        "counts": [5000, 5200],                 // optional (helper 0.19.0): per-time N
+        "transforms": {offset,count,type:"f32"} // sum(counts) * 16, frame-major blocks
       }
     }
   ]
@@ -260,19 +261,19 @@ prototypes by their real USD paths.
 When any of the PointInstancer's `positions`, `orientations`, `scales` or
 `protoIndices` has more than one authored time sample, each prototype with
 instances emits `anim`. `times` is the union of all four attributes' authored
-time samples (divided by `timeCodesPerSecond`); `transforms` stores each sample
-as one frame-major block of that prototype's N column-major instance transforms
-(`times.size() * N * 16` floats, same N as `transforms`). Instance membership
-is assumed static: the per-prototype instance count must equal the rest count
-at every sampled time, otherwise the animation is skipped. The neutral
-evaluator samples each prototype with the mesh point-track interpolator and
-concatenates prototypes in order into
-`GeoArchiveFrameEval::instancerTransforms`; consumers use
+time samples (divided by `timeCodesPerSecond`). Helper 0.19.0 emits `counts`
+(per time, allowing animated `protoIndices` membership); `transforms` stores
+each sample as a frame-major block of that time's `counts[t]` column-major
+instance transforms (`sum(counts) * 16` floats). Older archives without
+`counts` use the fixed rest count (`times.size() * N * 16`). The neutral
+evaluator samples each prototype (linear interpolation when the bracketing
+per-time counts match, else nearest frame) and concatenates prototypes in
+order into `GeoArchiveFrameEval::instancerTransforms`, with per-prototype
+counts in `GeoArchiveFrameEval::instancerCounts`; consumers use
 `ArchiveProvider::getInstancerAtTime(idx, time, out)`, whose prototype
-`restTransforms` are replaced by that frame's slice (falling back to rest for
-static archives/prototypes). For sub-frame times, the provider linearly
-interpolates between the integer frame evaluations (matching the node-local
-interpolation used for motion blur).
+`restTransforms` are replaced/resized by that frame's slice. For sub-frame
+times with equal counts, the provider linearly interpolates between the
+integer frame evaluations.
 
 Prototype meshes are emitted as ordinary `meshes[]` entries only (the helper bakes
 the prototype subtree's local-to-instancer transform into their vertices) and are

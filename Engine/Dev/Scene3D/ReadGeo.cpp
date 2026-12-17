@@ -3541,25 +3541,39 @@ geoBuildSceneMeshCore(const GeoArchiveRuntime& rt,
                 data.instancers[nd.instancerIndex];
             float iw[16];
             rt.worldMatrixAt((int)n, timeEff, fps, 0, iw);
-            std::size_t totalProtoFloats = 0;
-            for (const GeoArchiveInstancerPrototype& proto : inst.prototypes)
-                totalProtoFloats += proto.restTransforms.size();
             const std::vector<float>* animFull = nullptr;
+            const std::vector<int>* animCounts = nullptr;
             if (st && nd.instancerIndex >= 0 &&
-                nd.instancerIndex < (int)st->instancerTransforms.size()) {
+                nd.instancerIndex < (int)st->instancerTransforms.size() &&
+                nd.instancerIndex < (int)st->instancerCounts.size()) {
                 const std::vector<float>& cand =
                     st->instancerTransforms[(std::size_t)nd.instancerIndex];
-                if (!cand.empty() && cand.size() == totalProtoFloats)
-                    animFull = &cand;
+                const std::vector<int>& candCounts =
+                    st->instancerCounts[(std::size_t)nd.instancerIndex];
+                if (candCounts.size() == inst.prototypes.size()) {
+                    std::size_t expected = 0;
+                    bool countsValid = true;
+                    for (int c : candCounts) {
+                        if (c < 0) { countsValid = false; break; }
+                        expected += (std::size_t)c * 16;
+                    }
+                    if (countsValid && cand.size() == expected) {
+                        animFull = &cand;
+                        animCounts = &candCounts;
+                    }
+                }
             }
             std::size_t xoff = 0;
             for (std::size_t pi = 0; pi < inst.prototypes.size(); ++pi) {
                 const GeoArchiveInstancerPrototype& proto = inst.prototypes[pi];
-                const std::size_t len = proto.restTransforms.size();
+                const bool useAnim = (animFull != nullptr);
+                const std::size_t len = useAnim
+                    ? (std::size_t)(*animCounts)[pi] * 16
+                    : proto.restTransforms.size();
                 const float* xbase = nullptr;
                 if (len) {
-                    xbase = animFull ? (&(*animFull)[xoff])
-                                     : proto.restTransforms.data();
+                    xbase = useAnim ? (&(*animFull)[xoff])
+                                    : proto.restTransforms.data();
                 }
                 const std::size_t nInst = len / 16;
                 if (xbase) {
@@ -5966,17 +5980,26 @@ ReadGeo::getInstancerAtTime(int idx, double time,
     out = _imp->rt.data.instancers[instIdx];
     if (time < 0.0) return true;
 
-    bool anyAnim = false;
-    std::size_t totalFloats = 0;
-    for (const GeoArchiveInstancerPrototype& proto : out.prototypes) {
-        totalFloats += proto.restTransforms.size();
-        if (!proto.restTransforms.empty() && !proto.animTimes.empty() &&
-            proto.animTransforms.size() ==
-                proto.animTimes.size() * proto.restTransforms.size()) {
-            anyAnim = true;
+    auto protoAnimated = [](const GeoArchiveInstancerPrototype& proto) {
+        if (proto.animTimes.empty()) return false;
+        if (!proto.animCounts.empty()) {
+            if (proto.animCounts.size() != proto.animTimes.size()) return false;
+            std::size_t sum = 0;
+            for (int c : proto.animCounts) {
+                if (c < 0) return false;
+                sum += (std::size_t)c * 16;
+            }
+            return sum == proto.animTransforms.size();
         }
+        return !proto.restTransforms.empty() &&
+               proto.animTransforms.size() ==
+                   proto.animTimes.size() * proto.restTransforms.size();
+    };
+    bool anyAnim = false;
+    for (const GeoArchiveInstancerPrototype& proto : out.prototypes) {
+        if (protoAnimated(proto)) { anyAnim = true; break; }
     }
-    if (!anyAnim || totalFloats == 0) return true;
+    if (!anyAnim) return true;
 
     std::shared_ptr<const GeoArchiveFrameEval> st0, st1;
     double frac = 0.0;
@@ -5997,33 +6020,57 @@ ReadGeo::getInstancerAtTime(int idx, double time,
         if (frac > 1e-9)
             st1 = _imp->rt.ensureFrameState(archiveFps(), key + 1);
     }
-    if (!st0 || instIdx < 0 ||
-        instIdx >= (int)st0->instancerTransforms.size()) {
-        return true;
-    }
-    const std::vector<float>& full0 =
-        st0->instancerTransforms[(std::size_t)instIdx];
-    if (full0.size() != totalFloats) return true;
+    const std::size_t nprotos = out.prototypes.size();
+    auto frameData = [&](const std::shared_ptr<const GeoArchiveFrameEval>& st,
+                         const std::vector<float>*& full,
+                         const std::vector<int>*& counts) -> bool {
+        if (!st || instIdx < 0 ||
+            instIdx >= (int)st->instancerTransforms.size() ||
+            instIdx >= (int)st->instancerCounts.size()) {
+            return false;
+        }
+        counts = &st->instancerCounts[(std::size_t)instIdx];
+        full = &st->instancerTransforms[(std::size_t)instIdx];
+        return counts->size() == nprotos;
+    };
+    const std::vector<float>* full0 = nullptr;
+    const std::vector<int>* counts0 = nullptr;
+    if (!frameData(st0, full0, counts0)) return true;
+
     const std::vector<float>* full1 = nullptr;
-    if (st1 && instIdx < (int)st1->instancerTransforms.size()) {
-        const std::vector<float>& cand =
-            st1->instancerTransforms[(std::size_t)instIdx];
-        if (cand.size() == full0.size()) full1 = &cand;
-    }
+    const std::vector<int>* counts1 = nullptr;
+    const bool ok1 = frameData(st1, full1, counts1);
     std::vector<float> interp;
-    const std::vector<float>* src = &full0;
-    if (full1 && frac > 1e-9) {
-        interp.resize(full0.size());
-        const float a = (float)frac;
-        const float b = 1.0f - a;
-        for (std::size_t i = 0; i < full0.size(); ++i)
-            interp[i] = full0[i] * b + (*full1)[i] * a;
-        src = &interp;
+    const std::vector<float>* src = full0;
+    const std::vector<int>* srcCounts = counts0;
+    if (ok1 && frac > 1e-9) {
+        if (*counts0 == *counts1 && full0->size() == full1->size()) {
+            interp.resize(full0->size());
+            const float a = (float)frac;
+            const float b = 1.0f - a;
+            for (std::size_t i = 0; i < full0->size(); ++i)
+                interp[i] = (*full0)[i] * b + (*full1)[i] * a;
+            src = &interp;
+        } else if (frac >= 0.5) {
+            src = full1;
+            srcCounts = counts1;
+        }
     }
 
+    std::size_t expected = 0;
+    for (int c : *srcCounts) {
+        if (c < 0) return true;
+        expected += (std::size_t)c * 16;
+    }
+    if (expected != src->size()) return true;
+
     std::size_t off = 0;
-    for (GeoArchiveInstancerPrototype& proto : out.prototypes) {
-        const std::size_t len = proto.restTransforms.size();
+    for (std::size_t pi = 0; pi < out.prototypes.size(); ++pi) {
+        GeoArchiveInstancerPrototype& proto = out.prototypes[pi];
+        const int count = (*srcCounts)[pi];
+        const std::size_t len = (std::size_t)count * 16;
+        proto.restTransforms.resize(len);
+        proto.instanceCount = count;
         if (len && off + len <= src->size()) {
             std::memcpy(proto.restTransforms.data(), &(*src)[off],
                         len * sizeof(float));

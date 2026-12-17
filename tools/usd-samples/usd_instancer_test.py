@@ -5,14 +5,16 @@
 #       Natron\tools\usd-samples\usd_instancer_test.py
 #
 # Fixture: make_usd_instancer_sample.py writes usd_instancer_anim.usda with two
-# prototypes (ProtoA / ProtoB), static protoIndices [0,1,0,1,0], and a positions
-# track moving every instance +1 in Y between frames 1 and 11.
+# prototypes (ProtoA / ProtoB), protoIndices [0,1,0,1,0] at frame 1 changing to
+# [1,1,0,1,1] at frame 11, and a positions track moving every instance +1 in Y
+# between frames 1 and 11.
 #
 # Checks:
 #  * helper archive rest transforms group 3 instances under ProtoA (x=0,4,8)
 #    and 2 under ProtoB (x=2,6);
-#  * each prototype carries anim.times [1/24, 11/24] and frame-major
-#    transforms blocks whose translation moves +1 Y at the second sample;
+#  * each prototype carries anim.times [1/24, 11/24], per-time counts
+#    (ProtoA [3,1], ProtoB [2,4]) and concatenated transform blocks whose
+#    translations account for membership changes and +1 Y at the second sample;
 #  * Cycles renders frame 1 and frame 11 through ReadGeo multi-emit native
 #    instancing; the lit-pixel centroid shifts upward by the instance motion
 #    (proving getInstancerAtTime reaches the renderer).
@@ -214,8 +216,11 @@ def check_archive():
             fail("ProtoB rest %r != %r" % (got, want))
             return
 
-    for name, proto, n, xs in (("ProtoA", a, 3, (0, 4, 8)),
-                               ("ProtoB", b, 2, (2, 6))):
+    cases = (
+        ("ProtoA", a, [3, 1], (0, 4, 8), (4,)),
+        ("ProtoB", b, [2, 4], (2, 6), (0, 2, 6, 8)),
+    )
+    for name, proto, counts_want, xs0, xs1 in cases:
         anim = proto.get("anim")
         if not anim:
             fail("%s has no anim" % name)
@@ -225,21 +230,30 @@ def check_archive():
                 abs(times[1] - 11.0 / 24.0) > 1e-9:
             fail("%s anim times %r" % (name, times))
             continue
-        buf = f32(archive, base, anim["transforms"])
-        if len(buf) != 2 * n * 16:
-            fail("%s anim transforms %d != %d" %
-                 (name, len(buf), 2 * n * 16))
+        counts = anim.get("counts") or []
+        if counts != counts_want:
+            fail("%s anim counts %r != %r" %
+                 (name, counts, counts_want))
             continue
-        t0 = translations(buf[:n * 16], n)
-        t1 = translations(buf[n * 16:], n)
-        for i, x in enumerate(xs):
-            if not near3(t0[i], (x, 0, 0)):
-                fail("%s anim frame1[%d] %r" % (name, i, t0[i]))
+        buf = f32(archive, base, anim["transforms"])
+        want_len = (counts[0] + counts[1]) * 16
+        if len(buf) != want_len:
+            fail("%s anim transforms %d != %d" %
+                 (name, len(buf), want_len))
+            continue
+        n0 = counts[0]
+        n1 = counts[1]
+        t0 = translations(buf[:n0 * 16], n0)
+        t1 = translations(buf[n0 * 16:(n0 + n1) * 16], n1)
+        for i, x in enumerate(xs0):
+            if i >= len(t0) or not near3(t0[i], (x, 0, 0)):
+                fail("%s anim frame1[%d] %r" % (name, i, t0[i] if i < len(t0) else None))
                 break
-            if not near3(t1[i], (x, 1, 0)):
-                fail("%s anim frame11[%d] %r" % (name, i, t1[i]))
+        for i, x in enumerate(xs1):
+            if i >= len(t1) or not near3(t1[i], (x, 1, 0)):
+                fail("%s anim frame11[%d] %r" % (name, i, t1[i] if i < len(t1) else None))
                 break
-        emit("PASS %s rest/animated transforms" % name)
+        emit("PASS %s rest/animated transforms + membership" % name)
 
 
 def render_frame(cyc, fr):
