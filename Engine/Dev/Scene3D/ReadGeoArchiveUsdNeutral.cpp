@@ -759,6 +759,15 @@ fillFloat3(const json& o, const char* k, double out[3])
     }
 }
 
+void
+fillFloat3f(const json& o, const char* k, float out[3])
+{
+    if (!o.contains(k) || !o[k].is_array() || o[k].size() < 3) return;
+    for (int i = 0; i < 3; ++i) {
+        if (o[k][i].is_number()) out[i] = o[k][i].get<float>();
+    }
+}
+
 bool
 fileExists(const std::string& p)
 {
@@ -931,6 +940,7 @@ parseUsdNeutralArchive(const unsigned char* fileData, std::size_t fileSize,
             mat.roughness = jnum(jm, "roughness", mat.roughness);
             mat.metallic = jnum(jm, "metallic", mat.metallic);
             mat.specular = jnum(jm, "specular", mat.specular);
+            fillFloat3f(jm, "specularTint", mat.specularTint);
             fillFloat3(jm, "emission", mat.emission);
             mat.emissionStrength = jnum(jm, "emissionStrength", mat.emissionStrength);
             mat.transmission = jnum(jm, "transmission", mat.transmission);
@@ -944,11 +954,18 @@ parseUsdNeutralArchive(const unsigned char* fileData, std::size_t fileSize,
             mat.metallicMapChannel = (int)jnum(jm, "metallicMapChannel", mat.metallicMapChannel);
             mat.normalMapPath = jstr(jm, "normalMapPath");
             mat.emissiveMapPath = jstr(jm, "emissiveMapPath");
+            mat.specularTintMapPath = jstr(jm, "specularTintMapPath");
+            mat.displacementMapPath = jstr(jm, "displacementMapPath");
+            mat.displacementScale = jnum(jm, "displacementScale", mat.displacementScale);
+            mat.displacementMidlevel = jnum(jm, "displacementMidlevel", mat.displacementMidlevel);
+            mat.displacementMethod = (int)jnum(jm, "displacementMethod", mat.displacementMethod);
             mat.diffuseUVLayer = jstr(jm, "diffuseUVLayer");
             mat.metallicRoughnessUVLayer = jstr(jm, "metallicRoughnessUVLayer");
             mat.opacityUVLayer = jstr(jm, "opacityUVLayer");
             mat.emissiveUVLayer = jstr(jm, "emissiveUVLayer");
             mat.normalUVLayer = jstr(jm, "normalUVLayer");
+            mat.specularTintUVLayer = jstr(jm, "specularTintUVLayer");
+            mat.displacementUVLayer = jstr(jm, "displacementUVLayer");
             {
                 auto readFx = [&](const char* prefix, GeoImportTextureFx& fx) {
                     const std::string p(prefix);
@@ -979,6 +996,13 @@ parseUsdNeutralArchive(const unsigned char* fileData, std::size_t fileSize,
                 readFx("opacity", mat.opacityFx);
                 readFx("emissive", mat.emissiveFx);
                 readFx("normal", mat.normalFx);
+                readFx("specularTint", mat.specularTintFx);
+                if (jm.contains("displacementWrapS") &&
+                    jm["displacementWrapS"].is_string())
+                    mat.displacementFx.wrapS = jm["displacementWrapS"].get<std::string>();
+                if (jm.contains("displacementWrapT") &&
+                    jm["displacementWrapT"].is_string())
+                    mat.displacementFx.wrapT = jm["displacementWrapT"].get<std::string>();
             }
             mat.baseColorFromVertexColor = jbool(jm, "baseColorFromVertexColor", false);
             mat.ormMetallicEnabled = jbool(jm, "ormMetallicEnabled", true);

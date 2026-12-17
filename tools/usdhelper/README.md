@@ -105,7 +105,7 @@ and from `ReadGeo`. Like Blender, `usd_ms.dll` still imports `python314.dll`
 `usdhelper_native.exe`, `usd_ms.dll`, `python314.dll`, `tbb*`, `msvcp140` and the
 `pxr/pluginfo` resources â€” but no `python.exe`/script is used.
 
-Native coverage (v0.17.0): hierarchy, transforms, materials, UVs/vertex colors,
+Native coverage (v0.18.0): hierarchy, transforms, materials, UVs/vertex colors,
 cameras, lights, **Catmull-Clark subdivision**, **curves** (BasisCurves linear
 polylines plus cubic Bezier / B-spline / Catmull-Rom evaluation, periodic wrap,
 per-point/per-curve widths; **rational + non-rational NURBS** via de Boor,
@@ -203,16 +203,23 @@ The `--report` JSON records `curvePrims`, `curveControlPoints`,
   named per-corner channel in `meshes[].uvLayers[]` (baked set+transform) and
   the material records `<map>UVLayer = "UVL<mat>_<slot>"` (helper 0.10.0);
   `MeshData::uvLayers` + `CyclesRenderer`'s `UVMapNode` bind it to that map's
-  `ImageTexture.vector`. Specular/displacement/transmission maps still reuse
-  the primary UVs; subdivided meshes skip the extra layers; the viewport and
-  ScanlineRender only consume `uvs`. Full schema: `NEUTRAL-ARCHIVE.md`.
+  `ImageTexture.vector`. Helper 0.18.0 adds UsdPreviewSurface `specularColor`
+  and `displacement` maps to that per-map UV/FX machinery (`specularTint` and
+  `displacement` slots). Subdivided meshes skip the extra layers; the viewport
+  and ScanlineRender only consume `uvs`. Full schema: `NEUTRAL-ARCHIVE.md`.
   `UsdUVTexture.inputs:scale`/`bias` and `wrapS`/`wrapT` (`repeat`/`clamp`/
   `mirror`/`black`) are recorded per map as `<map>Scale/Bias/WrapS/WrapT`
   (helper 0.11.0) and applied by Cycles (VectorMath multiply/add, texture
   extension); `Separate`/`Combine` chains are resolved while chasing the
   texture, so the map channel and leaf path follow the routed texture.
+  `specularColor` (constant color or texture) drives Cycles' **Specular Tint**
+  color, matching Blender's USD importer rather than discarding it.
+  `displacement` height textures map their `UsdUVTexture` scale/bias to the
+  Cycles Displacement node Scale/Midlevel (`avg(scale)`, `-avg(bias)/avg(scale)`)
+  with displacement method **Both** (move + bump), like Blender's USD reader.
   Remaining: arbitrary arithmetic shader networks and Combine over several
-  textures.
+  textures; legacy Material3D specular/transmission maps stay on the standard
+  UV channel.
 - Authored normals (helper 0.12.0, animated/skinned 0.13.0, blend-shape
   offsets 0.14.0): `UsdGeomPointBased.normals` (`vertex`, `faceVarying`,
   `uniform`, `constant`) are emitted per face corner as `meshes[].normals`
@@ -231,6 +238,15 @@ The `--report` JSON records `curvePrims`, `curveControlPoints`,
   only; other subset families stay in the parent entry, and faces not covered
   by any material subset are emitted as a synthetic `__remaining` entry bound
   to the mesh's own material.
+- UsdShade PBR polish (helper 0.18.0): `specularColor` constants and
+  `UsdUVTexture` maps are carried as `materials[].specularTint` /
+  `specularTintMapPath` (+ `specularTintUVSet`/`UVTransform`/`UVLayer` and
+  `specularTintScale`/`Bias`/`WrapS`/`WrapT`); `displacement` textures are
+  carried as `displacementMapPath` (+ `displacementUVSet`/`UVTransform`/
+  `UVLayer`, `displacementWrapS`/`WrapT`, scalar `displacementScale` /
+  `displacementMidlevel`, `displacementMethod`). Cycles wires the specular
+  color map to Specular Tint and the displacement map to Displacement/Height
+  with `UVMapNode` per-map lookup and wrap modes.
 - Blend shapes deform skinned/animated meshes and curves (helper 0.17.0; a
   morph-only mesh/curve with no `SkelRoot` animation source is not applied);
   blend-shape point and `vertex`/`varying` normal offsets (including inbetweens
@@ -304,7 +320,9 @@ Curves are tessellated: round tubes use an n-gon cross-section (default 12
 sides, rotation-minimizing frames) or, when authored `normals` exist, the flat
 ribbon profile; NURBS are rational when `pointWeights` are authored and honor
 authored `ranges`; curve mesh entries carry per-corner normals (analytic radial
-for round tubes, geometric `cross(side, tangent)` for ribbons). The
+for round tubes, geometric `cross(side, tangent)` for ribbons). Mesh-archive
+materials also carry UsdPreviewSurface `specularColor` (constant + texture) and
+`displacement` maps; Material3D-scale per-map UV/FX beyond these remains. The
 authored `CurveWidths` are
 clamped to half the median point spacing so exported hair/guide curves (wide
 `width` on densely sampled points) no longer blow up into metre-scale blobs;

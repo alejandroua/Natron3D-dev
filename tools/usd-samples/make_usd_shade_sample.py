@@ -21,6 +21,12 @@ directory:
   roughness through a Separate(outg) node and metallic through
   Separate(outg) <- Combine(in2) <- texture.r. Exercises the deeper-UsdShade
   per-texture transform/wrap fields and Separate/Combine routing.
+
+Also writes `usd_pbr_polish.usda` (PBR polish fixture, helper 0.18.0):
+`SpecCube` material `MatPolish` has `specularColor` from a texture on
+`st_spec` through an affine transform + FX and `displacement` from a texture
+on `st_disp` through an affine transform (scale/bias folded to Scale/Midlevel);
+`ConstantTintCube` has constant `specularColor=(0.25,0.5,0.75)`.
 """
 
 import os
@@ -256,6 +262,96 @@ def build(path, tex_rel):
     print("wrote", path)
 
 
+def build_pbr_polish(path, tex_rel):
+    """Specular Tint (specularColor) + displacement map fixture (helper 0.18)."""
+    if os.path.isfile(path):
+        os.remove(path)
+    stage = Usd.Stage.CreateNew(path)
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+    root = UsdGeom.Xform.Define(stage, "/PolishScene")
+    stage.SetDefaultPrim(root.GetPrim())
+
+    st_spec = [(0.1, 0.15), (0.9, 0.15), (0.9, 0.85), (0.1, 0.85)] * 2
+    st_disp = [(0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75)] * 2
+    st_plain = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] * 2
+    cube(stage, "/PolishScene/SpecCube", 0.0,
+         uv_sets={"st": st_plain, "st_spec": st_spec, "st_disp": st_disp})
+    mat, sh = surface_material(stage, "/PolishScene/Materials/MatPolish", 0.3)
+    sh.CreateInput("specularColor", Sdf.ValueTypeNames.Color3f).Set(
+        Gf.Vec3f(1.0, 1.0, 1.0))
+
+    # specularColor <- texture on st_spec through an affine transform + FX.
+    spec_tex = UsdShade.Shader.Define(
+        stage, "/PolishScene/Materials/MatPolish/SpecTex")
+    spec_tex.CreateIdAttr("UsdUVTexture")
+    spec_tex.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(
+        Sdf.AssetPath(tex_rel))
+    spec_tex.CreateInput("scale", Sdf.ValueTypeNames.Float4).Set(
+        Gf.Vec4f(0.5, 0.5, 0.5, 1.0))
+    spec_tex.CreateInput("bias", Sdf.ValueTypeNames.Float4).Set(
+        Gf.Vec4f(0.1, 0.2, 0.3, 0.0))
+    spec_tex.CreateInput("wrapS", Sdf.ValueTypeNames.Token).Set("clamp")
+    spec_tex.CreateOutput("rgb", Sdf.ValueTypeNames.Float3)
+    spec_xf = UsdShade.Shader.Define(
+        stage, "/PolishScene/Materials/MatPolish/SpecXform")
+    spec_xf.CreateIdAttr("UsdTransform2d")
+    spec_xf.CreateInput("scale", Sdf.ValueTypeNames.Float2).Set(
+        Gf.Vec2f(0.5, 0.25))
+    spec_xf.CreateInput("translation", Sdf.ValueTypeNames.Float2).Set(
+        Gf.Vec2f(0.125, 0.375))
+    spec_xf.CreateInput("in", Sdf.ValueTypeNames.Float2).ConnectToSource(
+        _reader(stage, "/PolishScene/Materials/MatPolish/SpecST",
+                "st_spec").ConnectableAPI(), "result")
+    spec_tex.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(
+        spec_xf.ConnectableAPI(), "result")
+    sh.CreateInput("specularColor", Sdf.ValueTypeNames.Color3f) \
+        .ConnectToSource(spec_tex.ConnectableAPI(), "rgb")
+
+    # displacement <- texture on st_disp + affine transform; scale/bias map
+    # to Displacement Scale/Midlevel (2.0 / -0.1).
+    disp_tex = UsdShade.Shader.Define(
+        stage, "/PolishScene/Materials/MatPolish/DispTex")
+    disp_tex.CreateIdAttr("UsdUVTexture")
+    disp_tex.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(
+        Sdf.AssetPath(tex_rel))
+    disp_tex.CreateInput("scale", Sdf.ValueTypeNames.Float4).Set(
+        Gf.Vec4f(2.0, 2.0, 2.0, 1.0))
+    disp_tex.CreateInput("bias", Sdf.ValueTypeNames.Float4).Set(
+        Gf.Vec4f(0.2, 0.2, 0.2, 0.0))
+    disp_tex.CreateInput("wrapT", Sdf.ValueTypeNames.Token).Set("mirror")
+    disp_tex.CreateOutput("rgb", Sdf.ValueTypeNames.Float3)
+    disp_xf = UsdShade.Shader.Define(
+        stage, "/PolishScene/Materials/MatPolish/DispXform")
+    disp_xf.CreateIdAttr("UsdTransform2d")
+    disp_xf.CreateInput("scale", Sdf.ValueTypeNames.Float2).Set(
+        Gf.Vec2f(2.0, 2.0))
+    disp_xf.CreateInput("translation", Sdf.ValueTypeNames.Float2).Set(
+        Gf.Vec2f(0.0, 0.25))
+    disp_xf.CreateInput("in", Sdf.ValueTypeNames.Float2).ConnectToSource(
+        _reader(stage, "/PolishScene/Materials/MatPolish/DispST",
+                "st_disp").ConnectableAPI(), "result")
+    disp_tex.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(
+        disp_xf.ConnectableAPI(), "result")
+    sh.CreateInput("displacement", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(disp_tex.ConnectableAPI(), "rgb")
+    UsdShade.MaterialBindingAPI.Apply(
+        stage.GetPrimAtPath("/PolishScene/SpecCube")).Bind(mat)
+
+    # Constant specularColor -> Specular Tint.
+    cube(stage, "/PolishScene/ConstantTintCube", 3.0,
+         uv_sets={"st": st_plain})
+    mat_t, sh_t = surface_material(
+        stage, "/PolishScene/Materials/MatTint", 0.4)
+    sh_t.CreateInput("specularColor", Sdf.ValueTypeNames.Color3f).Set(
+        Gf.Vec3f(0.25, 0.5, 0.75))
+    UsdShade.MaterialBindingAPI.Apply(
+        stage.GetPrimAtPath("/PolishScene/ConstantTintCube")).Bind(mat_t)
+
+    stage.GetRootLayer().Save()
+    print("wrote", path)
+
+
 def _reader(stage, path, varname):
     r = UsdShade.Shader.Define(stage, path)
     r.CreateIdAttr("UsdPrimvarReader_float2")
@@ -277,6 +373,8 @@ def main():
         (0, 0, 255, 255), (255, 255, 0, 255)])
     build(os.path.join(ASSETS, "usd_shade_cube.usda"),
           "textures/shade_tex.png")
+    build_pbr_polish(os.path.join(ASSETS, "usd_pbr_polish.usda"),
+                     "textures/shade_tex.png")
     return 0
 
 

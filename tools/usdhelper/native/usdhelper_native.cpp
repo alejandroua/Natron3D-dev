@@ -973,6 +973,7 @@ struct Emitter {
         m["roughness"] = 0.5;
         m["metallic"] = 0.0;
         m["specular"] = 0.5;
+        m["specularTint"] = json::array({1.0, 1.0, 1.0});
         m["emission"] = json::array({1.0, 1.0, 1.0});
         m["emissionStrength"] = 0.0;
         m["transmission"] = 0.0;
@@ -1425,6 +1426,29 @@ struct Emitter {
                 m["metallic"] = d;
             }
             if (getFloat("specular", d)) m["specular"] = d;
+            {
+                // UsdPreviewSurface specularColor (color3, specular workflow):
+                // either a texture (mapped to Cycles' Specular Tint color, as
+                // Blender's USD importer does) or a constant color.
+                UsdShadeInput specIn = shader.GetInput(TfToken("specularColor"));
+                if (specIn) {
+                    uvSet.clear();
+                    uvXf = json();
+                    fx = json();
+                    if (texturePath(specIn, p, ch, &uvSet, &uvXf, &fx)) {
+                        m["specularTintMapPath"] = p;
+                        storeUV("specularTint", uvSet, uvXf);
+                        storeFx("specularTint", fx);
+                    } else {
+                        float sc[3];
+                        if (getVec3("specularColor", sc)) {
+                            m["specularTint"] = json::array({sc[0], sc[1], sc[2]});
+                        } else if (getFloat("specularColor", d)) {
+                            m["specularTint"] = json::array({d, d, d});
+                        }
+                    }
+                }
+            }
             if (getFloat("ior", d)) m["ior"] = d;
             UsdShadeInput opacity = shader.GetInput(TfToken("opacity"));
             uvSet.clear();
@@ -1465,6 +1489,50 @@ struct Emitter {
                 m["normalMapPath"] = npath;
                 storeUV("normal", uvSet, uvXf);
                 storeFx("normal", fx);
+            }
+            {
+                // UsdPreviewSurface displacement: a height texture. Blender's
+                // USD importer maps the texture's scale/bias into Displacement
+                // node Scale/Midlevel (scale = avg RGB scale, midlevel =
+                // -avg bias / avg scale) and uses Displacement+Bump; wrap modes
+                // stay on the image lookup.
+                UsdShadeInput dispIn = shader.GetInput(TfToken("displacement"));
+                if (dispIn) {
+                    uvSet.clear();
+                    uvXf = json();
+                    fx = json();
+                    if (texturePath(dispIn, p, ch, &uvSet, &uvXf, &fx)) {
+                        double ds = 1.0, db = 0.0;
+                        if (fx.is_object()) {
+                            if (fx.contains("scale") && fx["scale"].is_array() &&
+                                fx["scale"].size() >= 3) {
+                                ds = 0.0;
+                                for (int i = 0; i < 3; ++i)
+                                    ds += fx["scale"][(std::size_t)i].get<double>();
+                                ds /= 3.0;
+                            }
+                            if (fx.contains("bias") && fx["bias"].is_array() &&
+                                fx["bias"].size() >= 3) {
+                                db = 0.0;
+                                for (int i = 0; i < 3; ++i)
+                                    db += fx["bias"][(std::size_t)i].get<double>();
+                                db /= 3.0;
+                            }
+                        }
+                        m["displacementMapPath"] = p;
+                        m["displacementScale"] = ds;
+                        m["displacementMidlevel"] =
+                            (std::abs(ds) > 1e-12) ? (-db / ds) : 0.5;
+                        m["displacementMethod"] = 2;  // Both (move + bump)
+                        storeUV("displacement", uvSet, uvXf);
+                        if (fx.is_object()) {
+                            if (fx.contains("wrapS") && fx["wrapS"].is_string())
+                                m["displacementWrapS"] = fx["wrapS"];
+                            if (fx.contains("wrapT") && fx["wrapT"].is_string())
+                                m["displacementWrapT"] = fx["wrapT"];
+                        }
+                    }
+                }
             }
         }
 
@@ -2497,7 +2565,8 @@ struct Emitter {
                 const json dXf = mm.contains("diffuseUVTransform")
                                      ? mm["diffuseUVTransform"] : json();
                 static const char* const kMapSlots[] = {
-                    "metallicRoughness", "opacity", "emissive", "normal"};
+                    "metallicRoughness", "opacity", "emissive", "normal",
+                    "specularTint", "displacement"};
                 for (const char* slot : kMapSlots) {
                     const std::string sk(slot);
                     const std::string set =
@@ -4338,7 +4407,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.17.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.18.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
@@ -4469,7 +4538,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.17.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.18.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;

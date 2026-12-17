@@ -85,6 +85,9 @@ struct GeoImportMaterial
     double roughness = 0.5;
     double metallic = 0.0;
     double specular = 0.5;
+    // UsdPreviewSurface specularColor (color3, specular workflow) -> Cycles
+    // Specular Tint. Constant tint plus optional texture map (helper 0.18.0).
+    float specularTint[3] = { 1.f, 1.f, 1.f };
     double emission[3] = { 1.0, 1.0, 1.0 };
     double emissionStrength = 0.0;
     double transmission = 0.0;
@@ -115,6 +118,17 @@ struct GeoImportMaterial
     // Emission color texture (UsdPreviewSurface emissiveColor -> UsdUVTexture).
     // Empty = the file carries none (emission is the scalar/color above).
     std::string emissiveMapPath;
+    // UsdPreviewSurface specularColor texture (color; helper 0.18.0) and
+    // displacement height texture (helper 0.18.0). Empty = none.
+    std::string specularTintMapPath;
+    std::string displacementMapPath;
+    // Displacement mapping parameters (helper 0.18.0). USD textures map their
+    // scale/bias to Displacement Scale/Midlevel and use Both (move + bump),
+    // matching Blender's USD importer. Defaults mirror MaterialProvider's
+    // Bump/0.1/0.5 for older archives.
+    double displacementScale = 0.1;
+    double displacementMidlevel = 0.5;
+    int displacementMethod = 0;  // MaterialProvider::MaterialDisplacementMethod
     // Per-map UV channels (OpenUSD only). The mesh's standard `uvs` channel is
     // baked from the DIFFUSE map's uv set + UsdTransform2d; a map whose set or
     // transform differs carries the name of an extra MeshData::uvLayers channel
@@ -124,14 +138,20 @@ struct GeoImportMaterial
     std::string opacityUVLayer;
     std::string emissiveUVLayer;
     std::string normalUVLayer;
+    std::string specularTintUVLayer;
+    std::string displacementUVLayer;
     // Per-map UsdUVTexture scale/bias/wrap (OpenUSD). Roughness/metallic are
     // tracked separately even though they usually share one packed file.
+    // Displacement uses only wrapS/wrapT here (scale/bias are folded into
+    // displacementScale/Midlevel above, matching Blender's USD importer).
     GeoImportTextureFx diffuseFx;
     GeoImportTextureFx roughnessFx;
     GeoImportTextureFx metallicFx;
     GeoImportTextureFx opacityFx;
     GeoImportTextureFx emissiveFx;
     GeoImportTextureFx normalFx;
+    GeoImportTextureFx specularTintFx;
+    GeoImportTextureFx displacementFx;
     // UsdPreviewSurface diffuseColor driven by a UsdPrimvarReader_float3
     // (varname="displayColor"): the base color is the mesh's per-corner
     // displayColor primvar, NOT the scalar above. Cycles links the mesh's

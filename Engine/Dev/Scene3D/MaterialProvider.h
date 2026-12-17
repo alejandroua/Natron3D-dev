@@ -38,6 +38,10 @@ public:
     virtual double getMaterialRoughness(double time) const = 0;
     virtual double getMaterialMetallic(double time) const = 0;
     virtual double getMaterialSpecular(double time) const = 0;
+    /** Cycles Specular Tint color (UsdPreviewSurface specularColor). */
+    virtual void getMaterialSpecularTint(double /*time*/, double& r, double& g,
+                                         double& b) const
+    { r = 1.0; g = 1.0; b = 1.0; }
     virtual void getMaterialEmission(double time, double& r, double& g, double& b, double& strength) const = 0;
     virtual double getMaterialTransmission(double time) const = 0;
     virtual double getMaterialIOR(double time) const = 0;
@@ -74,6 +78,8 @@ public:
     virtual int getMaterialRoughnessMapChannel() const { return 1; }
     virtual int getMaterialMetallicMapChannel() const { return 2; }
     virtual std::string getMaterialEmissionMapFile() const { return std::string(); }
+    /** UsdPreviewSurface specularColor color map -> Cycles Specular Tint color. */
+    virtual std::string getMaterialSpecularTintMapFile() const { return std::string(); }
     virtual std::string getMaterialTransmissionMapFile() const { return std::string(); }
     virtual double getMaterialNormalStrength(double /*time*/) const { return 1.0; }
 
@@ -86,6 +92,8 @@ public:
     virtual std::string getMaterialNormalUVLayer() const { return std::string(); }
     virtual std::string getMaterialEmissionUVLayer() const { return std::string(); }
     virtual std::string getMaterialOpacityUVLayer() const { return std::string(); }
+    virtual std::string getMaterialSpecularTintUVLayer() const { return std::string(); }
+    virtual std::string getMaterialDisplacementUVLayer() const { return std::string(); }
 
     /** Texture slots for getMaterialTextureFx. */
     enum MaterialTextureSlot {
@@ -94,7 +102,9 @@ public:
         eMaterialTextureMetallic = 2,
         eMaterialTextureNormal = 3,
         eMaterialTextureEmission = 4,
-        eMaterialTextureOpacity = 5
+        eMaterialTextureOpacity = 5,
+        eMaterialTextureSpecularTint = 6,
+        eMaterialTextureDisplacement = 7
     };
     /** Per-texture UsdUVTexture scale/bias (RGBA) + USD wrap modes ("clamp",
      *  "black", "mirror"; empty = repeat). */

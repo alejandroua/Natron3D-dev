@@ -437,6 +437,10 @@ texture FX through `MaterialProvider` / `CyclesRenderer`.
   PSNR 41.07 -> 41.02; the `Col` meshes contribute little at this camera and
   Blender also honours them). `usd_read_test` 22/22, subset and skinning
   numeric acceptance green.
+- **PBR polish (helper 0.18.0)**: `specularColor` (constant + texture) now
+  maps to Cycles' Specular Tint color, and `displacement` height textures map
+  to Cycles Displacement with texture scale/bias folded into Scale/Midlevel and
+  method Both (matching Blender's USD importer). See §11.15.
 - **Remaining**: general PreviewSurface shader networks beyond
   texture -> (`Separate`/`Combine`) -> input (arithmetic nodes, multi-texture
   Combines); `Material3D` has no per-map layer or FX knobs (Cycles is the
@@ -497,14 +501,16 @@ control points, so cubic bases and NURBS were imported as coarse polylines.
 
 Status 2026-12-17: **coverage DONE; load perf partial.**
 
-- `usdhelper_native.exe` (0.17.0) covers instancers (including animated
+- `usdhelper_native.exe` (0.18.0) covers instancers (including animated
   per-prototype instance transforms), curves (rational and periodic NURBS,
   `ranges` narrowing, adaptive sampling, round/ribbon profiles, per-corner
   normals, blend shapes), animation, skinning, blend shapes, GeomSubset splits
-  and the deeper-UsdShade subset, so **all Tier-1 scenes load natively; there is
-  no Python-helper fallback left** (the engine's USD path is native-only).
+  and the deeper-UsdShade subset (including specularColor and displacement
+  maps), so **all Tier-1 scenes load natively; there is no Python-helper
+  fallback left** (the engine's USD path is native-only).
   Remaining coverage gaps: none known beyond exact circular tube silhouettes
-  (documented limitation). See §11.14 for the 0.17.0 additions.
+  (documented limitation). See §11.14 for the 0.17.0 additions and §11.15 for
+  the 0.18.0 polish.
 - **Load perf**: the neutral-archive reader is **memory-mapped/zero-copy**
   (`NATRON_USD_NO_MMAP=1` restores the buffered path), the helper streams the
   archive over a pipe (`--stdout`) so the cold path has no intermediate write
@@ -566,10 +572,11 @@ Cycles modification needed). Primary `uvs` stay the diffuse set/transform
 (viewport/Scanline unchanged; `reverseMeshWinding` swaps the layer corners).
 Fixtures: `usd_shade_cube.usda` MultiUV cube + `usd_shade_test.py` archive
 checks; `usd_uvlayer_render_test.py` Cycles render (emissive reads `st2` ->
-green; falls back to standard `st` -> red). Remaining: specular /
-displacement / transmission maps still use the standard channel; subdivided
-meshes are skipped (guard on the cage corner count); `Material3D` has no
-per-map layer inputs.
+green; falls back to standard `st` -> red). Helper 0.18.0 extends per-map
+UV/FX layers to `specularTint` and `displacement` (see §11.15). Remaining:
+legacy `Material3D` specular/transmission maps still use the standard channel;
+subdivided meshes are skipped (guard on the cage corner count); `Material3D`
+has no per-map layer inputs.
 
 Deferred (not cheap): animated
 PointInstancer transforms (helper samples one time code; archive has no
@@ -679,32 +686,6 @@ fidelity):
   normals; `usdhelper.py` (Python parity helper) does not emit them;
   blend-shape normal offsets skip `faceVarying`/`uniform`/`constant` normals
   (same as OpenUSD `BakeSkinning`).
-
-### 11.11 Hydra renderer host (LOW PRIORITY, plan only — 2026-12-17)
-
-**Not started; low priority after the USD import/fidelity work.** Goal: an
-optional path to render USD stages through a Hydra render delegate (e.g.
-3Delight `hdNSI`) without making Hydra a requirement for Cycles/ScanlineRender.
-
-- **Architecture constraint**: the `usd-core 26.11` wheel ships only the
-  `pxr.UsdHydra` schema; it carries no Hydra runtime/libs. Upstream OpenUSD /
-  Hydra on Windows is MSVC-built while Natron is MinGW, so the preferred shape
-  is an **out-of-process MSVC Hydra host** (like `usdhelper_native.exe`),
-  exchanging scene sync/dirty updates and `HdRenderBuffer` readbacks with
-  Natron. Building OpenUSD + Hydra from source is the fallback.
-- **Hydra stack**: Hydra 2.0 scene indices (`UsdImagingStageSceneIndex`,
-  `HdSceneIndexPluginRegistry`), persistent `HdRenderIndex`, delegate
-  discovery via `HdRenderDelegateRegistry`, and `HdChangeTracker` dirty
-  propagation for interactive edits.
-- **Planned features**: delegate selection (with ABI/version diagnostics and
-  crash isolation); dynamic render settings + AOVs; native USD scene data and
-  custom `Scene3D` scene-index adapters; UsdShade/UsdPreviewSurface/Sdr
-  material translation; UsdLux/cameras/instancing/subdivision/motion blur;
-  `HdRenderBuffer` readback into Natron images; OCIO display/view handling;
-  headless `NatronRenderer` support; reference-delegate regression tests. Keep
-  Cycles behind a shared renderer-backend abstraction rather than forking the
-  graph.
-- **Reference delegate**: 3Delight `hdNSI` (`https://gitlab.com/3Delight/HydraNSI`).
 
 ### 11.12 Skinned curves (2026-12-17)
 
@@ -817,9 +798,48 @@ DONE (helper `usdhelper_native 0.17.0`).
   `getInstancerAtTime` reaches the renderer). All USD suites + `07-verify`
   DONE_OK.
 - **Limitations**: exact circular tube silhouette (still an n-gon); animated
-  PointInstancer membership counts changing over time are skipped;
-  `getInstancerAtTime` samples integer frame keys (no subframe transform
-  interpolation).
+  PointInstancer membership counts changing over time are skipped.
+  `getInstancerAtTime` now linearly interpolates between integer frame
+  evaluations for sub-frame times (§11.15).
+
+### 11.15 USD polish: specularColor + displacement maps, instancer subframe (2026-12-17)
+
+DONE (helper `usdhelper_native 0.18.0`).
+
+- **Specular Tint**: `UsdPreviewSurface.specularColor` constants (color3 or
+  scalar) are emitted as `materials[].specularTint` and wired to Cycles
+  Principled's **Specular Tint** color; a connected `UsdUVTexture` is emitted
+  as `specularTintMapPath` with per-map `specularTintUVSet`/`UVTransform`/
+  `UVLayer` and `specularTintScale/Bias/WrapS/WrapT`. Engine plumbing:
+  `GeoImportMaterial::specularTint/specularTintMapPath/specularTintUVLayer/
+  specularTintFx`, `MaterialProvider::getMaterialSpecularTint` +
+  `getMaterialSpecularTintMapFile/UVLayer` + `eMaterialTextureSpecularTint`,
+  `ReadGeo`/archive adapters and `CyclesRenderer` wiring (raw color space,
+  matching Blender's USD importer).
+- **Displacement**: `UsdPreviewSurface.displacement` height `UsdUVTexture`
+  maps are emitted as `materials[].displacementMapPath` with
+  `displacementUVSet/UVTransform/UVLayer`, `displacementWrapS/WrapT`, scalar
+  `displacementScale`/`displacementMidlevel` and `displacementMethod` (2 =
+  Both). Texture RGB scale/bias averages map to Cycles Displacement Scale/
+  Midlevel (`avg(scale)`, `-avg(bias)/avg(scale)`), matching Blender's USD
+  importer (`MA_DISPLACEMENT_BOTH`, data colorspace). Engine plumbing mirrors
+  the specular path (`GeoImportMaterial`, `MaterialProvider`,
+  `eMaterialTextureDisplacement`, adapters, `CyclesRenderer` Displacement/
+  Height + `UVMapNode` per-map layer).
+- **Per-map UV layers / FX**: the helper's `kMapSlots` now includes
+  `specularTint` and `displacement`, so each gets a named `meshes[].
+  uvLayers[]` channel when its UV set/transform differs from diffuse.
+- **Instancer sub-frame**: `ReadGeo::getInstancerAtTime` now linearly
+  interpolates the evaluated per-instancer transforms between the bracketing
+  integer frame states (same behavior as `nodeLocalAt` for motion blur),
+  instead of returning the floored key only.
+- **Fixtures / tests**: `make_usd_shade_sample.py` writes
+  `usd_pbr_polish.usda` (`SpecCube` with specularColor texture on `st_spec`
+  affine + FX and displacement map on `st_disp` + scale/bias; `ConstantTintCube`
+  with constant `specularColor=(0.25,0.5,0.75)`); `usd_shade_test.py` checks
+  all material fields and both UV layers/transforms. All USD suites +
+  `07-verify` DONE_OK. Remaining: general arithmetic shader networks and
+  multi-texture Combine; exact circular curve silhouette.
 
 ### Verification harness
 

@@ -172,11 +172,13 @@ query's blend-shape mapper.
 ### materials[]
 
 Mirrors `GeoImportMaterial` (see `ReadGeoImport.h`): `present`, `name`,
-`baseColor[3]`, `roughness`, `metallic`, `specular`, `emission[3]`,
-`emissionStrength`, `transmission`, `ior`, `diffuseMapPath`,
-`opacityMapPath`, `opacity`, `textureUsesAlpha`, `metallicRoughnessMapPath`,
-`roughnessMapChannel`, `metallicMapChannel`, `normalMapPath`,
-`baseColorFromVertexColor`, `ormMetallicEnabled`.
+`baseColor[3]`, `roughness`, `metallic`, `specular`, `specularTint[3]`,
+`specularTintMapPath`, `emission[3]`, `emissionStrength`, `transmission`,
+`ior`, `diffuseMapPath`, `opacityMapPath`, `opacity`, `textureUsesAlpha`,
+`metallicRoughnessMapPath`, `roughnessMapChannel`, `metallicMapChannel`,
+`normalMapPath`, `displacementMapPath`, `displacementScale`,
+`displacementMidlevel`, `displacementMethod`, `baseColorFromVertexColor`,
+`ormMetallicEnabled`.
 
 Deeper-UsdShade fields (native helper 0.6.0, optional):
 
@@ -184,7 +186,8 @@ Deeper-UsdShade fields (native helper 0.6.0, optional):
   (`displayColor`, `Col`, ...). When non-empty the mesh entry's `vertexColors`
   carry that primvar's values and `baseColorFromVertexColor` is true.
 - `<map>UVSet` / `<map>UVTransform` for `diffuse`, `metallicRoughness`,
-  `opacity`, `normal` (and `emissive`) - the texture-coordinate set name
+  `opacity`, `normal`, `emissive`, `specularTint` and `displacement` - the
+  texture-coordinate set name
   (omitted for `st`) and the 2x3 affine `[a,b,c,d,e,f]` (`u' = a*u + b*v + c`,
   `v' = d*u + e*v + f`), resolved from `UsdPrimvarReader_float2.varname` and
   `UsdTransform2d` (scale, then rotation, then translation).
@@ -207,6 +210,19 @@ Deeper-UsdShade fields (native helper 0.6.0, optional):
   `separate`/`combine`), so the recorded channel and leaf path follow the
   routed texture; per-input differing scale/bias and a Combine over multiple
   textures are not representable.
+- `specularTint[3]` (helper 0.18.0) - UsdPreviewSurface `specularColor`
+  constant (default `[1,1,1]`) carried to Cycles' **Specular Tint** color.
+- `specularTintMapPath` / `specularTintUVSet` / `specularTintUVTransform` /
+  `specularTintUVLayer` / `specularTintScale/Bias/WrapS/WrapT` (helper 0.18.0)
+  - `specularColor` connected to a `UsdUVTexture`; routed per-map like the
+  other texture slots (the map overrides the constant tint in Cycles).
+- `displacementMapPath` / `displacementUVSet` / `displacementUVTransform` /
+  `displacementUVLayer` / `displacementWrapS` / `displacementWrapT` /
+  `displacementScale` / `displacementMidlevel` / `displacementMethod` (helper
+  0.18.0) - UsdPreviewSurface `displacement` height texture. Scale/Midlevel are
+  scalars derived from the texture's `scale`/`bias` RGB averages (`avg(scale)`,
+  `-avg(bias)/avg(scale)`), and `displacementMethod = 2` (move + bump), matching
+  Blender's USD importer; wrapS/wrapT are tokens applied to the image lookup.
 
 ### instancers[]  (native instancing)
 
@@ -254,7 +270,9 @@ concatenates prototypes in order into
 `GeoArchiveFrameEval::instancerTransforms`; consumers use
 `ArchiveProvider::getInstancerAtTime(idx, time, out)`, whose prototype
 `restTransforms` are replaced by that frame's slice (falling back to rest for
-static archives/prototypes).
+static archives/prototypes). For sub-frame times, the provider linearly
+interpolates between the integer frame evaluations (matching the node-local
+interpolation used for motion blur).
 
 Prototype meshes are emitted as ordinary `meshes[]` entries only (the helper bakes
 the prototype subtree's local-to-instancer transform into their vertices) and are

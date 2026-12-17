@@ -18,6 +18,9 @@
 # per-map UV layer for the emissive channel of MultiUV, and record per-map
 # UsdUVTexture scale/bias/wrap + channel routing for FxCube.
 #
+# Also checks `usd_pbr_polish.usda` (helper 0.18.0): `MatPolish`
+# specularColor texture/constant + per-map UV layer/FX and displacement
+# map/UV layer/transform/scale/midlevel/method/wrap.
 # Prints "SHADE PASS/FAIL" lines and "SHADE RESULT DONE_OK" on success.
 
 import glob
@@ -329,6 +332,137 @@ def main():
                                       "diffuseWrap"))]
         if muv_extra:
             fail("MatUV unexpectedly carries fx fields %r" % muv_extra)
+
+    # --- PBR polish fixture: specularColor texture/constant + displacement ---
+    pbr_path = os.path.join(ASSETS, "usd_pbr_polish.usda")
+    if not os.path.isfile(pbr_path):
+        fail("fixture missing: %s" % pbr_path)
+    else:
+        pbr_geo, pbr_info = load_geo(pbr_path, "pbr", False)
+        if "| USD" not in pbr_info:
+            fail("pbr polish parse failed: %r" % pbr_info)
+        else:
+            pbr_found = newest_archive(
+                lambda s: s.replace("\\", "/").endswith(
+                    "usd_pbr_polish.usda"))
+            if not pbr_found:
+                fail("no pbr polish archive")
+            else:
+                p_archive, p_manifest, p_base, _ = pbr_found
+                p_mats = p_manifest.get("materials") or []
+                p_meshes = p_manifest.get("meshes") or []
+                p_by_name = {}
+                for i, m in enumerate(p_mats):
+                    p_by_name[str(m.get("name", ""))] = (i, m)
+                if "MatPolish" not in p_by_name or \
+                        "MatTint" not in p_by_name:
+                    fail("pbr materials missing: %r" % sorted(p_by_name))
+                else:
+                    mi, mp = p_by_name["MatPolish"]
+                    st = mp.get("specularTint")
+                    if not (isinstance(st, list) and len(st) == 3 and
+                            max(abs(float(st[i]) - 1.0)
+                                for i in range(3)) <= 1e-4):
+                        fail("MatPolish specularTint=%r != [1,1,1]" % st)
+                    if not str(mp.get("specularTintMapPath", "")).replace(
+                            "\\", "/").endswith("textures/shade_tex.png"):
+                        fail("MatPolish specularTintMapPath=%r"
+                             % mp.get("specularTintMapPath"))
+                    if str(mp.get("specularTintUVSet", "")) != "st_spec":
+                        fail("MatPolish specularTintUVSet=%r != 'st_spec'"
+                             % mp.get("specularTintUVSet"))
+                    want_spec_xf = [0.5, 0.0, 0.125, 0.0, 0.25, 0.375]
+                    sx = mp.get("specularTintUVTransform") or []
+                    if len(sx) != 6 or max(abs(float(sx[i]) - want_spec_xf[i])
+                                           for i in range(6)) > 1e-4:
+                        fail("MatPolish specularTintUVTransform=%r != %r"
+                             % (sx, want_spec_xf))
+                    want_layer = "UVL%d_specularTint" % mi
+                    if str(mp.get("specularTintUVLayer", "")) != want_layer:
+                        fail("MatPolish specularTintUVLayer=%r != %r"
+                             % (mp.get("specularTintUVLayer"), want_layer))
+                    vec4_ok("MatPolish specularTintScale",
+                            mp.get("specularTintScale"),
+                            [0.5, 0.5, 0.5, 1.0])
+                    vec4_ok("MatPolish specularTintBias",
+                            mp.get("specularTintBias"),
+                            [0.1, 0.2, 0.3, 0.0])
+                    if str(mp.get("specularTintWrapS", "")) != "clamp":
+                        fail("MatPolish specularTintWrapS=%r != 'clamp'"
+                             % mp.get("specularTintWrapS"))
+                    if not str(mp.get("displacementMapPath", "")).replace(
+                            "\\", "/").endswith("textures/shade_tex.png"):
+                        fail("MatPolish displacementMapPath=%r"
+                             % mp.get("displacementMapPath"))
+                    if str(mp.get("displacementUVSet", "")) != "st_disp":
+                        fail("MatPolish displacementUVSet=%r != 'st_disp'"
+                             % mp.get("displacementUVSet"))
+                    want_disp_xf = [2.0, 0.0, 0.0, 0.0, 2.0, 0.25]
+                    dx = mp.get("displacementUVTransform") or []
+                    if len(dx) != 6 or max(abs(float(dx[i]) - want_disp_xf[i])
+                                           for i in range(6)) > 1e-4:
+                        fail("MatPolish displacementUVTransform=%r != %r"
+                             % (dx, want_disp_xf))
+                    want_dlayer = "UVL%d_displacement" % mi
+                    if str(mp.get("displacementUVLayer", "")) != want_dlayer:
+                        fail("MatPolish displacementUVLayer=%r != %r"
+                             % (mp.get("displacementUVLayer"), want_dlayer))
+                    if abs(float(mp.get("displacementScale", 0.0)) - 2.0) > 1e-4:
+                        fail("MatPolish displacementScale=%r != 2.0"
+                             % mp.get("displacementScale"))
+                    if abs(float(mp.get("displacementMidlevel", 0.0)) +
+                           0.1) > 1e-4:
+                        fail("MatPolish displacementMidlevel=%r != -0.1"
+                             % mp.get("displacementMidlevel"))
+                    if int(mp.get("displacementMethod", -1)) != 2:
+                        fail("MatPolish displacementMethod=%r != 2"
+                             % mp.get("displacementMethod"))
+                    if str(mp.get("displacementWrapT", "")) != "mirror":
+                        fail("MatPolish displacementWrapT=%r != 'mirror'"
+                             % mp.get("displacementWrapT"))
+
+                    p_mesh = None
+                    for mm in p_meshes:
+                        if int(mm.get("material", -2)) == mi:
+                            p_mesh = mm
+                            break
+                    if p_mesh is None:
+                        fail("no mesh bound to MatPolish")
+                    else:
+                        layers = {str(l.get("name", "")): l
+                                  for l in (p_mesh.get("uvLayers") or [])}
+                        if set(layers) != {want_layer, want_dlayer}:
+                            fail("MatPolish uvLayers=%r != {%r,%r}" %
+                                 (sorted(layers), want_layer, want_dlayer))
+                        else:
+                            want_spec_uv = {(0.175, 0.4125),
+                                            (0.575, 0.4125),
+                                            (0.575, 0.5875),
+                                            (0.175, 0.5875)}
+                            luv = floats(p_archive, p_base,
+                                         layers[want_layer]["uvs"], 2)
+                            got = {(round(u, 4), round(v, 4)) for u, v in luv}
+                            if got != want_spec_uv:
+                                fail("specularTint layer UVs %r != %r" %
+                                     (sorted(got), sorted(want_spec_uv)))
+                            want_disp_uv = {(0.5, 0.75), (1.5, 0.75),
+                                            (1.5, 1.75), (0.5, 1.75)}
+                            duv = floats(p_archive, p_base,
+                                         layers[want_dlayer]["uvs"], 2)
+                            got = {(round(u, 4), round(v, 4)) for u, v in duv}
+                            if got != want_disp_uv:
+                                fail("displacement layer UVs %r != %r" %
+                                     (sorted(got), sorted(want_disp_uv)))
+
+                    ti, mt = p_by_name["MatTint"]
+                    ct = mt.get("specularTint")
+                    if not (isinstance(ct, list) and len(ct) == 3 and
+                            max(abs(float(ct[i]) - v)
+                                for i, v in enumerate([0.25, 0.5, 0.75]))
+                            <= 1e-4):
+                        fail("MatTint specularTint=%r != [0.25,0.5,0.75]" % ct)
+                    if mt.get("specularTintMapPath"):
+                        fail("MatTint should have no specularTint map")
 
     geo1, info1 = load_geo(path, "single", True)
     if "| USD" not in info1:

@@ -1077,6 +1077,11 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
     principled->set_roughness((float)mat->getMaterialRoughness(time));
     principled->set_metallic((float)mat->getMaterialMetallic(time));
     principled->set_specular_ior_level((float)mat->getMaterialSpecular(time));
+    {
+        double sr, sg, sb;
+        mat->getMaterialSpecularTint(time, sr, sg, sb);
+        principled->set_specular_tint(ccl::make_float3((float)sr, (float)sg, (float)sb));
+    }
     principled->set_transmission_weight((float)mat->getMaterialTransmission(time));
     principled->set_ior((float)mat->getMaterialIOR(time));
 
@@ -1365,6 +1370,23 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
         graph->connect(specTex->output("Color"), principled->input("Specular IOR Level"));
     }
 
+    // UsdPreviewSurface specularColor texture (color3): drives Principled's
+    // Specular Tint color, with its own UV set/transform and UsdUVTexture FX.
+    std::string specTintFile =
+        resolveTextureFrame(mat->getMaterialSpecularTintMapFile(), frame);
+    if (!specTintFile.empty()) {
+        ccl::ImageTextureNode* specTintTex = graph->create_node<ccl::ImageTextureNode>();
+        specTintTex->set_filename(ccl::ustring(specTintFile));
+        specTintTex->set_colorspace(ccl::ustring("__builtin_raw"));
+        const MaterialProvider::MaterialTextureFx specTintFx =
+            slotFx(MaterialProvider::eMaterialTextureSpecularTint);
+        applyWrap(specTintTex, specTintFx);
+        graph->connect(uvOutputFor(mat->getMaterialSpecularTintUVLayer()),
+                       specTintTex->input("Vector"));
+        graph->connect(applyColorFx(specTintTex, specTintFx),
+                       principled->input("Specular Tint"));
+    }
+
     // Displacement map. The material picks the method: DISPLACE_BUMP perturbs
     // shading normals only (legacy default); DISPLACE_TRUE makes Cycles run the
     // displacement shader per vertex before the BVH build and move the mesh's
@@ -1380,7 +1402,11 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
         ccl::DisplacementNode* disp = graph->create_node<ccl::DisplacementNode>();
         disp->set_midlevel((float)mat->getMaterialDisplacementMidlevel(time));
         disp->set_scale((float)mat->getMaterialDisplacementScale(time));
-        graph->connect(texCoord->output("UV"), dispTex->input("Vector"));
+        const MaterialProvider::MaterialTextureFx dispFx =
+            slotFx(MaterialProvider::eMaterialTextureDisplacement);
+        applyWrap(dispTex, dispFx);
+        graph->connect(uvOutputFor(mat->getMaterialDisplacementUVLayer()),
+                       dispTex->input("Vector"));
         graph->connect(dispTex->output("Color"), disp->input("Height"));
         graph->connect(disp->output("Displacement"), graph->output()->input("Displacement"));
         ccl::DisplacementMethod method = ccl::DISPLACE_BUMP;

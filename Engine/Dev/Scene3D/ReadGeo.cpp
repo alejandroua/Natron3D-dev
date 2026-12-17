@@ -388,6 +388,8 @@ struct RGEntryMaterialAdapter : public MaterialProvider
     double getMaterialRoughness(double) const OVERRIDE { return mat->roughness; }
     double getMaterialMetallic(double) const OVERRIDE { return mat->metallic; }
     double getMaterialSpecular(double) const OVERRIDE { return mat->specular; }
+    void getMaterialSpecularTint(double, double& r, double& g, double& b) const OVERRIDE
+    { r = mat->specularTint[0]; g = mat->specularTint[1]; b = mat->specularTint[2]; }
     void getMaterialEmission(double, double& r, double& g, double& b, double& strength) const OVERRIDE
     { r = mat->emission[0]; g = mat->emission[1]; b = mat->emission[2]; strength = mat->emissionStrength; }
     double getMaterialTransmission(double) const OVERRIDE { return mat->transmission; }
@@ -401,14 +403,29 @@ struct RGEntryMaterialAdapter : public MaterialProvider
     int getMaterialMetallicMapChannel() const OVERRIDE { return mat->metallicMapChannel; }
     std::string getMaterialNormalMapFile() const OVERRIDE { return mat->normalMapPath; }
     std::string getMaterialEmissionMapFile() const OVERRIDE { return mat->emissiveMapPath; }
+    std::string getMaterialSpecularTintMapFile() const OVERRIDE { return mat->specularTintMapPath; }
+    std::string getMaterialDisplacementMapFile() const OVERRIDE { return mat->displacementMapPath; }
     std::string getMaterialDiffuseUVLayer() const OVERRIDE { return mat->diffuseUVLayer; }
     std::string getMaterialRoughnessUVLayer() const OVERRIDE { return mat->metallicRoughnessUVLayer; }
     std::string getMaterialMetallicUVLayer() const OVERRIDE { return mat->metallicRoughnessUVLayer; }
     std::string getMaterialNormalUVLayer() const OVERRIDE { return mat->normalUVLayer; }
     std::string getMaterialEmissionUVLayer() const OVERRIDE { return mat->emissiveUVLayer; }
     std::string getMaterialOpacityUVLayer() const OVERRIDE { return mat->opacityUVLayer; }
+    std::string getMaterialSpecularTintUVLayer() const OVERRIDE { return mat->specularTintUVLayer; }
+    std::string getMaterialDisplacementUVLayer() const OVERRIDE { return mat->displacementUVLayer; }
     std::string getMaterialOpacityMapFile() const OVERRIDE { return mat->opacityMapPath; }
     double getMaterialOpacity(double) const OVERRIDE { return mat->opacity; }
+    double getMaterialDisplacementScale(double) const OVERRIDE { return mat->displacementScale; }
+    double getMaterialDisplacementMidlevel(double) const OVERRIDE { return mat->displacementMidlevel; }
+    MaterialProvider::MaterialDisplacementMethod getMaterialDisplacementMethod() const OVERRIDE
+    {
+        switch (mat->displacementMethod) {
+            case MaterialProvider::eMaterialDisplacementTrue: return MaterialProvider::eMaterialDisplacementTrue;
+            case MaterialProvider::eMaterialDisplacementBoth: return MaterialProvider::eMaterialDisplacementBoth;
+            case MaterialProvider::eMaterialDisplacementBump:
+            default: return MaterialProvider::eMaterialDisplacementBump;
+        }
+    }
     bool getMaterialTextureUsesAlpha() const OVERRIDE { return mat->textureUsesAlpha; }
     bool getMaterialBaseColorFromVertexColor() const OVERRIDE { return mat->baseColorFromVertexColor; }
     std::string getMaterialDiffuseColorspace() const OVERRIDE { return "sRGB"; }
@@ -422,6 +439,8 @@ struct RGEntryMaterialAdapter : public MaterialProvider
             case MaterialProvider::eMaterialTextureNormal: fx = &mat->normalFx; break;
             case MaterialProvider::eMaterialTextureEmission: fx = &mat->emissiveFx; break;
             case MaterialProvider::eMaterialTextureOpacity: fx = &mat->opacityFx; break;
+            case MaterialProvider::eMaterialTextureSpecularTint: fx = &mat->specularTintFx; break;
+            case MaterialProvider::eMaterialTextureDisplacement: fx = &mat->displacementFx; break;
             default: return false;
         }
         if (!fx || fx->isIdentity()) return false;
@@ -474,6 +493,8 @@ struct RGMergedSlotMaterialAdapter : public MaterialProvider
     { return live(time) ? node->getMaterialMetallic(time) : file.getMaterialMetallic(time); }
     double getMaterialSpecular(double time) const OVERRIDE
     { return live(time) ? node->getMaterialSpecular(time) : file.getMaterialSpecular(time); }
+    void getMaterialSpecularTint(double time, double& r, double& g, double& b) const OVERRIDE
+    { file.getMaterialSpecularTint(time, r, g, b); }   // file material only
     void getMaterialEmission(double time, double& r, double& g, double& b, double& strength) const OVERRIDE
     { file.getMaterialEmission(time, r, g, b, strength); }   // no node knob mirror — file only
     double getMaterialTransmission(double time) const OVERRIDE
@@ -488,14 +509,22 @@ struct RGMergedSlotMaterialAdapter : public MaterialProvider
     int getMaterialMetallicMapChannel() const OVERRIDE { return file.getMaterialMetallicMapChannel(); }
     std::string getMaterialNormalMapFile() const OVERRIDE { return file.getMaterialNormalMapFile(); }
     std::string getMaterialEmissionMapFile() const OVERRIDE { return file.getMaterialEmissionMapFile(); }
+    std::string getMaterialSpecularTintMapFile() const OVERRIDE { return file.getMaterialSpecularTintMapFile(); }
+    std::string getMaterialDisplacementMapFile() const OVERRIDE { return file.getMaterialDisplacementMapFile(); }
     std::string getMaterialDiffuseUVLayer() const OVERRIDE { return file.getMaterialDiffuseUVLayer(); }
     std::string getMaterialRoughnessUVLayer() const OVERRIDE { return file.getMaterialRoughnessUVLayer(); }
     std::string getMaterialMetallicUVLayer() const OVERRIDE { return file.getMaterialMetallicUVLayer(); }
     std::string getMaterialNormalUVLayer() const OVERRIDE { return file.getMaterialNormalUVLayer(); }
     std::string getMaterialEmissionUVLayer() const OVERRIDE { return file.getMaterialEmissionUVLayer(); }
     std::string getMaterialOpacityUVLayer() const OVERRIDE { return file.getMaterialOpacityUVLayer(); }
+    std::string getMaterialSpecularTintUVLayer() const OVERRIDE { return file.getMaterialSpecularTintUVLayer(); }
+    std::string getMaterialDisplacementUVLayer() const OVERRIDE { return file.getMaterialDisplacementUVLayer(); }
     std::string getMaterialOpacityMapFile() const OVERRIDE { return file.getMaterialOpacityMapFile(); }
     double getMaterialOpacity(double time) const OVERRIDE { return file.getMaterialOpacity(time); }
+    double getMaterialDisplacementScale(double time) const OVERRIDE { return file.getMaterialDisplacementScale(time); }
+    double getMaterialDisplacementMidlevel(double time) const OVERRIDE { return file.getMaterialDisplacementMidlevel(time); }
+    MaterialProvider::MaterialDisplacementMethod getMaterialDisplacementMethod() const OVERRIDE
+    { return file.getMaterialDisplacementMethod(); }
     bool getMaterialTextureUsesAlpha() const OVERRIDE { return file.getMaterialTextureUsesAlpha(); }
     bool getMaterialBaseColorFromVertexColor() const OVERRIDE { return file.getMaterialBaseColorFromVertexColor(); }
     std::string getMaterialDiffuseColorspace() const OVERRIDE { return file.getMaterialDiffuseColorspace(); }
@@ -5949,33 +5978,54 @@ ReadGeo::getInstancerAtTime(int idx, double time,
     }
     if (!anyAnim || totalFloats == 0) return true;
 
-    std::shared_ptr<const GeoArchiveFrameEval> st;
+    std::shared_ptr<const GeoArchiveFrameEval> st0, st1;
+    double frac = 0.0;
     if (_imp->seq.isSequence) {
         bool fallback = true;
         std::shared_ptr<GeoArchiveRuntime> frameRt =
             ensureSequenceFrameArch(time, &fallback);
         if (frameRt && !fallback)
-            st = frameRt->ensureFrameState(archiveFps(), 0);
+            st0 = frameRt->ensureFrameState(archiveFps(), 0);
     } else {
         const int frameOffset = _imp->frameOffset.lock()
             ? _imp->frameOffset.lock()->getValue() : 0;
-        int key = (int)std::floor(time - 1.0 - (double)frameOffset);
-        if (key < 0) key = 0;
-        st = _imp->rt.ensureFrameState(archiveFps(), key);
+        const double f = time - 1.0 - (double)frameOffset;
+        int key = (int)std::floor(f);
+        frac = f - (double)key;
+        if (key < 0) { key = 0; frac = 0.0; }
+        st0 = _imp->rt.ensureFrameState(archiveFps(), key);
+        if (frac > 1e-9)
+            st1 = _imp->rt.ensureFrameState(archiveFps(), key + 1);
     }
-    if (!st || instIdx < 0 ||
-        instIdx >= (int)st->instancerTransforms.size()) {
+    if (!st0 || instIdx < 0 ||
+        instIdx >= (int)st0->instancerTransforms.size()) {
         return true;
     }
-    const std::vector<float>& full =
-        st->instancerTransforms[(std::size_t)instIdx];
-    if (full.size() != totalFloats) return true;
+    const std::vector<float>& full0 =
+        st0->instancerTransforms[(std::size_t)instIdx];
+    if (full0.size() != totalFloats) return true;
+    const std::vector<float>* full1 = nullptr;
+    if (st1 && instIdx < (int)st1->instancerTransforms.size()) {
+        const std::vector<float>& cand =
+            st1->instancerTransforms[(std::size_t)instIdx];
+        if (cand.size() == full0.size()) full1 = &cand;
+    }
+    std::vector<float> interp;
+    const std::vector<float>* src = &full0;
+    if (full1 && frac > 1e-9) {
+        interp.resize(full0.size());
+        const float a = (float)frac;
+        const float b = 1.0f - a;
+        for (std::size_t i = 0; i < full0.size(); ++i)
+            interp[i] = full0[i] * b + (*full1)[i] * a;
+        src = &interp;
+    }
 
     std::size_t off = 0;
     for (GeoArchiveInstancerPrototype& proto : out.prototypes) {
         const std::size_t len = proto.restTransforms.size();
-        if (len && off + len <= full.size()) {
-            std::memcpy(proto.restTransforms.data(), &full[off],
+        if (len && off + len <= src->size()) {
+            std::memcpy(proto.restTransforms.data(), &(*src)[off],
                         len * sizeof(float));
         }
         off += len;
