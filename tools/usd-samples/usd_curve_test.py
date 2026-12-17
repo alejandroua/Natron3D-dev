@@ -6,12 +6,15 @@
 #
 # Fixtures (make_usd_curve_sample.py):
 #   usd_curves.usda      - linear, cubic Bezier, B-spline, Catmull-Rom and a
-#                          quadratic NURBS curve (per-point widths).
+#                          quadratic NURBS curve (per-point widths), a periodic
+#                          quadratic NURBS diamond, and an adaptive-sampling
+#                          cubic Bezier probe.
 #   usd_subdiv_cube.usda - one catmullClark cube.
 #
-# Checks the default tessellation (8-sided tubes, 8 segments per cubic span):
-# ring counts, tube vertex/face counts, Bezier/NURBS spine positions, and the
-# default level-1 subdivision cage (26 verts / 24 faces).
+# Checks the default tessellation (12-sided tubes, 8 segments per cubic span,
+# adaptive tolerance 0.075 / depth 4): ring counts, tube vertex/face counts,
+# Bezier/NURBS/periodic-NURBS/adaptive-Bezier spine positions, seam closure,
+# and the default level-1 subdivision cage (26 verts / 24 faces).
 #
 # Prints "CURVE PASS/FAIL" lines and "CURVE RESULT DONE_OK" on success.
 
@@ -34,6 +37,16 @@ NURBS_P = [(0.0, 0.0, 2.0), (1.0, 1.0, 2.0),
            (2.0, 1.0, 2.0), (3.0, 0.0, 2.0)]
 NURBS_KNOTS = [0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0]
 NURBS_ORDER = 3
+# Periodic quadratic NURBS diamond (first order-1 CPs duplicated at the end).
+PERIODIC_P = [(1.0, 0.0, 5.0), (0.0, 1.0, 5.0), (-1.0, 0.0, 5.0),
+              (0.0, -1.0, 5.0), (1.0, 0.0, 5.0), (0.0, 1.0, 5.0)]
+PERIODIC_KNOTS = [float(i) for i in range(len(PERIODIC_P) + 3)]
+PERIODIC_ORDER = 3
+# High-curvature cubic Bezier (adaptive-sampling probe).
+ADAPTIVE_P = [(0.0, 0.0, 6.0), (4.0, 0.0, 6.0),
+              (-4.0, 4.0, 6.0), (0.0, 4.0, 6.0)]
+ADAPT_TOL = 0.075
+ADAPT_DEPTH = 4
 
 EXPECTED = {
     "Linear": (3 * SIDES, 2 * SIDES),
@@ -42,6 +55,7 @@ EXPECTED = {
     "Catmull": ((1 + 4 * STEPS) * SIDES, 4 * STEPS * SIDES),
     "Nurbs": ((1 + 2 * STEPS) * SIDES, 2 * STEPS * SIDES),
     "NurbsRational": ((1 + 4 * STEPS) * SIDES, 4 * STEPS * SIDES),
+    "NurbsPeriodic": ((1 + 4 * STEPS) * SIDES, 4 * STEPS * SIDES),
     "Ribbon": (2 * (1 + STEPS), STEPS),
 }
 
@@ -147,24 +161,58 @@ def eval_bezier(t):
             BEZ[2][k] * 3 * u * t * t + BEZ[3][k] * t**3 for k in range(3)]
 
 
-def eval_nurbs(u):
-    n = len(NURBS_P)
-    deg = NURBS_ORDER - 1
+def eval_deboor(pts, knots, order, u):
+    n = len(pts)
+    deg = order - 1
     k = deg
     for kk in range(deg, n):
-        if NURBS_KNOTS[kk] <= u < NURBS_KNOTS[kk + 1]:
+        if knots[kk] <= u < knots[kk + 1]:
             k = kk
             break
     else:
         k = n - 1
-    d = [list(NURBS_P[j + k - deg]) for j in range(deg + 1)]
+    d = [list(pts[j + k - deg]) for j in range(deg + 1)]
     for r in range(1, deg + 1):
         for j in range(deg, r - 1, -1):
             lo = j + k - deg
-            den = NURBS_KNOTS[j + 1 + k - r] - NURBS_KNOTS[lo]
-            a = (u - NURBS_KNOTS[lo]) / den if den > 1e-12 else 0.0
+            den = knots[j + 1 + k - r] - knots[lo]
+            a = (u - knots[lo]) / den if den > 1e-12 else 0.0
             d[j] = [d[j - 1][c] * (1 - a) + d[j][c] * a for c in range(3)]
     return d[deg]
+
+
+def eval_nurbs(u):
+    return eval_deboor(NURBS_P, NURBS_KNOTS, NURBS_ORDER, u)
+
+
+def eval_bezier_pts(pts, t):
+    u = 1.0 - t
+    return [pts[0][k] * u**3 + pts[1][k] * 3 * u * u * t +
+            pts[2][k] * 3 * u * t * t + pts[3][k] * t**3 for k in range(3)]
+
+
+def adaptive_bezier_times():
+    ts = [0.0]
+
+    def refine(t0, p0, t1, p1, depth):
+        if depth < ADAPT_DEPTH:
+            tm = 0.5 * (t0 + t1)
+            pm = eval_bezier_pts(ADAPTIVE_P, tm)
+            dev = sum((pm[k] - 0.5 * (p0[k] + p1[k])) ** 2
+                      for k in range(3)) ** 0.5
+            chord = sum((p1[k] - p0[k]) ** 2 for k in range(3)) ** 0.5
+            if dev > ADAPT_TOL * max(chord, 1e-12):
+                refine(t0, p0, tm, pm, depth + 1)
+                refine(tm, pm, t1, p1, depth + 1)
+                return
+        ts.append(t1)
+
+    for k in range(STEPS):
+        t0 = k / float(STEPS)
+        t1 = (k + 1) / float(STEPS)
+        refine(t0, eval_bezier_pts(ADAPTIVE_P, t0),
+               t1, eval_bezier_pts(ADAPTIVE_P, t1), 0)
+    return ts
 
 
 def on_spine(actual, expected, tol=5e-4):
@@ -239,6 +287,49 @@ def check_curves():
             if abs(c[2] - 3.0) > 3e-3:
                 fail("rational NURBS ring %d z %r != 3" % (j, c[2]))
                 break
+
+    m = by_name.get("NurbsPeriodic")
+    if m is not None:
+        verts = f32(archive, base, m["vertices"])
+        centers = ring_centers(verts, SIDES)
+        deg = PERIODIC_ORDER - 1
+        us = [PERIODIC_KNOTS[deg]]
+        for j in range(deg, len(PERIODIC_P)):
+            a = PERIODIC_KNOTS[j]
+            b = PERIODIC_KNOTS[j + 1]
+            for s in range(1, STEPS + 1):
+                us.append(a + (b - a) * s / float(STEPS))
+        if len(centers) != len(us):
+            fail("periodic NURBS rings %d != %d" % (len(centers), len(us)))
+        else:
+            for j, c in enumerate(centers):
+                want = eval_deboor(PERIODIC_P, PERIODIC_KNOTS,
+                                   PERIODIC_ORDER, us[j])
+                if not on_spine(c, want):
+                    fail("periodic NURBS ring %d %r != %r" %
+                         (j, c, want))
+                    break
+            if not on_spine(centers[0], centers[-1]):
+                fail("periodic NURBS seam %r != %r" %
+                     (centers[0], centers[-1]))
+
+    m = by_name.get("AdaptiveBezier")
+    if m is not None:
+        verts = f32(archive, base, m["vertices"])
+        centers = ring_centers(verts, SIDES)
+        ts = adaptive_bezier_times()
+        if len(centers) != len(ts):
+            fail("adaptive Bezier rings %d != %d" %
+                 (len(centers), len(ts)))
+        else:
+            if len(ts) <= 1 + STEPS:
+                fail("adaptive Bezier did not refine: %d rings" % len(ts))
+            for j, c in enumerate(centers):
+                want = eval_bezier_pts(ADAPTIVE_P, ts[j])
+                if not on_spine(c, want):
+                    fail("adaptive Bezier ring %d %r != %r" %
+                         (j, c, want))
+                    break
 
     m = by_name.get("Ribbon")
     if m is not None:

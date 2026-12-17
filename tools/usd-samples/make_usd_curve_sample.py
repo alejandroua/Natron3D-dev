@@ -8,9 +8,12 @@ Run with any Python that has usd-core (e.g. the staged helper interpreter):
 Writes (into the local asset directory):
 * `usd_curves.usda` - one curve per basis: linear polyline, cubic Bezier,
   cubic B-spline, Catmull-Rom and a quadratic NURBS curve (per-point widths),
-  a RATIONAL quadratic NURBS circle (unit radius, centered at z=3), and a
-  cubic Bezier ribbon (authored normals), so the helper's tessellation density,
-  rational weights and round-vs-ribbon profile can be checked.
+  a RATIONAL quadratic NURBS circle (unit radius, centered at z=3), a
+  periodic quadratic NURBS diamond (domain [2,6], centered at z=5), a
+  high-curvature cubic Bezier (adaptive-sampling probe, z=6), and a cubic
+  Bezier ribbon (authored normals), so the helper's tessellation density,
+  rational weights, periodic domains, adaptive refinement and round-vs-ribbon
+  profile can be checked.
 * `usd_subdiv_cube.usda` - one catmullClark cube (6 quads). With the default
   level 1 the helper must emit the 26-vert / 24-face refined cage.
 """
@@ -112,6 +115,31 @@ def build_curves():
         [1, w, 1, w, 1, w, 1, w, 1]))
     circ.CreateWidthsAttr().Set(Vt.FloatArray([0.1] * 9))
     UsdShade.MaterialBindingAPI.Apply(circ.GetPrim()).Bind(mat)
+
+    # Periodic quadratic NURBS diamond: USD periodic convention duplicates the
+    # first order-1 control points at the end (n=6, order=3, uniform knots
+    # 0..8), so the valid domain is [knots[2], knots[6]] = [2, 6] with four
+    # spans. Start/end sit at (0.5, 0.5), closing the loop.
+    per_pts = [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 0), (0, 1)]
+    per = UsdGeom.NurbsCurves.Define(stage, "/CurveScene/NurbsPeriodic")
+    per.CreatePointsAttr().Set(Vt.Vec3fArray(
+        [Gf.Vec3f(x, y, 5.0) for (x, y) in per_pts]))
+    per.CreateCurveVertexCountsAttr().Set(Vt.IntArray([len(per_pts)]))
+    per.CreateOrderAttr().Set(Vt.IntArray([3]))
+    per.CreateKnotsAttr().Set(Vt.DoubleArray(
+        [float(i) for i in range(len(per_pts) + 3)]))
+    per.CreateWidthsAttr().Set(Vt.FloatArray([0.1] * len(per_pts)))
+    UsdShade.MaterialBindingAPI.Apply(per.GetPrim()).Bind(mat)
+
+    # High-curvature cubic Bezier teardrop: midpoint chord deviation exceeds
+    # the default adaptive tolerance (0.075), so the helper adds samples on
+    # top of the uniform 8 steps per span.
+    adp = basis_curve(stage, "/CurveScene/AdaptiveBezier",
+                      [(0, 0, 6), (4, 0, 6), (-4, 4, 6), (0, 4, 6)],
+                      [0.1] * 4,
+                      UsdGeom.Tokens.cubic, UsdGeom.Tokens.bezier,
+                      UsdGeom.Tokens.nonperiodic)
+    UsdShade.MaterialBindingAPI.Apply(adp.GetPrim()).Bind(mat)
 
     # Ribbon: authored normals select the flat ribbon profile; the helper must
     # emit 2 spine-offset vertices per sample instead of a 12-sided tube.

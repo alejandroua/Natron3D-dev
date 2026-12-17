@@ -282,8 +282,12 @@ neutral evaluator interpolates them. UsdSkel skinning/blend shapes are baked to
 per-frame points by the helper (see above). Not carried: topology animation,
 animated instancer transforms, inbetween shapes' non-point channels. Native
 curves evaluate their basis (linear, cubic Bezier/B-spline/Catmull-Rom, periodic
-wrap, non-rational NURBS via de Boor) into `NATRON_USD_CURVE_SIDES`-sided tubes
-(default 12) with `NATRON_USD_CURVE_SEGMENTS` samples per cubic span; widths
+BasisCurves wrap, rational/non-rational NURBS via de Boor including periodic
+NURBS per the USD extrapolated-knot convention) into
+`NATRON_USD_CURVE_SIDES`-sided tubes (default 12) with
+`NATRON_USD_CURVE_SEGMENTS` samples per cubic span plus per-span adaptive
+refinement (`NATRON_USD_CURVE_ADAPTIVE_TOL`, default 0.075, `0` disables;
+`NATRON_USD_CURVE_ADAPTIVE_DEPTH`, default 4); widths
 interpolate linearly along each span; skinned curves bake joint skinning of the
 control points (and authored ribbon normals) into per-frame `anim.points` with
 the same flat F32 layout as mesh point tracks (blend shapes on curves are not

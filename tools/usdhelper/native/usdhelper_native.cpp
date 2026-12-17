@@ -272,6 +272,12 @@ int envInt(const char* name, int def) {
     try { return std::stoi(std::string(v)); } catch (...) { return def; }
 }
 
+double envDouble(const char* name, double def) {
+    const char* v = std::getenv(name);
+    if (!v || !*v) return def;
+    try { return std::stod(std::string(v)); } catch (...) { return def; }
+}
+
 std::string envStr(const char* name, const char* def) {
     const char* v = std::getenv(name);
     if (!v || !*v) return def;
@@ -845,8 +851,11 @@ struct Emitter {
     int curvePrims = 0;
     long long curveControlPts = 0;
     long long curveOutPts = 0;
+    long long curveAdaptiveSplits = 0;
     int curveSides = 8;
     int curveSegSamples = 8;
+    int curveAdaptiveDepth = 4;
+    double curveAdaptiveTol = 0.075;
     int curveRibbons = 0;
     std::string curveProfile = "round";
     std::vector<double> allAnimTimes;
@@ -2721,17 +2730,80 @@ struct Emitter {
         return GfVec3d(h[0], h[1], h[2]);
     }
 
+    static void appendAdaptiveInterval(
+        const std::function<GfVec3d(double)>& eval,
+        const std::function<double(double)>& radius,
+        double t0, const GfVec3d& p0, double r0,
+        double t1, const GfVec3d& p1, double r1,
+        int depth, double tol, int maxDepth,
+        std::vector<GfVec3d>& outP, std::vector<double>& outR,
+        long long* splits) {
+        if (tol > 0.0 && depth < maxDepth) {
+            const double tm = 0.5 * (t0 + t1);
+            const GfVec3d pm = eval(tm);
+            const double rm = radius(tm);
+            const GfVec3d chordMid = (p0 + p1) * 0.5;
+            const double dev = (pm - chordMid).GetLength();
+            const double chord = (p1 - p0).GetLength();
+            if (dev > tol * std::max(chord, 1e-12)) {
+                if (splits) (*splits)++;
+                appendAdaptiveInterval(eval, radius, t0, p0, r0, tm, pm, rm,
+                                       depth + 1, tol, maxDepth, outP, outR,
+                                       splits);
+                appendAdaptiveInterval(eval, radius, tm, pm, rm, t1, p1, r1,
+                                       depth + 1, tol, maxDepth, outP, outR,
+                                       splits);
+                return;
+            }
+        }
+        outP.push_back(p1);
+        outR.push_back(r1);
+    }
+
+    // Sample one curve span on local t in [0,1] with the usual uniform
+    // `segSamples` breakpoints, then recursively refine any sub-interval whose
+    // midpoint deviates from its chord by more than `adaptiveTol` (relative to
+    // the chord length) up to `adaptiveDepth` levels.
+    static void appendSpanSamples(
+        const std::function<GfVec3d(double)>& eval,
+        const std::function<double(double)>& radius,
+        int segSamples, double adaptiveTol, int adaptiveDepth,
+        std::vector<GfVec3d>& outP, std::vector<double>& outR,
+        long long* splits) {
+        const int steps = std::max(1, segSamples);
+        std::vector<GfVec3d> bp((std::size_t)steps + 1);
+        std::vector<double> br((std::size_t)steps + 1);
+        for (int k = 0; k <= steps; ++k) {
+            const double t = (double)k / steps;
+            bp[(std::size_t)k] = eval(t);
+            br[(std::size_t)k] = radius(t);
+        }
+        for (int k = 1; k <= steps; ++k) {
+            appendAdaptiveInterval(
+                eval, radius,
+                (double)(k - 1) / steps, bp[(std::size_t)(k - 1)],
+                br[(std::size_t)(k - 1)],
+                (double)k / steps, bp[(std::size_t)k], br[(std::size_t)k],
+                0, adaptiveTol, adaptiveDepth, outP, outR, splits);
+        }
+    }
+
     // Sample a curve's control polygon into tube spine points + radii.
-    // Linear polylines keep every control point; cubic bases are evaluated
-    // with `segSamples` steps per segment; NURBS use de Boor.
+    // Linear polylines keep every control point; cubic bases and NURBS are
+    // evaluated per span (adaptive refinement inside each span); NURBS use de
+    // Boor. Periodic NURBS follow the USD knot convention with the first and
+    // last order-1 control points overlapping and the domain
+    // [knots[order-1], knots[numPoints]].
     void sampleCurveGeometry(const UsdPrim& prim, const std::vector<GfVec3d>& poly,
                              int segSamples,
                              const std::function<double(int)>& radiusAt,
                              std::vector<GfVec3d>& outP,
                              std::vector<double>& outR,
-                             const double* knots = nullptr, int knotsLen = 0,
-                             int nurbsOrder = 4,
-                             const std::vector<double>& wts = std::vector<double>()) {
+                             const double* knots, int knotsLen,
+                             int nurbsOrder,
+                             const std::vector<double>& wts,
+                             double adaptiveTol, int adaptiveDepth,
+                             long long* adaptiveSplits) {
         outP.clear();
         outR.clear();
         const int n = (int)poly.size();
@@ -2748,24 +2820,54 @@ struct Emitter {
         if (prim.IsA<UsdGeomNurbsCurves>()) {
             if (knots && knotsLen >= n + nurbsOrder && nurbsOrder >= 2) {
                 const int deg = nurbsOrder - 1;
-                push(poly[0], radiusAt(0));
-                bool any = false;
-                for (int j = deg; j < n; ++j) {
-                    const double a = knots[j];
-                    const double b = knots[j + 1];
-                    if (b <= a + 1e-12) continue;
-                    any = true;
-                    for (int s = 1; s <= steps; ++s) {
-                        const double t = (double)s / steps;
-                        outP.push_back(evalNurbs(poly, wts, knots, nurbsOrder,
-                                                 a + (b - a) * t));
-                        outR.push_back(lerpR(std::min(j, n - 1),
-                                             std::min(j + 1, n - 1), t));
+                // USD encodes periodic open knots by extrapolating both ends:
+                // knots[0] != knots[1] and knots[-1] != knots[-2].
+                const bool periodic =
+                    knots[1] > knots[0] + 1e-9 &&
+                    knots[knotsLen - 1] > knots[knotsLen - 2] + 1e-9;
+                const int uniquePts = periodic ? std::max(1, n - deg) : n;
+                const double u0 = knots[deg];
+                const double u1 = knots[n];
+                if (u1 > u0 + 1e-12) {
+                    bool any = false;
+                    auto radFor = [&](int j, double frac) -> double {
+                        if (periodic) {
+                            const int ia = (((j - deg) % uniquePts) +
+                                            uniquePts) % uniquePts;
+                            const int ib = (ia + 1) % uniquePts;
+                            return radiusAt(ia) * (1.0 - frac) +
+                                   radiusAt(ib) * frac;
+                        }
+                        return lerpR(std::min(j, n - 1),
+                                     std::min(j + 1, n - 1), frac);
+                    };
+                    push(evalNurbs(poly, wts, knots, nurbsOrder, u0),
+                         radiusAt(0));
+                    for (int j = deg; j < n; ++j) {
+                        const double a = knots[j];
+                        const double b = knots[j + 1];
+                        if (b <= a + 1e-12) continue;
+                        const double sa = std::max(a, u0);
+                        const double sb = std::min(b, u1);
+                        if (sb <= sa + 1e-12) continue;
+                        any = true;
+                        auto evalSpan = [&](double t) -> GfVec3d {
+                            return evalNurbs(poly, wts, knots, nurbsOrder,
+                                             sa + (sb - sa) * t);
+                        };
+                        auto radSpan = [&](double t) -> double {
+                            const double u = sa + (sb - sa) * t;
+                            const double frac = (u - a) / (b - a);
+                            return radFor(j, frac);
+                        };
+                        appendSpanSamples(evalSpan, radSpan, steps,
+                                          adaptiveTol, adaptiveDepth,
+                                          outP, outR, adaptiveSplits);
                     }
+                    if (any && outP.size() >= 2) return;
+                    outP.clear();
+                    outR.clear();
                 }
-                if (any && outP.size() >= 2) return;
-                outP.clear();
-                outR.clear();
             }
             for (int i = 0; i < n; ++i) push(poly[(std::size_t)i], radiusAt(i));
             return;
@@ -2784,18 +2886,22 @@ struct Emitter {
         if (cubic && basis == UsdGeomTokens->bezier && !periodic) {
             const int segs = (n - 1) / 3;
             if (segs >= 1) {
-                push(poly[0], radiusAt(0));
+                push(evalBezier(poly[0], poly[1], poly[2], poly[3], 0.0),
+                     radiusAt(0));
                 for (int s = 0; s < segs; ++s) {
                     const int i = 3 * s;
-                    const GfVec3d& p0 = poly[(std::size_t)i];
-                    const GfVec3d& p1 = poly[(std::size_t)(i + 1)];
-                    const GfVec3d& p2 = poly[(std::size_t)(i + 2)];
-                    const GfVec3d& p3 = poly[(std::size_t)(i + 3)];
-                    for (int k = 1; k <= steps; ++k) {
-                        const double t = (double)k / steps;
-                        outP.push_back(evalBezier(p0, p1, p2, p3, t));
-                        outR.push_back(lerpR(i, i + 3, t));
-                    }
+                    auto evalSpan = [&, i](double t) -> GfVec3d {
+                        return evalBezier(poly[(std::size_t)i],
+                                          poly[(std::size_t)(i + 1)],
+                                          poly[(std::size_t)(i + 2)],
+                                          poly[(std::size_t)(i + 3)], t);
+                    };
+                    auto radSpan = [&, i](double t) -> double {
+                        return lerpR(i, i + 3, t);
+                    };
+                    appendSpanSamples(evalSpan, radSpan, steps,
+                                      adaptiveTol, adaptiveDepth,
+                                      outP, outR, adaptiveSplits);
                 }
                 return;
             }
@@ -2809,22 +2915,25 @@ struct Emitter {
                 if (periodic) return ((k % n) + n) % n;
                 return std::max(0, std::min(n - 1, k));
             };
-            push(poly[0], radiusAt(0));
-            for (int i = 0; i < segs; ++i) {
+            auto segPoint = [&](int i, double t) -> GfVec3d {
                 const GfVec3d& p0 = poly[(std::size_t)idx(i - 1)];
                 const GfVec3d& p1 = poly[(std::size_t)idx(i)];
                 const GfVec3d& p2 = poly[(std::size_t)idx(i + 1)];
                 const GfVec3d& p3 = poly[(std::size_t)idx(i + 2)];
-                for (int k = 1; k <= steps; ++k) {
-                    const double t = (double)k / steps;
-                    outP.push_back(bspline ? evalBspline(p0, p1, p2, p3, t)
-                                           : evalCatmull(p0, p1, p2, p3, t));
-                    outR.push_back(lerpR(idx(i), idx(i + 1), t));
-                }
-            }
-            if (periodic && outP.size() > 1) {
-                outP.push_back(outP[0]);
-                outR.push_back(outR[0]);
+                return bspline ? evalBspline(p0, p1, p2, p3, t)
+                               : evalCatmull(p0, p1, p2, p3, t);
+            };
+            push(segPoint(0, 0.0), radiusAt(0));
+            for (int i = 0; i < segs; ++i) {
+                auto evalSpan = [&, i](double t) -> GfVec3d {
+                    return segPoint(i, t);
+                };
+                auto radSpan = [&, i](double t) -> double {
+                    return lerpR(idx(i), idx(i + 1), t);
+                };
+                appendSpanSamples(evalSpan, radSpan, steps,
+                                  adaptiveTol, adaptiveDepth,
+                                  outP, outR, adaptiveSplits);
             }
             return;
         }
@@ -2909,8 +3018,14 @@ struct Emitter {
         const int sides = std::max(3, std::min(16, envInt("NATRON_USD_CURVE_SIDES", 12)));
         const int segSamples =
             std::max(1, std::min(32, envInt("NATRON_USD_CURVE_SEGMENTS", 8)));
+        double adaptiveTol = envDouble("NATRON_USD_CURVE_ADAPTIVE_TOL", 0.075);
+        if (adaptiveTol < 0.0 || adaptiveTol != adaptiveTol) adaptiveTol = 0.0;
+        const int adaptiveDepth =
+            std::max(0, std::min(8, envInt("NATRON_USD_CURVE_ADAPTIVE_DEPTH", 4)));
         curveSides = sides;
         curveSegSamples = segSamples;
+        curveAdaptiveTol = adaptiveTol;
+        curveAdaptiveDepth = adaptiveDepth;
         const bool isNurbs = prim.IsA<UsdGeomNurbsCurves>();
         VtArray<double> nknots;
         std::vector<int> norders;
@@ -2990,12 +3105,15 @@ struct Emitter {
                 if (off + kLen <= (int)nknots.size())
                     kPtr = &nknots[(std::size_t)off];
             }
+            long long adaptiveSplits = 0;
             sampleCurveGeometry(prim, poly, segSamples, radiusAt, samp, srad,
-                                kPtr, kLen, norder, curveW);
+                                kPtr, kLen, norder, curveW,
+                                adaptiveTol, adaptiveDepth, &adaptiveSplits);
             if (collectStats) {
                 curvePrims++;
                 curveControlPts += (long long)poly.size();
                 curveOutPts += (long long)samp.size();
+                curveAdaptiveSplits += adaptiveSplits;
             }
             if (samp.size() < 2) continue;
             const int base = (int)verts.size() / 3;
@@ -3851,7 +3969,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.15.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.16.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
@@ -3982,7 +4100,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.15.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.16.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;
@@ -4060,6 +4178,9 @@ int main(int argc, char** argv) {
     stats["curveOutputPoints"] = em.curveOutPts;
     stats["curveSides"] = em.curveSides;
     stats["curveSegmentsPerSpan"] = em.curveSegSamples;
+    stats["curveAdaptiveTolerance"] = em.curveAdaptiveTol;
+    stats["curveAdaptiveDepth"] = em.curveAdaptiveDepth;
+    stats["curveAdaptiveSplits"] = em.curveAdaptiveSplits;
     stats["curveProfile"] = em.curveProfile;
     stats["curveRibbons"] = em.curveRibbons;
     stats["timeCode"] = em.tc.IsNumeric() ? json(em.tc.GetValue()) : json(nullptr);

@@ -105,10 +105,11 @@ and from `ReadGeo`. Like Blender, `usd_ms.dll` still imports `python314.dll`
 `usdhelper_native.exe`, `usd_ms.dll`, `python314.dll`, `tbb*`, `msvcp140` and the
 `pxr/pluginfo` resources â€” but no `python.exe`/script is used.
 
-Native coverage (v0.15.0): hierarchy, transforms, materials, UVs/vertex colors,
+Native coverage (v0.16.0): hierarchy, transforms, materials, UVs/vertex colors,
 cameras, lights, **Catmull-Clark subdivision**, **curves** (BasisCurves linear
 polylines plus cubic Bezier / B-spline / Catmull-Rom evaluation, periodic wrap,
-per-point/per-curve widths; **rational + non-rational NURBS** via de Boor;
+per-point/per-curve widths; **rational + non-rational NURBS** via de Boor,
+including **periodic NURBS**; per-span adaptive midpoint refinement;
 12-sided round tubes with rotation-minimizing frames by default, and
 authored-normal **ribbon** profiles), **PointInstancer** (prototype bake +
 instance transforms),
@@ -140,11 +141,17 @@ memory, parses it, and persists the cache in the background.
 
 Curve knobs / report: `NATRON_USD_CURVE_SIDES` (3..16, default 12) sets the
 round tube cross-section and `NATRON_USD_CURVE_SEGMENTS` (1..32, default 8) the
-samples per cubic span. `NATRON_USD_CURVE_PROFILE` = `auto` (default: ribbon
-when the curve carries authored normals, else round), `round` or `ribbon`.
+samples per cubic span. Per-span adaptive refinement compares each span
+midpoint against its chord and recursively splits while the deviation exceeds
+`NATRON_USD_CURVE_ADAPTIVE_TOL` (default 0.075, relative to chord length; `0`
+disables) up to `NATRON_USD_CURVE_ADAPTIVE_DEPTH` (default 4, 0..8); the
+default leaves every test fixture curve count unchanged and refines highly
+curved spans. `NATRON_USD_CURVE_PROFILE` = `auto` (default: ribbon when the
+curve carries authored normals, else round), `round` or `ribbon`.
 The `--report` JSON records `curvePrims`, `curveControlPoints`,
-`curveOutputPoints`, `curveSides`, `curveSegmentsPerSpan`, `curveProfile`
-and `curveRibbons` so tessellation error is observable.
+`curveOutputPoints`, `curveSides`, `curveSegmentsPerSpan`,
+`curveAdaptiveTolerance`, `curveAdaptiveDepth`, `curveAdaptiveSplits`,
+`curveProfile` and `curveRibbons` so tessellation error is observable.
 
 - Build: `powershell -File Natron/tools/usdhelper/native/build-msvc.ps1`
   (set `OPENUSD_SRC`/`TBB_INCLUDE` to reuse downloads). Output:
@@ -171,8 +178,13 @@ and `curveRibbons` so tessellation error is observable.
   rather than an exact circle; a curve with authored `normals` uses the flat
   ribbon profile by default (`NATRON_USD_CURVE_PROFILE` overrides). Widths are
   interpolated linearly along each span. NURBS honour per-point `pointWeights`
-  (rational); periodic cubic wrap is supported; periodic NURBS falls back to
-  the control polyline, and per-span adaptive sampling is not implemented.
+  (rational) and the USD periodic knot convention (extrapolated open ends;
+  domain `[knots[order-1], knots[numPoints]]`, closing seam without an extra
+  duplicate ring). Cubic bases and NURBS use per-span adaptive midpoint
+  refinement (`NATRON_USD_CURVE_ADAPTIVE_TOL/DEPTH`); the evaluated start of
+  non-periodic basis curves/NURBS is emitted first rather than the raw first
+  control point. The NURBS `ranges` attribute is not used to narrow the domain
+  yet.
 - Deeper UsdShade: the **diffuse** texture's UV set and `UsdTransform2d` are
   baked into each mesh entry's primary `uvs`. A map with a different UV
   set/transform (metallicRoughness, opacity, emissive, normal) gets its own

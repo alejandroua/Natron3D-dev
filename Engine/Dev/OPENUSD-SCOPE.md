@@ -443,11 +443,12 @@ texture FX through `MaterialProvider` / `CyclesRenderer`.
 
 ### 11.4 Subdivision surfaces + NURBS/curve fidelity
 
-Status 2026-12-13: **DONE in the native helper** (`usdhelper_native 0.7.0`).
-Catmull-Clark subdivision was already baked (creases, per-mesh budget,
-subdivideâ†’skin); the gap was **curve evaluation**: the helper built a 4-sided
-tube straight through the authored control points, so cubic bases and NURBS
-were imported as coarse polylines.
+Status 2026-12-13: **DONE in the native helper** (`usdhelper_native 0.7.0`);
+periodic NURBS + adaptive sampling follow-up **DONE 2026-12-17**
+(`usdhelper_native 0.16.0`, see section 11.13). Catmull-Clark subdivision was already
+baked (creases, per-mesh budget, subdivideâ†’skin); the gap was **curve
+evaluation**: the helper built a 4-sided tube straight through the authored
+control points, so cubic bases and NURBS were imported as coarse polylines.
 
 - **BasisCurves**: `linear` keeps the authored polyline; `cubic` is evaluated
   per basis (`bezier` control-point segments, uniform `bspline`, interpolating
@@ -456,14 +457,24 @@ were imported as coarse polylines.
   per-curve `widths` interpolate linearly along each span.
 - **NURBS**: de Boor evaluation from `order`/`knots`, rational when
   `pointWeights` are authored (homogeneous de Boor; a unit-circle fixture now
-  lands on radius 1); sampled per non-zero knot span; unsupported (periodic)
-  cases fall back to the polyline.
+  lands on radius 1); sampled per non-zero knot span in the valid domain
+  `[knots[order-1], knots[numPoints]]`; periodic NURBS (extrapolated open
+  knots: `knots[0] != knots[1]`, `knots[-1] != knots[-2]`) are supported from
+  helper 0.16.0 with the closing seam at the domain end instead of a fallback.
+- **Adaptive sampling (helper 0.16.0)**: each cubic span starts with
+  `NATRON_USD_CURVE_SEGMENTS` uniform intervals and recursively splits any
+  interval whose midpoint deviates from its chord by more than
+  `NATRON_USD_CURVE_ADAPTIVE_TOL` (relative to chord length; default 0.075,
+  `0` disables) up to `NATRON_USD_CURVE_ADAPTIVE_DEPTH` (default 4, 0..8).
+  The default tolerance keeps all existing fixture ring counts unchanged;
+  the high-curvature teardrop gains samples.
 - **Tube fidelity**: cross-section raised from 4 to `NATRON_USD_CURVE_SIDES`
   (3..16, default 12) and the round profile now uses a rotation-minimizing
   (parallel-transport) frame; a curve with authored `normals` renders as a flat
   **ribbon** by default (`NATRON_USD_CURVE_PROFILE=auto|round|ribbon`).
   `--report` records `curvePrims`, `curveControlPoints`, `curveOutputPoints`,
-  `curveSides`, `curveSegmentsPerSpan`, `curveProfile`, `curveRibbons`.
+  `curveSides`, `curveSegmentsPerSpan`, `curveAdaptiveTolerance`,
+  `curveAdaptiveDepth`, `curveAdaptiveSplits`, `curveProfile`, `curveRibbons`.
 - **Acceptance**: new fixture `usd_curves.usda` (linear + Bezier + B-spline +
   Catmull-Rom + quadratic NURBS, per-point widths, rational NURBS circle and a
   normals-backed ribbon) and `usd_subdiv_cube.usda`; `usd_curve_test.py` PASS -
@@ -476,19 +487,19 @@ were imported as coarse polylines.
   `usd_read_test` 22/22, subset/shade/skinning acceptance green.
 - **Skinned curves (helper 0.15.0)**: joint skinning and per-frame curve
   `anim.points` DONE — see §11.12.
-- **Remaining**: exact circular cross-section (the n-gon is a polygon), periodic
-  NURBS, and per-span adaptive sampling.
+- **Remaining**: exact circular cross-section (the n-gon is a polygon) and
+  honoring the NURBS `ranges` attribute to narrow the sampled domain.
 
 ### 11.5 Native-helper coverage + load perf
 
-Status 2026-12-13: **coverage DONE; load perf partial.**
+Status 2026-12-17: **coverage DONE; load perf partial.**
 
-- `usdhelper_native.exe` (0.8.0) covers instancers, curves (rational NURBS,
-  round/ribbon profiles), animation, skinning, blend shapes, GeomSubset splits
-  and the deeper-UsdShade subset, so **all Tier-1 scenes load natively; there is
-  no Python-helper fallback left** (the engine's USD path is native-only).
-  Remaining coverage gaps: periodic NURBS, per-map UV transforms distinct from
-  the diffuse map (skinned curves DONE in helper 0.15.0, §11.12).
+- `usdhelper_native.exe` (0.16.0) covers instancers, curves (rational and
+  periodic NURBS, adaptive sampling, round/ribbon profiles), animation, skinning,
+  blend shapes, GeomSubset splits and the deeper-UsdShade subset, so **all
+  Tier-1 scenes load natively; there is no Python-helper fallback left** (the
+  engine's USD path is native-only). Remaining coverage gaps: NURBS `ranges`
+  domain narrowing (skinned curves DONE in helper 0.15.0, §11.12).
 - **Load perf**: the neutral-archive reader is **memory-mapped/zero-copy**
   (`NATRON_USD_NO_MMAP=1` restores the buffered path), the helper streams the
   archive over a pipe (`--stdout`) so the cold path has no intermediate write
@@ -716,6 +727,32 @@ points are evaluated at each skeleton time sample and emitted as per-frame curve
   skinned ribbon normals. All USD suites and `07-verify` DONE_OK.
 - **Limitations**: blend shapes are not applied to curves (joint skinning
   only); the §11.4 curve tessellation limits still apply.
+
+### 11.13 Curve fidelity follow-up: periodic NURBS + adaptive sampling (2026-12-17)
+
+DONE (helper `usdhelper_native 0.16.0`): periodic NURBS evaluation and per-span
+adaptive midpoint refinement for cubic bases and NURBS.
+
+- **Helper** (`usdhelper_native.cpp`): `sampleCurveGeometry` now starts from the
+  evaluated domain start (`evalNurbs` at `knots[order-1]`) rather than the raw
+  first control point, supports the USD periodic NURBS convention (extrapolated
+  open knots, domain `[knots[order-1], knots[numPoints]]`, periodic control
+  point/radius wrapping for widths) and emits the closing seam at the domain end
+  without an extra duplicate ring; periodic BasisCurves also emit the evaluated
+  segment start and no longer append a duplicate ring. `appendSpanSamples` /
+  `appendAdaptiveInterval` recursively refine each base interval while the
+  midpoint-to-chord deviation exceeds `NATRON_USD_CURVE_ADAPTIVE_TOL` relative
+  to chord length (default 0.075, `0` disables), capped by
+  `NATRON_USD_CURVE_ADAPTIVE_DEPTH` (default 4, 0..8). `--report` adds
+  `curveAdaptiveTolerance`, `curveAdaptiveDepth`, `curveAdaptiveSplits`.
+- **Fixtures / acceptance**: `usd_curves.usda` adds `NurbsPeriodic` (quadratic
+  diamond, n=6, order 3, uniform knots 0..8, domain [2,6], z=5) and
+  `AdaptiveBezier` (cubic teardrop with midpoint deviation above 0.075, z=6).
+  `usd_curve_test.py` checks the periodic ring count, de Boor spine at the
+  domain-span samples and seam closure, and that the adaptive Bezier refines
+  beyond 1+STEPS rings with centres matching the recursively refined times;
+  all existing fixture counts remain unchanged at the default tolerance. All
+  USD suites and `07-verify` DONE_OK.
 
 ### Verification harness
 
