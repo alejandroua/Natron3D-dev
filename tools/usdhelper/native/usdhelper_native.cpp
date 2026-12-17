@@ -2968,6 +2968,23 @@ struct Emitter {
         } else {
             if (attrNum(prim, "inputs:radius", d) && d > 1e-6) l["radius"] = d;
         }
+        {
+            // UsdLuxShapingAPI IES profile (inputs:shaping:ies:file) -> Light3D
+            // IES knob; Cycles renders it through ccl::IESLightNode.
+            VtValue v;
+            UsdAttribute iesAttr = prim.GetAttribute(TfToken("inputs:shaping:ies:file"));
+            if (iesAttr && iesAttr.Get(&v, tc) && v.IsHolding<SdfAssetPath>()) {
+                const SdfAssetPath& ap = v.UncheckedGet<SdfAssetPath>();
+                std::string ip = ap.GetResolvedPath();
+                if (ip.empty()) ip = ap.GetAssetPath();
+                ip = resolveAsset(ip, baseDir);
+                std::error_code ec;
+                if (!ip.empty() &&
+                    std::filesystem::is_regular_file(std::filesystem::path(ip), ec)) {
+                    l["iesFile"] = ip;
+                }
+            }
+        }
         lights.push_back(l);
     }
 
@@ -4530,7 +4547,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.20.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.21.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
@@ -4661,7 +4678,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.20.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.21.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;

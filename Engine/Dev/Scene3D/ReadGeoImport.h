@@ -580,6 +580,7 @@ struct GeoArchiveLightData
     double length = 1.0;           // cylinder light (Y axis)
     double angle = 45.0;           // spot cone / distant angular diameter (deg)
     std::string textureFile;       // DomeLight inputs:texture:file (resolved)
+    std::string iesFile;           // UsdLuxShapingAPI inputs:shaping:ies:file (resolved)
 };
 
 /** Collect `sourcePath`'s UsdGeomCamera prims + UsdLux light prims. Runs (or

@@ -49,6 +49,7 @@ struct Light3DPrivate
     KnobDoubleWPtr radius;
     KnobDoubleWPtr spread;
     KnobFileWPtr environmentMap;
+    KnobFileWPtr iesFile;
     KnobDoubleWPtr shadowDensity;
     KnobIntWPtr shadowSteps;
     KnobStringWPtr lightGroup;
@@ -233,6 +234,13 @@ Light3D::initializeKnobs()
         lightPage->addKnob(k); _imp->environmentMap = k;
     }
     {
+        KnobFilePtr k = AppManager::createKnob<KnobFile>(this, tr("IES Profile"));
+        k->setName("iesFile");
+        k->setHintToolTip(tr("Optional IES photometric profile (.ies) for Point/Spot/Area/Distant lights. "
+                             "Imported from UsdLuxShapingAPI inputs:shaping:ies:file."));
+        lightPage->addKnob(k); _imp->iesFile = k;
+    }
+    {
         KnobDoublePtr k = AppManager::createKnob<KnobDouble>(this, tr("Shadow Density"));
         k->setName("shadowDensity"); k->setDefaultValue(1.0); k->setAnimationEnabled(true);
         k->setMinimum(0.0); k->setDisplayMinimum(0.0); k->setDisplayMaximum(5.0);
@@ -307,6 +315,13 @@ std::string
 Light3D::getEnvironmentMap() const
 {
     KnobFilePtr k = _imp->environmentMap.lock();
+    return k ? k->getValue() : std::string();
+}
+
+std::string
+Light3D::getIESFile() const
+{
+    KnobFilePtr k = _imp->iesFile.lock();
     return k ? k->getValue() : std::string();
 }
 

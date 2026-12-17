@@ -2104,6 +2104,15 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
                 ccl::EmissionNode* lEmission = lGraph->create_node<ccl::EmissionNode>();
                 lEmission->set_color(ccl::make_float3(1.0f, 1.0f, 1.0f));
                 lEmission->set_strength(1.0f);
+                const std::string lightIes = light3d->getIESFile();
+                if (!lightIes.empty()) {
+                    // UsdLuxShapingAPI IES profile: the IES node's Fac output
+                    // modulates the emission strength per direction.
+                    ccl::IESLightNode* ies = lGraph->create_node<ccl::IESLightNode>();
+                    ies->set_filename(ccl::ustring(lightIes));
+                    lGraph->connect(ies->output("Fac"),
+                                    lEmission->input("Strength"));
+                }
                 lGraph->connect(lEmission->output("Emission"), lGraph->output()->input("Surface"));
             }
 

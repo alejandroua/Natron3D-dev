@@ -890,6 +890,23 @@ DONE (helper `usdhelper_native 0.20.0`).
   still require a richer per-map expression representation in the archive and
   Cycles graph builder.
 
+### 11.18 UsdLuxShapingAPI IES profiles (helper 0.21.0)
+
+DONE (helper `usdhelper_native 0.21.0`).
+
+- **Helper**: `collectLight` reads `inputs:shaping:ies:file` resolved against
+  the file directory/texture search and emits `lights[].iesFile` when the file
+  exists; `GeoArchiveLightData::iesFile` carries it through the parser.
+- **Engine**: `Light3D` gains an **IES Profile** file knob
+  (`getIESFile`); Import Lights sets it from `l.iesFile`. `CyclesRenderer`
+  adds `ccl::IESLightNode(filename)` to the light shader graph and connects its
+  `Fac` output to `EmissionNode` Strength, while the light object's color/
+  intensity convention stays unchanged.
+- **Status**: existing `usd_camlight_test.py`, all USD suites and `07-verify`
+  still PASS; a dedicated IES fixture/render test remains to be added.
+  Remaining instancer/light items: preserved `instanceable` native instancing
+  and a formal IES render test.
+
 ### Verification harness
 
 

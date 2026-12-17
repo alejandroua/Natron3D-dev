@@ -1430,6 +1430,7 @@ listUsdSceneObjectsViaHelper(const std::string& sourcePath,
             l.length = jnum(jl, "length", l.length);
             l.angle = jnum(jl, "angle", l.angle);
             l.textureFile = jstr(jl, "textureFile");
+            l.iesFile = jstr(jl, "iesFile");
             lights->push_back(l);
         }
     }

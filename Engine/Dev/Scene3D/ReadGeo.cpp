@@ -6724,6 +6724,9 @@ ReadGeo::importUsdSceneObjects(bool wantCameras)
                     rgSetDouble(light, "intensity", 1.0);
                 }
             }
+            if (!l.iesFile.empty()) {
+                rgSetFile(light, "iesFile", l.iesFile);
+            }
             if (l.kind == GEO_ARCHIVE_LIGHT_AREA) {
                 rgSetDouble(light, "areaSizeU", l.width);
                 rgSetDouble(light, "areaSizeV", l.height);

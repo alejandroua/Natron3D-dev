@@ -107,6 +107,7 @@ public:
 
     LightType getLightType() const;
     std::string getEnvironmentMap() const;
+    std::string getIESFile() const;
     double getSpotAngle(double time) const;
     double getSpotSmooth(double time) const;
     double getAreaSizeU(double time) const;

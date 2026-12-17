@@ -320,7 +320,8 @@ authored, matching the tinyusdz `listUsdSceneObjects` leg.
   "width": 1.0, "height": 1.0,     // RectLight
   "length": 1.0,                   // CylinderLight
   "angle": 1.06,                   // DistantLight: 2 * authored angle (deg)
-  "textureFile": "C:/.../env.exr"  // DomeLight HDRI (optional)
+  "textureFile": "C:/.../env.exr", // DomeLight HDRI (optional)
+  "iesFile": "C:/.../light.ies"    // UsdLuxShapingAPI IES profile (helper 0.21.0, optional)
 }
 ```
 
