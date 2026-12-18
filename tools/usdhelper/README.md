@@ -225,8 +225,7 @@ The `--report` JSON records `curvePrims`, `curveControlPoints`,
   `iesAngleScale` / `iesNormalize`; Import Lights sets Light3D's **IES
   Profile** / **IES Angle Scale** / **IES Normalize** knobs and Cycles wires
   `ccl::IESLightNode` into the light emission strength. Remaining: arithmetic
-  over textures and Combine over several textures; legacy Material3D
-  specular/transmission maps stay on the standard UV channel. Cycles'
+  over textures and Combine over several textures. Cycles'
   IES node currently consumes the profile file only; `angleScale`/`normalize`
   are carried to Light3D knobs but not yet applied by the Cycles IES sampler.
 - Authored normals (helper 0.12.0, animated/skinned 0.13.0, blend-shape
@@ -333,7 +332,8 @@ ribbon profile; NURBS are rational when `pointWeights` are authored and honor
 authored `ranges`; curve mesh entries carry per-corner normals (analytic radial
 for round tubes, geometric `cross(side, tangent)` for ribbons). Mesh-archive
 materials also carry UsdPreviewSurface `specularColor` (constant + texture) and
-`displacement` maps; Material3D-scale per-map UV/FX beyond these remains. The
+`displacement` maps; the engine's `Material3D` exposes matching per-map UV/FX
+knobs for all ten map slots. The
 authored `CurveWidths` are
 clamped to half the median point spacing so exported hair/guide curves (wide
 `width` on densely sampled points) no longer blow up into metre-scale blobs;

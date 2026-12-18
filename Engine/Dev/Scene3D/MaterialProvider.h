@@ -94,6 +94,9 @@ public:
     virtual std::string getMaterialOpacityUVLayer() const { return std::string(); }
     virtual std::string getMaterialSpecularTintUVLayer() const { return std::string(); }
     virtual std::string getMaterialDisplacementUVLayer() const { return std::string(); }
+    virtual std::string getMaterialSpecularUVLayer() const { return std::string(); }
+    virtual std::string getMaterialTransmissionUVLayer() const { return std::string(); }
+    virtual std::string getMaterialTranslucencyUVLayer() const { return std::string(); }
 
     /** Texture slots for getMaterialTextureFx. */
     enum MaterialTextureSlot {
@@ -104,7 +107,10 @@ public:
         eMaterialTextureEmission = 4,
         eMaterialTextureOpacity = 5,
         eMaterialTextureSpecularTint = 6,
-        eMaterialTextureDisplacement = 7
+        eMaterialTextureDisplacement = 7,
+        eMaterialTextureSpecular = 8,
+        eMaterialTextureTransmission = 9,
+        eMaterialTextureTranslucency = 10
     };
     /** Per-texture UsdUVTexture scale/bias (RGBA) + USD wrap modes ("clamp",
      *  "black", "mirror"; empty = repeat). */

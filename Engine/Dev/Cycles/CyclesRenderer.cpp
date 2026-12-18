@@ -1366,8 +1366,14 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
         ccl::ImageTextureNode* specTex = graph->create_node<ccl::ImageTextureNode>();
         specTex->set_filename(ccl::ustring(specFile));
         specTex->set_colorspace(ccl::ustring("__builtin_raw"));
-        graph->connect(texCoord->output("UV"), specTex->input("Vector"));
-        graph->connect(specTex->output("Color"), principled->input("Specular IOR Level"));
+        const MaterialProvider::MaterialTextureFx specFx =
+            slotFx(MaterialProvider::eMaterialTextureSpecular);
+        applyWrap(specTex, specFx);
+        graph->connect(uvOutputFor(mat->getMaterialSpecularUVLayer()), specTex->input("Vector"));
+        ccl::SeparateColorNode* specSep = graph->create_node<ccl::SeparateColorNode>();
+        graph->connect(specTex->output("Color"), specSep->input("Color"));
+        graph->connect(applyScalarFx(specSep->output("Red"), specFx, 0),
+                       principled->input("Specular IOR Level"));
     }
 
     // UsdPreviewSurface specularColor texture (color3): drives Principled's
@@ -1477,8 +1483,14 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
         ccl::ImageTextureNode* transTex = graph->create_node<ccl::ImageTextureNode>();
         transTex->set_filename(ccl::ustring(transFile));
         transTex->set_colorspace(ccl::ustring("__builtin_raw"));
-        graph->connect(texCoord->output("UV"), transTex->input("Vector"));
-        graph->connect(transTex->output("Color"), principled->input("Transmission Weight"));
+        const MaterialProvider::MaterialTextureFx transFx =
+            slotFx(MaterialProvider::eMaterialTextureTransmission);
+        applyWrap(transTex, transFx);
+        graph->connect(uvOutputFor(mat->getMaterialTransmissionUVLayer()), transTex->input("Vector"));
+        ccl::SeparateColorNode* transSep = graph->create_node<ccl::SeparateColorNode>();
+        graph->connect(transTex->output("Color"), transSep->input("Color"));
+        graph->connect(applyScalarFx(transSep->output("Red"), transFx, 0),
+                       principled->input("Transmission Weight"));
     }
 
     // Alpha assembly for Principled's Alpha input, in priority order:
@@ -1546,17 +1558,22 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
         ccl::ImageTextureNode* transTexNode = graph->create_node<ccl::ImageTextureNode>();
         transTexNode->set_filename(ccl::ustring(translucencyFile));
         transTexNode->set_colorspace(materialColorspaceToCycles(mat->getMaterialDiffuseColorspace()));
-        graph->connect(texCoord->output("UV"), transTexNode->input("Vector"));
+        const MaterialProvider::MaterialTextureFx translucencyFx =
+            slotFx(MaterialProvider::eMaterialTextureTranslucency);
+        applyWrap(transTexNode, translucencyFx);
+        graph->connect(uvOutputFor(mat->getMaterialTranslucencyUVLayer()),
+                       transTexNode->input("Vector"));
+        ccl::ShaderOutput* transColorOut = applyColorFx(transTexNode, translucencyFx);
 
         ccl::TranslucentBsdfNode* translucent = graph->create_node<ccl::TranslucentBsdfNode>();
-        graph->connect(transTexNode->output("Color"), translucent->input("Color"));
+        graph->connect(transColorOut, translucent->input("Color"));
 
         // Colour -> float on Fac converts to luminance in Cycles; the Math node
         // applies the user's Amount on top.
         ccl::MathNode* facMul = graph->create_node<ccl::MathNode>();
         facMul->set_math_type(ccl::NODE_MATH_MULTIPLY);
         facMul->set_value2((float)mat->getMaterialTranslucencyStrength(time));
-        graph->connect(transTexNode->output("Color"), facMul->input("Value1"));
+        graph->connect(transColorOut, facMul->input("Value1"));
 
         ccl::MixClosureNode* mix = graph->create_node<ccl::MixClosureNode>();
         graph->connect(facMul->output("Value"), mix->input("Fac"));

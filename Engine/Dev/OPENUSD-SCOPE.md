@@ -411,10 +411,11 @@ Status 2026-12-13: **DONE in the native helper** (`usdhelper_native 0.5.0`).
 
 ### 11.3 Deeper UsdShade
 
-Status 2026-12-16: **DONE in the native helper** (`usdhelper_native 0.11.0`,
+Status 2026-12-18: **DONE in the native helper** (`usdhelper_native 0.11.0`,
 built up in increments 0.6.0 / 0.10.0 / 0.11.0); the helper bakes the material's
 UV choice into the mesh entry, and the engine consumes per-map UV layers and
-texture FX through `MaterialProvider` / `CyclesRenderer`.
+texture FX through `MaterialProvider` / `CyclesRenderer`. `Material3D` exposes
+matching UV-layer/FX knobs for its texture inputs (§11.19).
 
 - **Base color from any float3 primvar**: `diffuseColor` connected to
   `UsdPrimvarReader_float3` now records the primvar name
@@ -446,8 +447,8 @@ texture FX through `MaterialProvider` / `CyclesRenderer`.
   UsdPreviewSurface inputs are evaluated and folded into the material's fields
   (§11.17).
 - **Remaining**: arithmetic over textures and multi-texture `Combine`; general
-  PreviewSurface shader networks; `Material3D` per-map layer/FX knobs (Cycles
-  is the fidelity target; viewport/Scanline do not sample file textures).
+  PreviewSurface shader networks (Cycles remains the fidelity target;
+  viewport/Scanline do not sample file textures).
 
 ### 11.4 Subdivision surfaces + NURBS/curve fidelity
 
@@ -577,9 +578,8 @@ Fixtures: `usd_shade_cube.usda` MultiUV cube + `usd_shade_test.py` archive
 checks; `usd_uvlayer_render_test.py` Cycles render (emissive reads `st2` ->
 green; falls back to standard `st` -> red). Helper 0.18.0 extends per-map
 UV/FX layers to `specularTint` and `displacement` (see §11.15). Remaining:
-legacy `Material3D` specular/transmission maps still use the standard channel;
 subdivided meshes are skipped (guard on the cage corner count); `Material3D`
-has no per-map layer inputs.
+per-map inputs are now implemented (§11.19).
 
 Deferred (not cheap): animated
 PointInstancer transforms (helper samples one time code; archive has no
@@ -627,8 +627,8 @@ DONE (helper `usdhelper_native 0.11.0`):
 - **Limitations**: Combine over multiple textures fails (one leaf path per slot);
   per-input scale/bias inside a Combine are not representable (the single leaf
   texture's FX applies); a `combine` reordering channels into a colour input is
-  not preserved by the engine (samples full RGB of the leaf texture); per-map FX
-  are absent from `Material3D` (Cycles only).
+  not preserved by the engine (samples full RGB of the leaf texture); the
+  archive-driven FX path remains separate from `Material3D`'s knobs (§11.19).
 
 ### 11.10 Authored normals (2026-12-16)
 
@@ -931,6 +931,43 @@ DONE (helper `usdhelper_native 0.21.0`).
   non-empty Cycles image; existing `usd_camlight_test.py`, all USD suites and
   `07-verify` PASS. Remaining: preserved `instanceable` native instancing;
   applying IES angleScale/normalize in Cycles requires kernel support.
+
+### 11.19 Material3D per-map UV layer + texture FX knobs (2026-12-18)
+
+DONE (engine + Cycles; native helper unchanged at 0.21.0).
+
+- **Provider surface**: `MaterialProvider::MaterialTextureSlot` gains
+  `eMaterialTextureSpecular=8`, `eMaterialTextureTransmission=9` and
+  `eMaterialTextureTranslucency=10`; default per-map UV-layer getters added for
+  those three maps. `Material3D` now overrides all ten per-map UV-layer
+  getters and `getMaterialTextureFx`.
+- **Material3D UI/storage**: new **Texture UV & FX** page with ten collapsed
+  groups — diffuse, metallic, roughness, normal, emission, specular,
+  transmission, opacity, translucency, displacement. Each group stores:
+  `UVLayer` (named mesh UV set; empty = standard `st`), `Scale` (RGB 3D double)
+  + `ScaleA` (alpha scalar), `Bias` (RGB) + `BiasA` (alpha), `WrapS`, `WrapT`
+  (`repeat`/`clamp`/`black`/`mirror`). Knob names are `<prefix>UVLayer`,
+  `<prefix>Scale`, `<prefix>ScaleA`, `<prefix>Bias`, `<prefix>BiasA`,
+  `<prefix>WrapS`, `<prefix>WrapT` (e.g. `emissionUVLayer`, `emissionScale`).
+  The RGB + alpha split keeps every control accessible through Natron's Python
+  parameter wrappers (which expose 1D/2D/3D doubles but not 4D doubles).
+  `getMaterialTextureFx()` returns identity defaults as `false`, maps `repeat`
+  to empty wrap tokens, and otherwise fills `scale[4]`/`bias[4]`/wraps.
+- **Cycles**: legacy specular and transmission maps now use their per-map UV
+  layer (`UVMapNode`), wrap extension, and color/scalar scale+bias routing
+  (red channel selected through `SeparateColor`, then `applyScalarFx`).
+  Translucency uses its own UV layer/wrap and `applyColorFx` before the
+  Translucent BSDF mix.
+- **Acceptance**: new `usd_material3d_uvfx_render_test.py` creates a cube with
+  `st` (u=0.125) and `st2` (u=1.375) and a 4x1 green/red/red/green texture,
+  drives a standalone `Material3D` emission map, and checks four renders:
+  empty layer -> green standard `st`; `UVL0_emissive` repeat -> red; Wrap S
+  clamp -> green edge; repeat + scale `(0.5,0.5,0.5,1)` + bias `(0,0.25,0,0)` ->
+  orange `(255,86,0)`. PASS (`M3DUV RESULT DONE_OK`); all 16 USD sample suites
+  (`usd_*test*.py`) exit 0 with DONE_OK, and `build.cmd 06-install` is green.
+- **Remaining**: `Material3D` still has no Specular Tint map file knob (the
+  archive-only `specularTint` map remains on adapters); viewport/Scanline still
+  do not sample file textures.
 
 ### Verification harness
 

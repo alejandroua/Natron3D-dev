@@ -122,6 +122,19 @@ public:
     virtual std::string getMaterialDiffuseColorspace() const OVERRIDE;
     virtual std::string getMaterialEmissionColorspace() const OVERRIDE;
 
+    // Per-map UV sets and UsdUVTexture-style scale/bias/wrap.
+    virtual std::string getMaterialDiffuseUVLayer() const OVERRIDE;
+    virtual std::string getMaterialRoughnessUVLayer() const OVERRIDE;
+    virtual std::string getMaterialMetallicUVLayer() const OVERRIDE;
+    virtual std::string getMaterialNormalUVLayer() const OVERRIDE;
+    virtual std::string getMaterialEmissionUVLayer() const OVERRIDE;
+    virtual std::string getMaterialOpacityUVLayer() const OVERRIDE;
+    virtual std::string getMaterialDisplacementUVLayer() const OVERRIDE;
+    virtual std::string getMaterialSpecularUVLayer() const OVERRIDE;
+    virtual std::string getMaterialTransmissionUVLayer() const OVERRIDE;
+    virtual std::string getMaterialTranslucencyUVLayer() const OVERRIDE;
+    virtual bool getMaterialTextureFx(int slot, MaterialTextureFx& out) const OVERRIDE;
+
     /**
      * @brief Render connected 2D inputs to temp files for Cycles.
      * Called by CyclesRender before syncing the scene.

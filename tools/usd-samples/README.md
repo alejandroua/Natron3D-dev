@@ -213,6 +213,21 @@ repeat -> red (u wraps to 0.25), middle clamp -> green (u=1), right repeat plus
 scale(0.5,0.5,0.5,1)/bias(0,0.25,0,0) -> (0.5,0.25,0). Asserts the pixel
 colours and prints `FX R RESULT DONE_OK`.
 
+## Material3D per-map UV/FX (Cycles render)
+
+```bat
+Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_material3d_uvfx_render_test.py
+```
+
+Self-contained (inline `.usda` + a 4x1 green|red|red|green PNG written under
+`%TEMP%`): a cube carries `st` at u=0.125 and `st2` at u=1.375; the fixture's
+`UsdUVTexture` reads `st2`, so ReadGeo exports `UVL0_emissive`. A standalone
+`Material3D` emission map is then tested in four states: empty
+`emissionUVLayer` -> green standard `st`; `emissionUVLayer=UVL0_emissive` with
+repeat -> red; Wrap S clamp -> green texel at the edge; repeat plus
+`emissionScale=(0.5,0.5,0.5)`/`emissionBias=(0,0.25,0)` -> orange. Prints
+`M3DUV RESULT DONE_OK`.
+
 ## Authored normals (archive)
 
 ```bat

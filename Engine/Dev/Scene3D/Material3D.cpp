@@ -38,6 +38,7 @@
 #include <cstdlib>
 #include <cctype>
 #include <algorithm>
+#include <map>
 #include <memory>
 #ifdef NATRON_HAVE_OPENIMAGEIO
 #include <OpenImageIO/imageio.h>
@@ -93,6 +94,17 @@ buildTextureColorspaceChoices(int* defaultIndex)
     return entries;
 }
 
+struct Material3DMapFxKnobs
+{
+    KnobStringWPtr uvLayer;
+    KnobDoubleWPtr scale;
+    KnobDoubleWPtr scaleA;
+    KnobDoubleWPtr bias;
+    KnobDoubleWPtr biasA;
+    KnobChoiceWPtr wrapS;
+    KnobChoiceWPtr wrapT;
+};
+
 struct Material3DPrivate
 {
     KnobColorWPtr baseColor;
@@ -122,6 +134,9 @@ struct Material3DPrivate
     // Texture colorspace
     KnobChoiceWPtr diffuseColorspace;
     KnobChoiceWPtr emissionColorspace;
+
+    // Per-map UV layer + texture FX, keyed by MaterialTextureSlot.
+    std::map<int, Material3DMapFxKnobs> mapFx;
 
     // Baked input texture temp file paths (from connected 2D nodes)
     // Guards the seven baked paths: bakeInputTextures writes them from the
@@ -453,6 +468,105 @@ Material3D::initializeKnobs()
         k->setAnimationEnabled(true);
         texPage->addKnob(k); _imp->displacementMidlevel = k;
     }
+
+    // Per-map UV sets and UsdUVTexture-style transform/wrap. Collapsed groups
+    // keep the page compact; an empty UV layer uses the mesh's standard UVs.
+    KnobPagePtr fxPage = AppManager::createKnob<KnobPage>(this, tr("Texture UV & FX"));
+    auto addMapFx = [&](MaterialProvider::MaterialTextureSlot slot,
+                        const QString& groupLabel, const char* prefix) {
+        KnobGroupPtr grp = AppManager::createKnob<KnobGroup>(this, groupLabel);
+        grp->setName(std::string(prefix) + "FxGroup");
+        grp->setDefaultValue(false); // collapsed by default
+        grp->setHintToolTip(tr("UV set and texture transform/wrap for this map. "
+                               "Defaults match the legacy standard-UV, untransformed behavior."));
+        fxPage->addKnob(grp);
+
+        Material3DMapFxKnobs fx;
+        {
+            KnobStringPtr k = AppManager::createKnob<KnobString>(this, tr("UV Layer"));
+            k->setName(std::string(prefix) + "UVLayer");
+            k->setDefaultValue(std::string());
+            k->setHintToolTip(tr("Named mesh UV set to sample for this map. "
+                                 "Empty = the mesh's standard UV channel."));
+            grp->addKnob(k); fx.uvLayer = k;
+        }
+        {
+            KnobDoublePtr k = AppManager::createKnob<KnobDouble>(this, tr("Scale RGB"), 3);
+            k->setName(std::string(prefix) + "Scale");
+            k->setMinimum(-1000000.0); k->setMaximum(1000000.0);
+            k->setDisplayMinimum(-1.0); k->setDisplayMaximum(4.0);
+            for (int i = 0; i < 3; ++i) k->setDefaultValue(1.0, i);
+            k->setAnimationEnabled(false);
+            k->setHintToolTip(tr("RGB multiplier applied to the sampled texture "
+                                 "(value = texture * scale + bias), before channel selection."));
+            grp->addKnob(k); fx.scale = k;
+        }
+        {
+            KnobDoublePtr k = AppManager::createKnob<KnobDouble>(this, tr("Scale Alpha"));
+            k->setName(std::string(prefix) + "ScaleA");
+            k->setMinimum(-1000000.0); k->setMaximum(1000000.0);
+            k->setDisplayMinimum(-1.0); k->setDisplayMaximum(4.0);
+            k->setDefaultValue(1.0);
+            k->setAnimationEnabled(false);
+            k->setHintToolTip(tr("Alpha multiplier applied to the sampled texture "
+                                 "(value = texture * scale + bias)."));
+            grp->addKnob(k); fx.scaleA = k;
+        }
+        {
+            KnobDoublePtr k = AppManager::createKnob<KnobDouble>(this, tr("Bias RGB"), 3);
+            k->setName(std::string(prefix) + "Bias");
+            k->setMinimum(-1000000.0); k->setMaximum(1000000.0);
+            k->setDisplayMinimum(-1.0); k->setDisplayMaximum(1.0);
+            for (int i = 0; i < 3; ++i) k->setDefaultValue(0.0, i);
+            k->setAnimationEnabled(false);
+            k->setHintToolTip(tr("RGB offset added after Scale (value = texture * scale + bias)."));
+            grp->addKnob(k); fx.bias = k;
+        }
+        {
+            KnobDoublePtr k = AppManager::createKnob<KnobDouble>(this, tr("Bias Alpha"));
+            k->setName(std::string(prefix) + "BiasA");
+            k->setMinimum(-1000000.0); k->setMaximum(1000000.0);
+            k->setDisplayMinimum(-1.0); k->setDisplayMaximum(1.0);
+            k->setDefaultValue(0.0);
+            k->setAnimationEnabled(false);
+            k->setHintToolTip(tr("Alpha offset added after Scale (value = texture * scale + bias)."));
+            grp->addKnob(k); fx.biasA = k;
+        }
+        std::vector<ChoiceOption> wrapEntries;
+        wrapEntries.push_back(ChoiceOption("repeat", "Repeat", "Tile the texture outside 0-1"));
+        wrapEntries.push_back(ChoiceOption("clamp", "Clamp", "Extend the edge pixels"));
+        wrapEntries.push_back(ChoiceOption("black", "Black", "Return transparent black outside 0-1"));
+        wrapEntries.push_back(ChoiceOption("mirror", "Mirror", "Mirror the texture outside 0-1"));
+        {
+            KnobChoicePtr k = AppManager::createKnob<KnobChoice>(this, tr("Wrap S"));
+            k->setName(std::string(prefix) + "WrapS");
+            k->populateChoices(wrapEntries);
+            k->setDefaultValue(0);
+            k->setHintToolTip(tr("Horizontal (U) wrap mode. Cycles uses the more constraining "
+                                 "of Wrap S and Wrap T when they differ."));
+            grp->addKnob(k); fx.wrapS = k;
+        }
+        {
+            KnobChoicePtr k = AppManager::createKnob<KnobChoice>(this, tr("Wrap T"));
+            k->setName(std::string(prefix) + "WrapT");
+            k->populateChoices(wrapEntries);
+            k->setDefaultValue(0);
+            k->setHintToolTip(tr("Vertical (V) wrap mode. Cycles uses the more constraining "
+                                 "of Wrap S and Wrap T when they differ."));
+            grp->addKnob(k); fx.wrapT = k;
+        }
+        _imp->mapFx[slot] = fx;
+    };
+    addMapFx(MaterialProvider::eMaterialTextureDiffuse, tr("Diffuse"), "diffuse");
+    addMapFx(MaterialProvider::eMaterialTextureMetallic, tr("Metallic"), "metallic");
+    addMapFx(MaterialProvider::eMaterialTextureRoughness, tr("Roughness"), "roughness");
+    addMapFx(MaterialProvider::eMaterialTextureNormal, tr("Normal"), "normal");
+    addMapFx(MaterialProvider::eMaterialTextureEmission, tr("Emission"), "emission");
+    addMapFx(MaterialProvider::eMaterialTextureSpecular, tr("Specular"), "specular");
+    addMapFx(MaterialProvider::eMaterialTextureTransmission, tr("Transmission"), "transmission");
+    addMapFx(MaterialProvider::eMaterialTextureOpacity, tr("Opacity"), "opacity");
+    addMapFx(MaterialProvider::eMaterialTextureTranslucency, tr("Translucency"), "translucency");
+    addMapFx(MaterialProvider::eMaterialTextureDisplacement, tr("Displacement"), "displacement");
 }
 
 // ==================== MaterialProvider ====================
@@ -691,6 +805,73 @@ std::string Material3D::getMaterialEmissionColorspace() const
     }
     const std::string id = k->getActiveEntry().id;
     return id.empty() ? std::string("Linear") : id;
+}
+
+static std::string
+mapFxUVLayerForSlot(const std::map<int, Material3DMapFxKnobs>& mapFx, int slot)
+{
+    std::map<int, Material3DMapFxKnobs>::const_iterator it = mapFx.find(slot);
+    if (it == mapFx.end()) return std::string();
+    KnobStringPtr k = it->second.uvLayer.lock();
+    return k ? k->getValue() : std::string();
+}
+
+static std::string
+mapFxWrapToken(const KnobChoiceWPtr& weak)
+{
+    KnobChoicePtr k = weak.lock();
+    if (!k) return std::string();
+    const std::string id = k->getActiveEntry().id;
+    // MaterialTextureFx uses empty for repeat (the USD default token).
+    return id == "repeat" ? std::string() : id;
+}
+
+std::string Material3D::getMaterialDiffuseUVLayer() const
+{ return mapFxUVLayerForSlot(_imp->mapFx, MaterialProvider::eMaterialTextureDiffuse); }
+std::string Material3D::getMaterialRoughnessUVLayer() const
+{ return mapFxUVLayerForSlot(_imp->mapFx, MaterialProvider::eMaterialTextureRoughness); }
+std::string Material3D::getMaterialMetallicUVLayer() const
+{ return mapFxUVLayerForSlot(_imp->mapFx, MaterialProvider::eMaterialTextureMetallic); }
+std::string Material3D::getMaterialNormalUVLayer() const
+{ return mapFxUVLayerForSlot(_imp->mapFx, MaterialProvider::eMaterialTextureNormal); }
+std::string Material3D::getMaterialEmissionUVLayer() const
+{ return mapFxUVLayerForSlot(_imp->mapFx, MaterialProvider::eMaterialTextureEmission); }
+std::string Material3D::getMaterialOpacityUVLayer() const
+{ return mapFxUVLayerForSlot(_imp->mapFx, MaterialProvider::eMaterialTextureOpacity); }
+std::string Material3D::getMaterialDisplacementUVLayer() const
+{ return mapFxUVLayerForSlot(_imp->mapFx, MaterialProvider::eMaterialTextureDisplacement); }
+std::string Material3D::getMaterialSpecularUVLayer() const
+{ return mapFxUVLayerForSlot(_imp->mapFx, MaterialProvider::eMaterialTextureSpecular); }
+std::string Material3D::getMaterialTransmissionUVLayer() const
+{ return mapFxUVLayerForSlot(_imp->mapFx, MaterialProvider::eMaterialTextureTransmission); }
+std::string Material3D::getMaterialTranslucencyUVLayer() const
+{ return mapFxUVLayerForSlot(_imp->mapFx, MaterialProvider::eMaterialTextureTranslucency); }
+
+bool
+Material3D::getMaterialTextureFx(int slot, MaterialTextureFx& out) const
+{
+    std::map<int, Material3DMapFxKnobs>::const_iterator it = _imp->mapFx.find(slot);
+    if (it == _imp->mapFx.end()) return false;
+    const Material3DMapFxKnobs& knobs = it->second;
+    KnobDoublePtr scale = knobs.scale.lock();
+    KnobDoublePtr bias = knobs.bias.lock();
+    KnobDoublePtr scaleA = knobs.scaleA.lock();
+    KnobDoublePtr biasA = knobs.biasA.lock();
+    if (!scale || !bias || !scaleA || !biasA) return false;
+
+    bool changed = false;
+    for (int i = 0; i < 3; ++i) {
+        out.scale[i] = (float)scale->getValue(i);
+        out.bias[i] = (float)bias->getValue(i);
+        if (out.scale[i] != 1.f || out.bias[i] != 0.f) changed = true;
+    }
+    out.scale[3] = (float)scaleA->getValue();
+    out.bias[3] = (float)biasA->getValue();
+    if (out.scale[3] != 1.f || out.bias[3] != 0.f) changed = true;
+    out.wrapS = mapFxWrapToken(knobs.wrapS);
+    out.wrapT = mapFxWrapToken(knobs.wrapT);
+    if (!out.wrapS.empty() || !out.wrapT.empty()) changed = true;
+    return changed;
 }
 
 // ==================== Input Texture Baking ====================
