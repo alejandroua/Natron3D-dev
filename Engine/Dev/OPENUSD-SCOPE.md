@@ -411,11 +411,12 @@ Status 2026-12-13: **DONE in the native helper** (`usdhelper_native 0.5.0`).
 
 ### 11.3 Deeper UsdShade
 
-Status 2026-12-18: **DONE in the native helper** (`usdhelper_native 0.11.0`,
-built up in increments 0.6.0 / 0.10.0 / 0.11.0); the helper bakes the material's
-UV choice into the mesh entry, and the engine consumes per-map UV layers and
-texture FX through `MaterialProvider` / `CyclesRenderer`. `Material3D` exposes
-matching UV-layer/FX knobs for its texture inputs (§11.19).
+Status 2026-12-18: **DONE in the native helper** (`usdhelper_native 0.22.0`,
+built up in increments 0.6.0 / 0.10.0 / 0.11.0 / 0.22.0); the helper bakes the
+material's UV choice into the mesh entry, and the engine consumes per-map UV
+layers, texture FX and normalized texture-expression graphs through
+`MaterialProvider` / `CyclesRenderer`. `Material3D` exposes matching UV-layer/FX
+knobs for its texture inputs (§11.19).
 
 - **Base color from any float3 primvar**: `diffuseColor` connected to
   `UsdPrimvarReader_float3` now records the primvar name
@@ -446,9 +447,11 @@ matching UV-layer/FX knobs for its texture inputs (§11.19).
   `mix`/`lerp` arithmetic networks over constants (scalar or color3) feeding
   UsdPreviewSurface inputs are evaluated and folded into the material's fields
   (§11.17).
-- **Remaining**: arithmetic over textures and multi-texture `Combine`; general
-  PreviewSurface shader networks (Cycles remains the fidelity target;
-  viewport/Scanline do not sample file textures).
+- **Remaining**: general UsdPreviewSurface shader networks beyond the math
+  nodes (`multiply`/`divide`/`subtract`/`add`/`mix`/`lerp`, `Separate`,
+  `Combine`) are not executed; Cycles remains the fidelity target and
+  viewport/Scanline do not sample file textures. Texture arithmetic and
+  multi-texture `Combine` are covered by helper 0.22.0 (§11.20).
 
 ### 11.4 Subdivision surfaces + NURBS/curve fidelity
 
@@ -624,11 +627,12 @@ DONE (helper `usdhelper_native 0.11.0`):
   count (4 cubes). New `usd_shade_fx_render_test.py` renders three emission
   cubes through a repeat + clamp + scale/bias texture and checks pixel colours
   (left red, middle green, right (0.5,0.25,0)). Both DONE_OK.
-- **Limitations**: Combine over multiple textures fails (one leaf path per slot);
-  per-input scale/bias inside a Combine are not representable (the single leaf
-  texture's FX applies); a `combine` reordering channels into a colour input is
-  not preserved by the engine (samples full RGB of the leaf texture); the
-  archive-driven FX path remains separate from `Material3D`'s knobs (§11.19).
+- **Limitations**: the legacy single-leaf map path still cannot represent
+  arithmetic over textures or a Combine over multiple textures; helper 0.22.0
+  emits a normalized `<slot>Graph` DAG for those networks instead (§11.20).
+  Single-leaf Combine/rewiring that fits the legacy fields remains handled as
+  before. The archive-driven FX path remains separate from `Material3D`'s knobs
+  (§11.19).
 
 ### 11.10 Authored normals (2026-12-16)
 
@@ -900,10 +904,8 @@ DONE (helper `usdhelper_native 0.20.0`).
   0.3, metallic 0.3, specularTint `[0.4,0.4,0.3]`, emission
   `[0.2,0.1,0.05]`; `usd_shade_test.py` checks all folded values. All USD
   suites + `07-verify` DONE_OK.
-- **Remaining**: arithmetic nodes combining textures (e.g. texture * texture
-  or texture + constant beyond affine scale/bias) and multi-texture `Combine`
-  still require a richer per-map expression representation in the archive and
-  Cycles graph builder.
+- **Follow-up**: arithmetic over textures and multi-texture `Combine` are done
+  in helper 0.22.0 (§11.20).
 
 ### 11.18 UsdLuxShapingAPI IES profiles (helper 0.21.0)
 
@@ -968,6 +970,44 @@ DONE (engine + Cycles; native helper unchanged at 0.21.0).
 - **Remaining**: `Material3D` still has no Specular Tint map file knob (the
   archive-only `specularTint` map remains on adapters); viewport/Scanline still
   do not sample file textures.
+
+### 11.20 Deeper UsdShade: texture arithmetic + multi-texture Combine (helper 0.22.0)
+
+DONE (helper `usdhelper_native 0.22.0` + engine/Cycles).
+
+- **Helper graph resolver**: `resolveExpr` walks `UsdUVTexture`, `Separate`,
+  `Combine` and math nodes (`multiply`/`divide`/`subtract`/`add`/`mix`/`lerp`;
+  input order by base name, matching the legacy resolver) into a normalized DAG
+  with `tex`/`const`/`channel`/`combine`/`op` nodes and `float`/`color` kinds.
+  Each texture leaf keeps its own UV set, `UsdTransform2d`, scale/bias and
+  wrap modes. The graph path runs only for expressions over textures; constant
+  networks keep the 0.20.0 folding, and single-leaf chains keep the legacy map
+  fields. Slots covered: diffuse, roughness, metallic, opacity, emissive,
+  normal, specularTint and displacement.
+- **Per-leaf UV layers**: the primary diffuse leaf uses the baked standard
+  `uvs`; every other graph leaf gets `UVL<matIdx>_<slot>_<ordinal>` emitted in
+  `meshes[].uvLayers`. Graph owner slots neutralize the corresponding scalar
+  material fields (`baseColor`/`emission`/`displacement`) to avoid double
+  application. Archive JSON schema is documented in
+  `Natron/tools/usdhelper/NEUTRAL-ARCHIVE.md` (`<slot>Graph`).
+- **Engine**: `ReadGeoImport.h` adds graph fields to `GeoImportMaterial`;
+  `ReadGeoArchiveUsdNeutral.cpp` parses `<slot>Graph`; `MaterialProvider.h`
+  adds `MaterialTextureGraphNode`/`MaterialTextureGraph` and the virtual
+  `getMaterialTextureGraph(slot, out)`; `ReadGeo.cpp` adapters map entry and
+  merged slots. `CyclesRenderer.cpp` compiles the DAG into Cycles shader nodes
+  (texture leaves with per-leaf UV layers/FX/wrap/colorspace, constant,
+  scalar/color conversions via Combine/Separate, vector/math/mix nodes,
+  displacement) and prefers a graph over the legacy one-file fields for that
+  slot.
+- **Acceptance**: `usd_tex_graph_test.py` verifies archive graph structure,
+  per-leaf UV layers and neutralized scalars for `MatGraphMul`,
+  `MatGraphCombine` and `MatGraphMix`; `usd_tex_graph_render_test.py` renders
+  multiply (green), Combine (red) and mix (pale green) emission cubes plus
+  scalar roughness/metallic graphs, proving both graph compilation and leaf UV
+  binding. Existing `usd_shade_test.py` (constant folding) and render suites
+  remain green.
+- **Remaining**: general UsdPreviewSurface networks beyond these math nodes;
+  viewport/Scanline still do not sample file textures.
 
 ### Verification harness
 

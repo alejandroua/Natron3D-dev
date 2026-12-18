@@ -225,6 +225,34 @@ Deeper-UsdShade fields (native helper 0.6.0, optional):
   scalars derived from the texture's `scale`/`bias` RGB averages (`avg(scale)`,
   `-avg(bias)/avg(scale)`), and `displacementMethod = 2` (move + bump), matching
   Blender's USD importer; wrapS/wrapT are tokens applied to the image lookup.
+- `<slot>Graph` (helper 0.22.0) - normalized texture-expression DAG emitted for
+  `diffuse`, `roughness`, `metallic`, `opacity`, `emissive`, `normal`,
+  `specularTint` and `displacement` when the input is arithmetic over textures
+  or a multi-texture `Combine` (single-leaf/map-chain inputs keep the legacy
+  fields above; constant-only networks still fold into scalar/color fields).
+  Shape: `{ "nodes": [...], "root": <index> }`; nodes are topologically sorted
+  and reference earlier nodes.
+  - Every node has `type` (`tex`, `const`, `channel`, `combine`, `op`) and
+    `kind` (`float` or `color`).
+  - `tex`: `path`, optional `uvSet`, `uvTransform` (`[a,b,c,d,e,f]` as above),
+    optional `uvLayer`, and optional nested `fx` (`scale[4]`, `bias[4]`,
+    `wrapS`, `wrapT`, non-default fields only). The primary diffuse leaf keeps
+    an empty `uvLayer` (it uses the mesh entry's standard `uvs`); every other
+    leaf gets `UVL<matIdx>_<slot>_<ordinal>` and a corresponding `uvLayers[]`
+    entry carrying its baked set+transform.
+  - `const`: `value` (number for `float`, 4-element array for `color`).
+  - `channel`: `input` (node index) and `channel` (0..3).
+  - `combine`: `inputs` = `[r, g, b]` node indices (color output).
+  - `op`: `op` (`multiply`, `add`, `subtract`, `divide`, `mix`) and `inputs`;
+    `mix` inputs are `[a, b, factor]`.
+  - When a graph owns `diffuse`/`emissive`/`displacement`, the helper sets the
+    corresponding scalar fields neutral (`baseColor=[1,1,1]` or
+    `emission=[1,1,1]`, `emissionStrength=1`; `displacementScale=1`,
+    `displacementMidlevel=0`, `displacementMethod=2`) so legacy consumers do
+    not multiply the graph twice. Roughness/metallic graph slots leave the
+    neutral scalar defaults. Legacy `<map>MapPath`/FX fields are still filled
+    from the first texture leaf for UI display, but the engine prefers the
+    graph whenever present.
 
 ### instancers[]  (native instancing)
 

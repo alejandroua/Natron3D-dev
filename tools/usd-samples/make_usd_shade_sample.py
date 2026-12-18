@@ -27,6 +27,11 @@ Also writes `usd_pbr_polish.usda` (PBR polish fixture, helper 0.18.0):
 `st_spec` through an affine transform + FX and `displacement` from a texture
 on `st_disp` through an affine transform (scale/bias folded to Scale/Midlevel);
 `ConstantTintCube` has constant `specularColor=(0.25,0.5,0.75)`.
+
+Also writes `usd_tex_graph.usda` (texture-expression graphs, helper 0.22.0):
+`MatGraphMul` (texture multiply on two UV sets), `MatGraphCombine`
+(`Combine(TexA.r, TexB.r, 0.0)`) and `MatGraphMix` (`Mix(..., 0.5)` plus
+roughness/metallic scalar graphs), using `textures/graph_tex.png`.
 """
 
 import os
@@ -262,6 +267,141 @@ def build(path, tex_rel):
     print("wrote", path)
 
 
+def build_tex_graph(path, tex_rel):
+    """Texture arithmetic + multi-texture Combine graphs (helper 0.22.0)."""
+    if os.path.isfile(path):
+        os.remove(path)
+    stage = Usd.Stage.CreateNew(path)
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+    root = UsdGeom.Xform.Define(stage, "/GraphScene")
+    stage.SetDefaultPrim(root.GetPrim())
+
+    st = [(0.25, 0.5)] * 8
+    st2 = [(0.25, 0.5)] * 8
+
+    def uv_reader(mat, name, varname):
+        r = UsdShade.Shader.Define(stage, mat + "/" + name)
+        r.CreateIdAttr("UsdPrimvarReader_float2")
+        r.CreateInput("varname", Sdf.ValueTypeNames.String).Set(varname)
+        r.CreateOutput("result", Sdf.ValueTypeNames.Float2)
+        return r
+
+    def st2_reader(mat):
+        r = uv_reader(mat, "ST2", "st2")
+        xf = UsdShade.Shader.Define(stage, mat + "/ST2X")
+        xf.CreateIdAttr("UsdTransform2d")
+        xf.CreateInput("scale", Sdf.ValueTypeNames.Float2).Set(Gf.Vec2f(1.0, 1.0))
+        # st2 is authored at u=0.25; the 0.5 offset bakes to u=0.75.
+        xf.CreateInput("translation", Sdf.ValueTypeNames.Float2).Set(
+            Gf.Vec2f(0.5, 0.0))
+        xf.CreateInput("in", Sdf.ValueTypeNames.Float2).ConnectToSource(
+            r.ConnectableAPI(), "result")
+        xf.CreateOutput("result", Sdf.ValueTypeNames.Float2)
+        return xf
+
+    def tex(mat, name, st_src, tex_rel_path):
+        sh = UsdShade.Shader.Define(stage, mat + "/" + name)
+        sh.CreateIdAttr("UsdUVTexture")
+        sh.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(
+            Sdf.AssetPath(tex_rel_path))
+        for out in ("rgb", "r", "g", "b"):
+            vtype = (Sdf.ValueTypeNames.Float3 if out == "rgb"
+                     else Sdf.ValueTypeNames.Float)
+            sh.CreateOutput(out, vtype)
+        sh.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(
+            st_src.ConnectableAPI(), "result")
+        return sh
+
+    # --- MatGraphMul: diffuseColor and emissiveColor = TexA * TexB ---------
+    mat_mul_path = "/GraphScene/Materials/MatGraphMul"
+    cube(stage, "/GraphScene/MulCube", -4.0, uv_sets={"st": st, "st2": st2})
+    mat_mul, sh_mul = surface_material(stage, mat_mul_path, 0.5)
+    st_a = uv_reader(mat_mul_path, "ST", "st")
+    st_b = st2_reader(mat_mul_path)
+    tex_a = tex(mat_mul_path, "TexA", st_a, tex_rel)
+    tex_b = tex(mat_mul_path, "TexB", st_b, tex_rel)
+    mul = UsdShade.Shader.Define(stage, mat_mul_path + "/Mul")
+    mul.CreateIdAttr("ND_multiply_color3")
+    mul.CreateInput("in1", Sdf.ValueTypeNames.Color3f).ConnectToSource(
+        tex_a.ConnectableAPI(), "rgb")
+    mul.CreateInput("in2", Sdf.ValueTypeNames.Color3f).ConnectToSource(
+        tex_b.ConnectableAPI(), "rgb")
+    mul.CreateOutput("out", Sdf.ValueTypeNames.Color3f)
+    sh_mul.CreateInput("diffuseColor",
+                       Sdf.ValueTypeNames.Color3f).ConnectToSource(
+        mul.ConnectableAPI(), "out")
+    sh_mul.CreateInput("emissiveColor",
+                       Sdf.ValueTypeNames.Color3f).ConnectToSource(
+        mul.ConnectableAPI(), "out")
+    UsdShade.MaterialBindingAPI.Apply(
+        stage.GetPrimAtPath("/GraphScene/MulCube")).Bind(mat_mul)
+
+    # --- MatGraphCombine: Combine(TexA.r, TexB.r, 0.0) ---------------------
+    mat_comb_path = "/GraphScene/Materials/MatGraphCombine"
+    cube(stage, "/GraphScene/CombineCube", 0.0,
+         uv_sets={"st": st, "st2": st2})
+    mat_comb, sh_comb = surface_material(stage, mat_comb_path, 0.6)
+    cst_a = uv_reader(mat_comb_path, "ST", "st")
+    cst_b = st2_reader(mat_comb_path)
+    ctex_a = tex(mat_comb_path, "TexA", cst_a, tex_rel)
+    ctex_b = tex(mat_comb_path, "TexB", cst_b, tex_rel)
+    comb = UsdShade.Shader.Define(stage, mat_comb_path + "/Comb")
+    comb.CreateIdAttr("ND_combine3_color3")
+    comb.CreateInput("in1", Sdf.ValueTypeNames.Float).ConnectToSource(
+        ctex_a.ConnectableAPI(), "r")
+    comb.CreateInput("in2", Sdf.ValueTypeNames.Float).ConnectToSource(
+        ctex_b.ConnectableAPI(), "r")
+    comb.CreateInput("in3", Sdf.ValueTypeNames.Float).Set(0.0)
+    comb.CreateOutput("out", Sdf.ValueTypeNames.Color3f)
+    sh_comb.CreateInput("emissiveColor",
+                        Sdf.ValueTypeNames.Color3f).ConnectToSource(
+        comb.ConnectableAPI(), "out")
+    UsdShade.MaterialBindingAPI.Apply(
+        stage.GetPrimAtPath("/GraphScene/CombineCube")).Bind(mat_comb)
+
+    # --- MatGraphMix: emissive mix + scalar roughness/metallic graphs ------
+    mat_mix_path = "/GraphScene/Materials/MatGraphMix"
+    cube(stage, "/GraphScene/MixCube", 4.0, uv_sets={"st": st, "st2": st2})
+    mat_mix, sh_mix = surface_material(stage, mat_mix_path, 0.9)
+    mst_a = uv_reader(mat_mix_path, "ST", "st")
+    mst_b = st2_reader(mat_mix_path)
+    mtex_a = tex(mat_mix_path, "TexA", mst_a, tex_rel)
+    mtex_b = tex(mat_mix_path, "TexB", mst_b, tex_rel)
+    mix = UsdShade.Shader.Define(stage, mat_mix_path + "/Mix")
+    mix.CreateIdAttr("ND_mix_color3")
+    mix.CreateInput("in1", Sdf.ValueTypeNames.Color3f).ConnectToSource(
+        mtex_a.ConnectableAPI(), "rgb")
+    mix.CreateInput("in2", Sdf.ValueTypeNames.Color3f).ConnectToSource(
+        mtex_b.ConnectableAPI(), "rgb")
+    mix.CreateInput("fac", Sdf.ValueTypeNames.Float).Set(0.5)
+    mix.CreateOutput("out", Sdf.ValueTypeNames.Color3f)
+    sh_mix.CreateInput("emissiveColor",
+                       Sdf.ValueTypeNames.Color3f).ConnectToSource(
+        mix.ConnectableAPI(), "out")
+    rmul = UsdShade.Shader.Define(stage, mat_mix_path + "/RoughMul")
+    rmul.CreateIdAttr("ND_multiply_float")
+    rmul.CreateInput("in1", Sdf.ValueTypeNames.Float).ConnectToSource(
+        mtex_a.ConnectableAPI(), "r")
+    rmul.CreateInput("in2", Sdf.ValueTypeNames.Float).Set(0.5)
+    rmul.CreateOutput("out", Sdf.ValueTypeNames.Float)
+    sh_mix.CreateInput("roughness", Sdf.ValueTypeNames.Float).ConnectToSource(
+        rmul.ConnectableAPI(), "out")
+    madd = UsdShade.Shader.Define(stage, mat_mix_path + "/MetalAdd")
+    madd.CreateIdAttr("ND_add_float")
+    madd.CreateInput("in1", Sdf.ValueTypeNames.Float).ConnectToSource(
+        mtex_b.ConnectableAPI(), "r")
+    madd.CreateInput("in2", Sdf.ValueTypeNames.Float).Set(0.2)
+    madd.CreateOutput("out", Sdf.ValueTypeNames.Float)
+    sh_mix.CreateInput("metallic", Sdf.ValueTypeNames.Float).ConnectToSource(
+        madd.ConnectableAPI(), "out")
+    UsdShade.MaterialBindingAPI.Apply(
+        stage.GetPrimAtPath("/GraphScene/MixCube")).Bind(mat_mix)
+
+    stage.GetRootLayer().Save()
+    print("wrote", path)
+
+
 def build_pbr_polish(path, tex_rel):
     """Specular Tint (specularColor) + displacement map fixture (helper 0.18)."""
     if os.path.isfile(path):
@@ -427,6 +567,11 @@ def main():
           "textures/shade_tex.png")
     build_pbr_polish(os.path.join(ASSETS, "usd_pbr_polish.usda"),
                      "textures/shade_tex.png")
+    tex_graph = os.path.join(tex_dir, "graph_tex.png")
+    write_png(tex_graph, 2, 1, [
+        (255, 255, 0, 255), (0, 255, 255, 255)])
+    build_tex_graph(os.path.join(ASSETS, "usd_tex_graph.usda"),
+                    "textures/graph_tex.png")
     return 0
 
 

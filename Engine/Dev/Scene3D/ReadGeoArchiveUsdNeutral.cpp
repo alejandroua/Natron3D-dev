@@ -52,6 +52,8 @@ NATRON_NAMESPACE_ENTER
 namespace {
 
 using nlohmann::json;
+using MaterialTextureGraph = ::MaterialProvider::MaterialTextureGraph;
+using MaterialTextureGraphNode = ::MaterialProvider::MaterialTextureGraphNode;
 
 bool
 envTruthy(const char* name)
@@ -1003,6 +1005,91 @@ parseUsdNeutralArchive(const unsigned char* fileData, std::size_t fileSize,
                 if (jm.contains("displacementWrapT") &&
                     jm["displacementWrapT"].is_string())
                     mat.displacementFx.wrapT = jm["displacementWrapT"].get<std::string>();
+            }
+            {
+                auto readGraph = [&](const char* key, MaterialTextureGraph& g) {
+                    if (!jm.contains(key) || !jm[key].is_object()) return;
+                    const json& jg = jm[key];
+                    if (!jg.contains("nodes") || !jg["nodes"].is_array()) return;
+                    g.nodes.clear();
+                    for (const json& jn : jg["nodes"]) {
+                        MaterialTextureGraphNode n;
+                        if (!jn.is_object()) {
+                            g.nodes.push_back(n);
+                            continue;
+                        }
+                        const std::string type = jstr(jn, "type");
+                        const bool isFloat = jstr(jn, "kind") == "float";
+                        n.kind = isFloat ? MaterialTextureGraphNode::eValueFloat
+                                         : MaterialTextureGraphNode::eValueColor;
+                        if (type == "tex") {
+                            n.type = MaterialTextureGraphNode::eNodeTex;
+                            n.path = jstr(jn, "path");
+                            n.uvLayer = jstr(jn, "uvLayer");
+                            if (jn.contains("fx") && jn["fx"].is_object()) {
+                                const json& jf = jn["fx"];
+                                if (jf.contains("scale") && jf["scale"].is_array() &&
+                                    jf["scale"].size() == 4) {
+                                    for (int i = 0; i < 4; ++i)
+                                        if (jf["scale"][(std::size_t)i].is_number())
+                                            n.scale[i] = jf["scale"][(std::size_t)i].get<float>();
+                                }
+                                if (jf.contains("bias") && jf["bias"].is_array() &&
+                                    jf["bias"].size() == 4) {
+                                    for (int i = 0; i < 4; ++i)
+                                        if (jf["bias"][(std::size_t)i].is_number())
+                                            n.bias[i] = jf["bias"][(std::size_t)i].get<float>();
+                                }
+                                n.wrapS = jstr(jf, "wrapS");
+                                n.wrapT = jstr(jf, "wrapT");
+                            }
+                        } else if (type == "const") {
+                            n.type = MaterialTextureGraphNode::eNodeConst;
+                            if (jn.contains("value") && jn["value"].is_array()) {
+                                for (std::size_t i = 0;
+                                     i < jn["value"].size() && i < 4; ++i) {
+                                    if (jn["value"][i].is_number())
+                                        n.value[i] = jn["value"][i].get<float>();
+                                }
+                            } else if (jn.contains("value") &&
+                                       jn["value"].is_number()) {
+                                const float v = jn["value"].get<float>();
+                                for (int i = 0; i < 4; ++i) n.value[i] = v;
+                            }
+                        } else if (type == "channel") {
+                            n.type = MaterialTextureGraphNode::eNodeChannel;
+                            n.inputs.push_back((int)jnum(jn, "input", -1));
+                            n.channel = (int)jnum(jn, "channel", 0);
+                        } else if (type == "combine") {
+                            n.type = MaterialTextureGraphNode::eNodeCombine;
+                            if (jn.contains("inputs") && jn["inputs"].is_array()) {
+                                for (const json& ji : jn["inputs"])
+                                    if (ji.is_number())
+                                        n.inputs.push_back(ji.get<int>());
+                            }
+                        } else if (type == "op") {
+                            n.type = MaterialTextureGraphNode::eNodeOp;
+                            n.op = jstr(jn, "op");
+                            if (jn.contains("inputs") && jn["inputs"].is_array()) {
+                                for (const json& ji : jn["inputs"])
+                                    if (ji.is_number())
+                                        n.inputs.push_back(ji.get<int>());
+                            }
+                        }
+                        g.nodes.push_back(n);
+                    }
+                    g.root = (int)jnum(jg, "root", -1);
+                    g.valid = g.root >= 0 &&
+                              g.root < (int)g.nodes.size();
+                };
+                readGraph("diffuseGraph", mat.diffuseGraph);
+                readGraph("roughnessGraph", mat.roughnessGraph);
+                readGraph("metallicGraph", mat.metallicGraph);
+                readGraph("opacityGraph", mat.opacityGraph);
+                readGraph("emissiveGraph", mat.emissiveGraph);
+                readGraph("normalGraph", mat.normalGraph);
+                readGraph("specularTintGraph", mat.specularTintGraph);
+                readGraph("displacementGraph", mat.displacementGraph);
             }
             mat.baseColorFromVertexColor = jbool(jm, "baseColorFromVertexColor", false);
             mat.ormMetallicEnabled = jbool(jm, "ormMetallicEnabled", true);

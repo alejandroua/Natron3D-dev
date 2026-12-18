@@ -1174,6 +1174,411 @@ struct Emitter {
                 return true;
             };
 
+            // Texture expression graph (helper 0.22.0): unlike resolveTex,
+            // which can represent at most one UsdUVTexture per material input,
+            // this resolves arithmetic over textures and multi-texture Combine
+            // into a small normalized DAG. The DAG keeps each texture leaf's
+            // own UV set/transform, scale/bias and wrap mode. Per-leaf UV
+            // layers are assigned after all material inputs are parsed.
+            enum { kExprFloat = 1, kExprColor = 2 };
+            struct ExprNode {
+                std::string type;  // tex | const | channel | combine | op
+                int kind = kExprColor;
+                std::string path;
+                std::string uvSet;
+                bool hasUvXf = false;
+                float uvXf[6] = {1.f, 0.f, 0.f, 0.f, 1.f, 0.f};
+                std::string uvLayer;
+                float scale[4] = {1.f, 1.f, 1.f, 1.f};
+                float bias[4] = {0.f, 0.f, 0.f, 0.f};
+                std::string wrapS;
+                std::string wrapT;
+                float value[4] = {0.f, 0.f, 0.f, 0.f};
+                std::vector<int> inputs;
+                int channel = 0;
+                std::string op;
+            };
+            struct ExprGraph {
+                std::vector<ExprNode> nodes;
+                int root = -1;
+                int add(const ExprNode& n) {
+                    nodes.push_back(n);
+                    return (int)nodes.size() - 1;
+                }
+                int addConst(const float v[4], int kind) {
+                    ExprNode n;
+                    n.type = "const";
+                    n.kind = kind;
+                    if (kind == kExprFloat) {
+                        for (int i = 0; i < 4; ++i) n.value[i] = v[0];
+                    } else {
+                        for (int i = 0; i < 4; ++i) n.value[i] = v[i];
+                    }
+                    return add(n);
+                }
+            };
+            auto exprLeafFx = [](const ExprNode& n) -> json {
+                json f = json::object();
+                bool scaleNonDefault = false;
+                bool biasNonZero = false;
+                for (int i = 0; i < 4; ++i) {
+                    if (n.scale[i] != 1.f) scaleNonDefault = true;
+                    if (n.bias[i] != 0.f) biasNonZero = true;
+                }
+                if (scaleNonDefault)
+                    f["scale"] = json::array({n.scale[0], n.scale[1],
+                                              n.scale[2], n.scale[3]});
+                if (biasNonZero)
+                    f["bias"] = json::array({n.bias[0], n.bias[1],
+                                             n.bias[2], n.bias[3]});
+                if (!n.wrapS.empty()) f["wrapS"] = n.wrapS;
+                if (!n.wrapT.empty()) f["wrapT"] = n.wrapT;
+                return f;
+            };
+            auto graphFirstTex = [](const ExprGraph& g) -> const ExprNode* {
+                for (const ExprNode& n : g.nodes)
+                    if (n.type == "tex") return &n;
+                return nullptr;
+            };
+            auto graphToJson = [](const ExprGraph& g) -> json {
+                json j = json::object();
+                json arr = json::array();
+                for (const ExprNode& n : g.nodes) {
+                    json o = json::object();
+                    o["type"] = n.type;
+                    o["kind"] = (n.kind == kExprFloat) ? "float" : "color";
+                    if (n.type == "tex") {
+                        o["path"] = n.path;
+                        if (!n.uvSet.empty()) o["uvSet"] = n.uvSet;
+                        if (n.hasUvXf)
+                            o["uvTransform"] = json::array(
+                                {n.uvXf[0], n.uvXf[1], n.uvXf[2],
+                                 n.uvXf[3], n.uvXf[4], n.uvXf[5]});
+                        if (!n.uvLayer.empty()) o["uvLayer"] = n.uvLayer;
+                        json f = json::object();
+                        bool scaleNonDefault = false;
+                        bool biasNonZero = false;
+                        for (int i = 0; i < 4; ++i) {
+                            if (n.scale[i] != 1.f) scaleNonDefault = true;
+                            if (n.bias[i] != 0.f) biasNonZero = true;
+                        }
+                        if (scaleNonDefault)
+                            f["scale"] = json::array({n.scale[0], n.scale[1],
+                                                      n.scale[2], n.scale[3]});
+                        if (biasNonZero)
+                            f["bias"] = json::array({n.bias[0], n.bias[1],
+                                                     n.bias[2], n.bias[3]});
+                        if (!n.wrapS.empty()) f["wrapS"] = n.wrapS;
+                        if (!n.wrapT.empty()) f["wrapT"] = n.wrapT;
+                        if (!f.empty()) o["fx"] = f;
+                    } else if (n.type == "const") {
+                        if (n.kind == kExprFloat)
+                            o["value"] = n.value[0];
+                        else
+                            o["value"] = json::array({n.value[0], n.value[1],
+                                                      n.value[2], n.value[3]});
+                    } else if (n.type == "channel") {
+                        o["input"] = n.inputs.empty() ? -1 : n.inputs[0];
+                        o["channel"] = n.channel;
+                    } else if (n.type == "combine") {
+                        o["inputs"] = n.inputs;
+                    } else if (n.type == "op") {
+                        o["op"] = n.op;
+                        o["inputs"] = n.inputs;
+                    }
+                    arr.push_back(o);
+                }
+                j["nodes"] = arr;
+                j["root"] = g.root;
+                return j;
+            };
+            auto coerceExpr = [](ExprGraph& g, int idx, int want,
+                                 int scalarChannel) -> int {
+                if (idx < 0 || idx >= (int)g.nodes.size()) return -1;
+                if (want == 0 || g.nodes[(std::size_t)idx].kind == want)
+                    return idx;
+                ExprNode n;
+                if (want == kExprFloat) {
+                    n.type = "channel";
+                    n.kind = kExprFloat;
+                    n.channel = scalarChannel;
+                    n.inputs.push_back(idx);
+                } else {
+                    n.type = "combine";
+                    n.kind = kExprColor;
+                    n.inputs.push_back(idx);
+                    n.inputs.push_back(idx);
+                    n.inputs.push_back(idx);
+                }
+                return g.add(n);
+            };
+            auto graphOpFromId = [](const std::string& idl) -> std::string {
+                if (idl.find("multiply") != std::string::npos ||
+                    idl.find("mul_") != std::string::npos)
+                    return "multiply";
+                if (idl.find("divide") != std::string::npos ||
+                    idl.find("div_") != std::string::npos)
+                    return "divide";
+                if (idl.find("subtract") != std::string::npos ||
+                    idl.find("sub_") != std::string::npos)
+                    return "subtract";
+                if (idl.find("add") != std::string::npos)
+                    return "add";
+                if (idl.find("mix") != std::string::npos ||
+                    idl.find("lerp") != std::string::npos)
+                    return "mix";
+                return std::string();
+            };
+            std::function<int(UsdShadeInput, ExprGraph&, int, int)> resolveExpr;
+            resolveExpr = [&](UsdShadeInput in, ExprGraph& g, int want,
+                              int depth) -> int {
+                if (!in || depth > 24) return -1;
+                UsdShadeShader src;
+                TfToken outName;
+                if (!connectedShader(in, src, outName)) {
+                    const float zero4[4] = {0.f, 0.f, 0.f, 0.f};
+                    float v[4] = {0.f, 0.f, 0.f, 0.f};
+                    if (!readVec4(in, zero4, v)) return -1;
+                    const int k = (want != 0) ? want : kExprColor;
+                    return g.addConst(v, k);
+                }
+                TfToken id;
+                if (!src.GetIdAttr().Get(&id)) return -1;
+                const std::string n = outName.GetString();
+                if (id == TfToken("UsdUVTexture")) {
+                    UsdShadeInput file = src.GetInput(TfToken("file"));
+                    if (!file) return -1;
+                    VtValue v;
+                    if (!file.Get(&v, tc) || !v.IsHolding<SdfAssetPath>())
+                        return -1;
+                    const SdfAssetPath& a = v.UncheckedGet<SdfAssetPath>();
+                    std::string p = a.GetResolvedPath();
+                    if (p.empty()) p = a.GetAssetPath();
+                    const std::string path = resolveAsset(p, baseDir);
+                    if (path.empty()) return -1;
+                    ExprNode tn;
+                    tn.type = "tex";
+                    tn.kind = kExprColor;
+                    tn.path = path;
+                    // Resolve the st chain (PrimvarReader_float2 + optional
+                    // UsdTransform2d), same rules as the legacy resolver.
+                    double xf[6] = {1, 0, 0, 0, 1, 0};
+                    bool hasXf = false;
+                    std::string set;
+                    UsdShadeInput stIn = src.GetInput(TfToken("st"));
+                    UsdShadeConnectableAPI cs;
+                    TfToken cn;
+                    UsdShadeAttributeType ct;
+                    bool haveSrc = stIn &&
+                        stIn.GetConnectedSource(&cs, &cn, &ct) && (bool)cs;
+                    for (int hop = 0; hop < 4 && haveSrc; ++hop) {
+                        UsdShadeShader node(cs.GetPrim());
+                        if (!node) break;
+                        TfToken nid;
+                        if (!node.GetIdAttr().Get(&nid)) break;
+                        if (nid == TfToken("UsdTransform2d")) {
+                            double rot = 0.0;
+                            GfVec2f sc(1.0f, 1.0f);
+                            GfVec2f tr(0.0f, 0.0f);
+                            VtValue vv;
+                            UsdShadeInput oi = node.GetInput(TfToken("rotation"));
+                            if (oi && oi.Get(&vv, tc)) numFromValue(vv, rot);
+                            oi = node.GetInput(TfToken("scale"));
+                            if (oi && oi.Get(&vv, tc) && vv.IsHolding<GfVec2f>())
+                                sc = vv.UncheckedGet<GfVec2f>();
+                            oi = node.GetInput(TfToken("translation"));
+                            if (oi && oi.Get(&vv, tc) && vv.IsHolding<GfVec2f>())
+                                tr = vv.UncheckedGet<GfVec2f>();
+                            const double r =
+                                rot * 3.14159265358979323846 / 180.0;
+                            const double ca = std::cos(r), sa = std::sin(r);
+                            xf[0] = ca * (double)sc[0];
+                            xf[1] = -sa * (double)sc[1];
+                            xf[2] = (double)tr[0];
+                            xf[3] = sa * (double)sc[0];
+                            xf[4] = ca * (double)sc[1];
+                            xf[5] = (double)tr[1];
+                            hasXf = true;
+                            UsdShadeInput inner = node.GetInput(TfToken("in"));
+                            haveSrc = inner &&
+                                inner.GetConnectedSource(&cs, &cn, &ct) && (bool)cs;
+                            continue;
+                        }
+                        if (nid == TfToken("UsdPrimvarReader_float2")) {
+                            UsdShadeInput vi = node.GetInput(TfToken("varname"));
+                            VtValue vv;
+                            if (vi && vi.Get(&vv, tc)) {
+                                if (vv.IsHolding<std::string>())
+                                    set = vv.UncheckedGet<std::string>();
+                                else if (vv.IsHolding<TfToken>())
+                                    set = vv.UncheckedGet<TfToken>().GetString();
+                            }
+                        }
+                        break;
+                    }
+                    if (!set.empty()) tn.uvSet = set;
+                    if (hasXf) {
+                        tn.hasUvXf = true;
+                        for (int i = 0; i < 6; ++i)
+                            tn.uvXf[i] = (float)xf[i];
+                    }
+                    static const float one4[4] = {1.f, 1.f, 1.f, 1.f};
+                    static const float zero4[4] = {0.f, 0.f, 0.f, 0.f};
+                    readVec4(src.GetInput(TfToken("scale")), one4, tn.scale);
+                    readVec4(src.GetInput(TfToken("bias")), zero4, tn.bias);
+                    auto readWrap = [&](const char* name) -> std::string {
+                        UsdShadeInput wi = src.GetInput(TfToken(name));
+                        if (!wi) return std::string();
+                        VtValue vv;
+                        if (!wi.Get(&vv, tc)) return std::string();
+                        std::string w;
+                        if (vv.IsHolding<TfToken>())
+                            w = vv.UncheckedGet<TfToken>().GetString();
+                        else if (vv.IsHolding<std::string>())
+                            w = vv.UncheckedGet<std::string>();
+                        else
+                            return std::string();
+                        w = lowerCopy(w);
+                        if (w == "repeat" || w == "useMetadata" || w.empty())
+                            return std::string();
+                        return w;
+                    };
+                    tn.wrapS = readWrap("wrapS");
+                    tn.wrapT = readWrap("wrapT");
+                    const int ti = g.add(tn);
+                    const std::string nl = lowerCopy(n);
+                    int ch = -1;
+                    if (nl != "rgb" && nl != "rgba" && nl != "out" &&
+                        nl != "color" && nl != "vector")
+                        ch = componentIndex(n);
+                    if (ch >= 0 && ch < 4) {
+                        ExprNode cn;
+                        cn.type = "channel";
+                        cn.kind = kExprFloat;
+                        cn.channel = ch;
+                        cn.inputs.push_back(ti);
+                        return g.add(cn);
+                    }
+                    return ti;
+                }
+                const std::string idl = lowerCopy(id.GetString());
+                if (idl.find("separate") != std::string::npos) {
+                    UsdShadeInput si = src.GetInput(TfToken("in"));
+                    if (!si) si = src.GetInput(TfToken("in1"));
+                    if (!si) si = src.GetInput(TfToken("color"));
+                    if (!si) si = src.GetInput(TfToken("vector"));
+                    if (!si) {
+                        for (UsdShadeInput ci : src.GetInputs()) {
+                            if (hasConnection(ci)) { si = ci; break; }
+                        }
+                    }
+                    const int sub = resolveExpr(si, g, 0, depth + 1);
+                    if (sub < 0) return -1;
+                    const int k = componentIndex(n);
+                    if (k < 0) return sub;
+                    if (g.nodes[(std::size_t)sub].kind == kExprFloat)
+                        return sub;
+                    ExprNode cn;
+                    cn.type = "channel";
+                    cn.kind = kExprFloat;
+                    cn.channel = k;
+                    cn.inputs.push_back(sub);
+                    return g.add(cn);
+                }
+                if (idl.find("combine") != std::string::npos) {
+                    UsdShadeInput comp[3];
+                    for (UsdShadeInput ci : src.GetInputs()) {
+                        const int k =
+                            componentIndex(ci.GetBaseName().GetString());
+                        if (k >= 0 && k < 3) comp[k] = ci;
+                    }
+                    ExprNode cn;
+                    cn.type = "combine";
+                    cn.kind = kExprColor;
+                    const float zero4[4] = {0.f, 0.f, 0.f, 0.f};
+                    for (int k = 0; k < 3; ++k) {
+                        int e = -1;
+                        if (comp[k]) {
+                            if (hasConnection(comp[k])) {
+                                e = resolveExpr(comp[k], g, kExprFloat,
+                                                depth + 1);
+                            } else {
+                                float v[4] = {0.f, 0.f, 0.f, 0.f};
+                                if (readVec4(comp[k], zero4, v))
+                                    e = g.addConst(v, kExprFloat);
+                            }
+                        }
+                        if (e < 0) {
+                            float z[4] = {0.f, 0.f, 0.f, 0.f};
+                            e = g.addConst(z, kExprFloat);
+                        }
+                        cn.inputs.push_back(e);
+                    }
+                    return g.add(cn);
+                }
+                const std::string op = graphOpFromId(idl);
+                if (op.empty()) return -1;
+                int outKind = want;
+                if (outKind == 0) {
+                    outKind = (idl.find("float") != std::string::npos)
+                                  ? kExprFloat : kExprColor;
+                }
+                struct GOperand { std::string name; int expr; };
+                std::vector<GOperand> ops;
+                const float zero4[4] = {0.f, 0.f, 0.f, 0.f};
+                for (UsdShadeInput ci : src.GetInputs()) {
+                    const std::string nm =
+                        lowerCopy(ci.GetBaseName().GetString());
+                    const bool isFactor =
+                        nm.find("fac") != std::string::npos ||
+                        nm == "mix" || nm == "alpha" || nm == "t" ||
+                        nm == "factor" || nm == "f";
+                    const int opWant =
+                        (op == "mix" && isFactor) ? kExprFloat : outKind;
+                    int e = -1;
+                    if (hasConnection(ci)) {
+                        e = resolveExpr(ci, g, opWant, depth + 1);
+                    } else {
+                        float v[4] = {0.f, 0.f, 0.f, 0.f};
+                        if (readVec4(ci, zero4, v))
+                            e = g.addConst(v, opWant);
+                    }
+                    if (e < 0) continue;
+                    GOperand go;
+                    go.name = nm;
+                    go.expr = e;
+                    ops.push_back(go);
+                }
+                if (ops.size() < 2) return -1;
+                std::sort(ops.begin(), ops.end(),
+                          [](const GOperand& a, const GOperand& b) {
+                              return a.name < b.name;
+                          });
+                ExprNode on;
+                on.type = "op";
+                on.kind = outKind;
+                on.op = op;
+                if (op == "mix") {
+                    int fac = -1;
+                    std::vector<int> ab;
+                    for (const GOperand& o : ops) {
+                        const bool isFactor =
+                            o.name.find("fac") != std::string::npos ||
+                            o.name == "mix" || o.name == "alpha" ||
+                            o.name == "t" || o.name == "factor" ||
+                            o.name == "f";
+                        if (isFactor && fac < 0) fac = o.expr;
+                        else ab.push_back(o.expr);
+                    }
+                    if (fac < 0 && !ops.empty()) fac = ops.back().expr;
+                    if (ab.size() < 2 || fac < 0) return -1;
+                    on.inputs = {ab[0], ab[1], fac};
+                } else {
+                    for (const GOperand& o : ops) on.inputs.push_back(o.expr);
+                }
+                return g.add(on);
+            };
+
             struct TexRef {
                 std::string path;
                 int channel = -1;   // scalar output: texture channel (-1 = color)
@@ -1451,6 +1856,37 @@ struct Emitter {
                 return false;
             };
 
+            // Material inputs that resolve to a texture expression graph.
+            // Filled per slot when the legacy single-texture resolver cannot
+            // represent the network; finalized into `*Graph` JSON below.
+            std::map<std::string, ExprGraph> graphSlots;
+            auto leafUvJson = [](const ExprNode& n) -> json {
+                if (!n.hasUvXf) return json();
+                return json::array({n.uvXf[0], n.uvXf[1], n.uvXf[2],
+                                    n.uvXf[3], n.uvXf[4], n.uvXf[5]});
+            };
+            auto buildExprGraph = [&](UsdShadeInput in, int want,
+                                      int scalarChannel, ExprGraph& out,
+                                      int& firstTexNode) -> bool {
+                ExprGraph g;
+                int root = resolveExpr(in, g, want, 0);
+                root = coerceExpr(g, root, want, scalarChannel);
+                if (root < 0) return false;
+                g.root = root;
+                firstTexNode = -1;
+                for (std::size_t i = 0; i < g.nodes.size(); ++i) {
+                    if (g.nodes[i].type == "tex") {
+                        firstTexNode = (int)i;
+                        break;
+                    }
+                }
+                // Constant-only networks are folded by the legacy scalar/color
+                // resolvers; graphs are only for expressions over textures.
+                if (firstTexNode < 0) return false;
+                out = std::move(g);
+                return true;
+            };
+
             UsdShadeInput diffuse = shader.GetInput(TfToken("diffuseColor"));
             UsdShadeShader diffuseSrc;
             TfToken diffuseOut;
@@ -1491,10 +1927,29 @@ struct Emitter {
                         storeFx("diffuse", fx);
                         diffuseHandled = true;
                     } else {
-                        float cc[3];
-                        if (constVec(diffuse, cc)) {
-                            m["baseColor"] = json::array({cc[0], cc[1], cc[2]});
+                        ExprGraph g;
+                        int firstIdx = -1;
+                        if (buildExprGraph(diffuse, kExprColor, 0, g,
+                                           firstIdx)) {
+                            const ExprNode* first =
+                                (firstIdx >= 0)
+                                    ? &g.nodes[(std::size_t)firstIdx] : nullptr;
+                            m["baseColor"] = json::array({1.0, 1.0, 1.0});
+                            if (first) {
+                                m["diffuseMapPath"] = first->path;
+                                storeUV("diffuse", first->uvSet,
+                                        leafUvJson(*first));
+                                storeFx("diffuse", exprLeafFx(*first));
+                            }
+                            graphSlots["diffuse"] = std::move(g);
                             diffuseHandled = true;
+                        } else {
+                            float cc[3];
+                            if (constVec(diffuse, cc)) {
+                                m["baseColor"] =
+                                    json::array({cc[0], cc[1], cc[2]});
+                                diffuseHandled = true;
+                            }
                         }
                     }
                 }
@@ -1526,8 +1981,21 @@ struct Emitter {
                 storeUV("metallicRoughness", uvSet, uvXf);
                 storeFx("roughness", fx);
                 mrUVStored = true;
-            } else if (constScalar(rough, d) || getFloat("roughness", d)) {
-                m["roughness"] = d;
+            } else {
+                ExprGraph g;
+                int firstIdx = -1;
+                if (buildExprGraph(rough, kExprFloat, 1, g, firstIdx)) {
+                    const ExprNode* first =
+                        (firstIdx >= 0)
+                            ? &g.nodes[(std::size_t)firstIdx] : nullptr;
+                    if (first) {
+                        m["metallicRoughnessMapPath"] = first->path;
+                        storeFx("roughness", exprLeafFx(*first));
+                    }
+                    graphSlots["roughness"] = std::move(g);
+                } else if (constScalar(rough, d) || getFloat("roughness", d)) {
+                    m["roughness"] = d;
+                }
             }
             UsdShadeInput metal = shader.GetInput(TfToken("metallic"));
             uvSet.clear();
@@ -1538,8 +2006,22 @@ struct Emitter {
                 m["metallicMapChannel"] = (ch >= 0) ? ch : 2;
                 storeFx("metallic", fx);
                 if (!mrUVStored) storeUV("metallicRoughness", uvSet, uvXf);
-            } else if (constScalar(metal, d) || getFloat("metallic", d)) {
-                m["metallic"] = d;
+            } else {
+                ExprGraph g;
+                int firstIdx = -1;
+                if (buildExprGraph(metal, kExprFloat, 2, g, firstIdx)) {
+                    const ExprNode* first =
+                        (firstIdx >= 0)
+                            ? &g.nodes[(std::size_t)firstIdx] : nullptr;
+                    if (first) {
+                        if (!m.contains("metallicRoughnessMapPath"))
+                            m["metallicRoughnessMapPath"] = first->path;
+                        storeFx("metallic", exprLeafFx(*first));
+                    }
+                    graphSlots["metallic"] = std::move(g);
+                } else if (constScalar(metal, d) || getFloat("metallic", d)) {
+                    m["metallic"] = d;
+                }
             }
             {
                 UsdShadeInput specScalar = shader.GetInput(TfToken("specular"));
@@ -1560,13 +2042,30 @@ struct Emitter {
                         storeUV("specularTint", uvSet, uvXf);
                         storeFx("specularTint", fx);
                     } else {
-                        float sc[3];
-                        if (constVec(specIn, sc) ||
-                            getVec3("specularColor", sc)) {
-                            m["specularTint"] = json::array({sc[0], sc[1], sc[2]});
-                        } else if (constScalar(specIn, d) ||
-                                   getFloat("specularColor", d)) {
-                            m["specularTint"] = json::array({d, d, d});
+                        ExprGraph g;
+                        int firstIdx = -1;
+                        if (buildExprGraph(specIn, kExprColor, 0, g,
+                                           firstIdx)) {
+                            const ExprNode* first =
+                                (firstIdx >= 0)
+                                    ? &g.nodes[(std::size_t)firstIdx] : nullptr;
+                            if (first) {
+                                m["specularTintMapPath"] = first->path;
+                                storeUV("specularTint", first->uvSet,
+                                        leafUvJson(*first));
+                                storeFx("specularTint", exprLeafFx(*first));
+                            }
+                            graphSlots["specularTint"] = std::move(g);
+                        } else {
+                            float sc[3];
+                            if (constVec(specIn, sc) ||
+                                getVec3("specularColor", sc)) {
+                                m["specularTint"] =
+                                    json::array({sc[0], sc[1], sc[2]});
+                            } else if (constScalar(specIn, d) ||
+                                       getFloat("specularColor", d)) {
+                                m["specularTint"] = json::array({d, d, d});
+                            }
                         }
                     }
                 }
@@ -1583,8 +2082,22 @@ struct Emitter {
                 m["opacityMapPath"] = p;
                 storeUV("opacity", uvSet, uvXf);
                 storeFx("opacity", fx);
-            } else if (constScalar(opacity, d) || getFloat("opacity", d)) {
-                m["opacity"] = d;
+            } else {
+                ExprGraph g;
+                int firstIdx = -1;
+                if (buildExprGraph(opacity, kExprFloat, 0, g, firstIdx)) {
+                    const ExprNode* first =
+                        (firstIdx >= 0)
+                            ? &g.nodes[(std::size_t)firstIdx] : nullptr;
+                    if (first) {
+                        m["opacityMapPath"] = first->path;
+                        storeUV("opacity", first->uvSet, leafUvJson(*first));
+                        storeFx("opacity", exprLeafFx(*first));
+                    }
+                    graphSlots["opacity"] = std::move(g);
+                } else if (constScalar(opacity, d) || getFloat("opacity", d)) {
+                    m["opacity"] = d;
+                }
             }
             float c[3];
             UsdShadeInput emisIn = shader.GetInput(TfToken("emissiveColor"));
@@ -1601,6 +2114,23 @@ struct Emitter {
                     m["emissionStrength"] = 1.0;
                     storeUV("emissive", uvSet, uvXf);
                     storeFx("emissive", fx);
+                } else {
+                    ExprGraph g;
+                    int firstIdx = -1;
+                    if (buildExprGraph(emisIn, kExprColor, 0, g, firstIdx)) {
+                        const ExprNode* first =
+                            (firstIdx >= 0)
+                                ? &g.nodes[(std::size_t)firstIdx] : nullptr;
+                        if (first) {
+                            m["emissiveMapPath"] = first->path;
+                            storeUV("emissive", first->uvSet,
+                                    leafUvJson(*first));
+                            storeFx("emissive", exprLeafFx(*first));
+                        }
+                        m["emission"] = json::array({1.0, 1.0, 1.0});
+                        m["emissionStrength"] = 1.0;
+                        graphSlots["emissive"] = std::move(g);
+                    }
                 }
             }
             std::string npath;
@@ -1608,12 +2138,26 @@ struct Emitter {
             uvSet.clear();
             uvXf = json();
             fx = json();
-            if (texturePath(shader.GetInput(TfToken("normal")), npath, nch,
-                            &uvSet, &uvXf, &fx) &&
+            UsdShadeInput normalIn = shader.GetInput(TfToken("normal"));
+            if (texturePath(normalIn, npath, nch, &uvSet, &uvXf, &fx) &&
                 hasNormalToken(npath)) {
                 m["normalMapPath"] = npath;
                 storeUV("normal", uvSet, uvXf);
                 storeFx("normal", fx);
+            } else {
+                ExprGraph g;
+                int firstIdx = -1;
+                if (buildExprGraph(normalIn, kExprColor, 0, g, firstIdx)) {
+                    const ExprNode* first =
+                        (firstIdx >= 0)
+                            ? &g.nodes[(std::size_t)firstIdx] : nullptr;
+                    if (first && hasNormalToken(first->path)) {
+                        m["normalMapPath"] = first->path;
+                        storeUV("normal", first->uvSet, leafUvJson(*first));
+                        storeFx("normal", exprLeafFx(*first));
+                        graphSlots["normal"] = std::move(g);
+                    }
+                }
             }
             {
                 // UsdPreviewSurface displacement: a height texture. Blender's
@@ -1656,7 +2200,62 @@ struct Emitter {
                             if (fx.contains("wrapT") && fx["wrapT"].is_string())
                                 m["displacementWrapT"] = fx["wrapT"];
                         }
+                    } else {
+                        ExprGraph g;
+                        int firstIdx = -1;
+                        if (buildExprGraph(dispIn, 0, 0, g, firstIdx)) {
+                            const ExprNode* first =
+                                (firstIdx >= 0)
+                                    ? &g.nodes[(std::size_t)firstIdx] : nullptr;
+                            if (first) {
+                                m["displacementMapPath"] = first->path;
+                                const json f = exprLeafFx(*first);
+                                if (f.contains("wrapS") && f["wrapS"].is_string())
+                                    m["displacementWrapS"] = f["wrapS"];
+                                if (f.contains("wrapT") && f["wrapT"].is_string())
+                                    m["displacementWrapT"] = f["wrapT"];
+                            }
+                            // The graph evaluates the leaves' own scale/bias, so
+                            // the Displacement node itself stays neutral.
+                            m["displacementScale"] = 1.0;
+                            m["displacementMidlevel"] = 0.0;
+                            m["displacementMethod"] = 2;  // Both
+                            graphSlots["displacement"] = std::move(g);
+                        }
                     }
+                }
+            }
+            if (!graphSlots.empty()) {
+                const int newIdx = (int)materials.size();
+                int primaryDiffuseLeaf = -1;
+                auto dit = graphSlots.find("diffuse");
+                if (dit != graphSlots.end()) {
+                    for (std::size_t i = 0; i < dit->second.nodes.size(); ++i) {
+                        if (dit->second.nodes[i].type == "tex") {
+                            primaryDiffuseLeaf = (int)i;
+                            break;
+                        }
+                    }
+                }
+                for (auto& kv : graphSlots) {
+                    ExprGraph& g = kv.second;
+                    int leafOrdinal = 0;
+                    for (std::size_t i = 0; i < g.nodes.size(); ++i) {
+                        ExprNode& n = g.nodes[i];
+                        if (n.type != "tex") continue;
+                        if (kv.first == "diffuse" &&
+                            (int)i == primaryDiffuseLeaf) {
+                            n.uvLayer.clear();
+                            continue;
+                        }
+                        // `uvs` only carries the primary diffuse leaf's set
+                        // and transform; every other texture leaf gets its
+                        // own layer.
+                        n.uvLayer = "UVL" + std::to_string(newIdx) + "_" +
+                                    kv.first + "_" +
+                                    std::to_string(leafOrdinal++);
+                    }
+                    m[kv.first + "Graph"] = graphToJson(g);
                 }
             }
         }
@@ -2682,24 +3281,14 @@ struct Emitter {
             // set/transform differs gets its own per-corner layer plus a
             // `<map>UVLayer` name on the material so Cycles can bind it per
             // texture (ImageTexture.vector <- UVMapNode(attribute=name)).
+            // Expression-graph texture leaves carry their own `uvLayer` name
+            // (each leaf can use a different UV set/transform) and are emitted
+            // first; the legacy one-layer-per-map loop skips graph-owned slots.
             if (material >= 0 && material < (int)materials.size()) {
                 json& mm = materials[(std::size_t)material];
-                const std::string dSet =
-                    (mm.contains("diffuseUVSet") && mm["diffuseUVSet"].is_string())
-                        ? mm["diffuseUVSet"].get<std::string>() : std::string("st");
-                const json dXf = mm.contains("diffuseUVTransform")
-                                     ? mm["diffuseUVTransform"] : json();
-                static const char* const kMapSlots[] = {
-                    "metallicRoughness", "opacity", "emissive", "normal",
-                    "specularTint", "displacement"};
-                for (const char* slot : kMapSlots) {
-                    const std::string sk(slot);
-                    const std::string set =
-                        (mm.contains(sk + "UVSet") && mm[sk + "UVSet"].is_string())
-                            ? mm[sk + "UVSet"].get<std::string>() : std::string("st");
-                    const json xf = mm.contains(sk + "UVTransform")
-                                        ? mm[sk + "UVTransform"] : json();
-                    if (set == dSet && xf == dXf) continue;  // already in `uvs`
+                auto addUvLayer = [&](const std::string& layerName,
+                                      const std::string& set,
+                                      const json& xf) -> bool {
                     std::vector<double> full;
                     bool got = emplaceCornerPrimvar(prim, set.c_str(), 2,
                                                     leftHanded, numVerts,
@@ -2708,7 +3297,7 @@ struct Emitter {
                         got = emplaceCornerPrimvar(prim, "st", 2, leftHanded,
                                                    numVerts, cage.fsize, origIdx,
                                                    full, 0.0);
-                    if (!got || full.size() != sm.cv.size() * 2) continue;
+                    if (!got || full.size() != sm.cv.size() * 2) return false;
                     if (xf.is_array() && xf.size() == 6) {
                         const double a = xf[0].get<double>();
                         const double b = xf[1].get<double>();
@@ -2741,9 +3330,7 @@ struct Emitter {
                     } else {
                         kept = full;
                     }
-                    if (kept.empty()) continue;
-                    const std::string layerName =
-                        "UVL" + std::to_string(material) + "_" + slot;
+                    if (kept.empty()) return false;
                     std::vector<float> lf;
                     pushJsonVerts(kept, lf);
                     if (!md.contains("uvLayers")) md["uvLayers"] = json::array();
@@ -2751,7 +3338,63 @@ struct Emitter {
                     le["name"] = layerName;
                     le["uvs"] = buffers.addF32(lf.data(), lf.size());
                     md["uvLayers"].push_back(le);
-                    mm[sk + "UVLayer"] = layerName;
+                    return true;
+                };
+
+                static const char* const kGraphSlots[] = {
+                    "diffuse", "roughness", "metallic", "specularTint",
+                    "opacity", "emissive", "normal", "displacement"};
+                for (const char* slot : kGraphSlots) {
+                    const std::string sk(slot);
+                    if (!mm.contains(sk + "Graph") ||
+                        !mm[sk + "Graph"].is_object() ||
+                        !mm[sk + "Graph"].contains("nodes")) continue;
+                    const json& nodes = mm[sk + "Graph"]["nodes"];
+                    if (!nodes.is_array()) continue;
+                    for (const json& node : nodes) {
+                        if (!node.is_object() ||
+                            node.value("type", std::string()) != "tex")
+                            continue;
+                        if (!node.contains("uvLayer") ||
+                            !node["uvLayer"].is_string()) continue;
+                        const std::string layerName =
+                            node["uvLayer"].get<std::string>();
+                        if (layerName.empty()) continue;
+                        std::string set = node.value("uvSet", std::string("st"));
+                        if (set.empty()) set = "st";
+                        const json xf = node.contains("uvTransform")
+                                            ? node["uvTransform"] : json();
+                        addUvLayer(layerName, set, xf);
+                    }
+                }
+
+                const std::string dSet =
+                    (mm.contains("diffuseUVSet") && mm["diffuseUVSet"].is_string())
+                        ? mm["diffuseUVSet"].get<std::string>() : std::string("st");
+                const json dXf = mm.contains("diffuseUVTransform")
+                                     ? mm["diffuseUVTransform"] : json();
+                static const char* const kMapSlots[] = {
+                    "metallicRoughness", "opacity", "emissive", "normal",
+                    "specularTint", "displacement"};
+                for (const char* slot : kMapSlots) {
+                    const std::string sk(slot);
+                    if (sk == "metallicRoughness") {
+                        if (mm.contains("roughnessGraph") &&
+                            mm.contains("metallicGraph"))
+                            continue;
+                    } else if (mm.contains(sk + "Graph")) {
+                        continue;
+                    }
+                    const std::string set =
+                        (mm.contains(sk + "UVSet") && mm[sk + "UVSet"].is_string())
+                            ? mm[sk + "UVSet"].get<std::string>() : std::string("st");
+                    const json xf = mm.contains(sk + "UVTransform")
+                                        ? mm[sk + "UVTransform"] : json();
+                    if (set == dSet && xf == dXf) continue;  // already in `uvs`
+                    const std::string layerName =
+                        "UVL" + std::to_string(material) + "_" + slot;
+                    if (addUvLayer(layerName, set, xf))
+                        mm[sk + "UVLayer"] = layerName;
                 }
             }
             if (hasVC) {
@@ -4556,7 +5199,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.21.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.22.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
@@ -4687,7 +5330,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.21.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.22.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;

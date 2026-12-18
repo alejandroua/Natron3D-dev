@@ -224,10 +224,16 @@ The `--report` JSON records `curvePrims`, `curveControlPoints`,
   `angleScale` and `normalize` into `lights[].iesFile` /
   `iesAngleScale` / `iesNormalize`; Import Lights sets Light3D's **IES
   Profile** / **IES Angle Scale** / **IES Normalize** knobs and Cycles wires
-  `ccl::IESLightNode` into the light emission strength. Remaining: arithmetic
-  over textures and Combine over several textures. Cycles'
-  IES node currently consumes the profile file only; `angleScale`/`normalize`
-  are carried to Light3D knobs but not yet applied by the Cycles IES sampler.
+  `ccl::IESLightNode` into the light emission strength. Cycles' IES node
+  currently consumes the profile file only; `angleScale`/`normalize` are
+  carried to Light3D knobs but not yet applied by the Cycles IES sampler.
+  Helper 0.22.0 emits normalized `<slot>Graph` texture-expression DAGs for
+  arithmetic over textures (`UsdUVTexture` leaves + math/`Separate`/`Combine`
+  nodes with per-leaf FX and UV layers) on diffuse, roughness, metallic,
+  opacity, emissive, normal, specularTint and displacement inputs; Cycles
+  compiles the DAG into its shader graph. Schema: `NEUTRAL-ARCHIVE.md`
+  (`<slot>Graph`). General UsdPreviewSurface shader networks beyond these math
+  nodes remain unsupported.
 - Authored normals (helper 0.12.0, animated/skinned 0.13.0, blend-shape
   offsets 0.14.0): `UsdGeomPointBased.normals` (`vertex`, `faceVarying`,
   `uniform`, `constant`) are emitted per face corner as `meshes[].normals`

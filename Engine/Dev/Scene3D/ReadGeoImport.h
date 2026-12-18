@@ -42,6 +42,7 @@
 // frame by GeoArchiveRuntime and shared by both façades.
 
 #include "MeshData.h"
+#include "MaterialProvider.h"
 
 #include <cstddef>
 #include <functional>
@@ -152,6 +153,17 @@ struct GeoImportMaterial
     GeoImportTextureFx normalFx;
     GeoImportTextureFx specularTintFx;
     GeoImportTextureFx displacementFx;
+    // Texture expression DAGs (OpenUSD helper 0.22.0): arithmetic over
+    // textures and multi-texture Combine. Empty for legacy single-texture
+    // materials.
+    ::MaterialProvider::MaterialTextureGraph diffuseGraph;
+    ::MaterialProvider::MaterialTextureGraph roughnessGraph;
+    ::MaterialProvider::MaterialTextureGraph metallicGraph;
+    ::MaterialProvider::MaterialTextureGraph opacityGraph;
+    ::MaterialProvider::MaterialTextureGraph emissiveGraph;
+    ::MaterialProvider::MaterialTextureGraph normalGraph;
+    ::MaterialProvider::MaterialTextureGraph specularTintGraph;
+    ::MaterialProvider::MaterialTextureGraph displacementGraph;
     // UsdPreviewSurface diffuseColor driven by a UsdPrimvarReader_float3
     // (varname="displayColor"): the base color is the mesh's per-corner
     // displayColor primvar, NOT the scalar above. Cycles links the mesh's

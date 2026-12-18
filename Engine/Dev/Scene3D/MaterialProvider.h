@@ -20,6 +20,7 @@
 #define NATRON_ENGINE_MATERIALPROVIDER_H
 
 #include <string>
+#include <vector>
 
 /**
  * @brief Interface for nodes that provide Principled BSDF material parameters.
@@ -124,6 +125,44 @@ public:
     };
     /** Returns false when the slot has no non-default transform/wrap. */
     virtual bool getMaterialTextureFx(int /*slot*/, MaterialTextureFx& /*out*/) const { return false; }
+
+    /** Normalized texture expression DAG (OpenUSD helper 0.22.0). Slots whose
+     *  network is arithmetic over textures or a multi-texture Combine use this
+     *  instead of the one-file-per-slot legacy fields above. Nodes are in
+     *  topological order (inputs reference earlier nodes); `root` is the output
+     *  node. */
+    struct MaterialTextureGraphNode {
+        enum NodeType {
+            eNodeTex = 0,
+            eNodeConst = 1,
+            eNodeChannel = 2,
+            eNodeCombine = 3,
+            eNodeOp = 4
+        };
+        enum ValueKind {
+            eValueFloat = 0,
+            eValueColor = 1
+        };
+        NodeType type = eNodeConst;
+        ValueKind kind = eValueColor;
+        std::string path;
+        std::string uvLayer;
+        float scale[4] = {1.f, 1.f, 1.f, 1.f};
+        float bias[4] = {0.f, 0.f, 0.f, 0.f};
+        std::string wrapS;
+        std::string wrapT;
+        float value[4] = {0.f, 0.f, 0.f, 0.f};
+        std::vector<int> inputs;
+        int channel = 0;
+        std::string op;  // multiply | add | subtract | divide | mix
+    };
+    struct MaterialTextureGraph {
+        bool valid = false;
+        std::vector<MaterialTextureGraphNode> nodes;
+        int root = -1;
+        bool empty() const { return !valid || root < 0 || nodes.empty(); }
+    };
+    virtual bool getMaterialTextureGraph(int /*slot*/, MaterialTextureGraph& /*out*/) const { return false; }
 
     // Specular level + height map. How the height map is applied is the
     // material's choice (see getMaterialDisplacementMethod): Bump perturbs the

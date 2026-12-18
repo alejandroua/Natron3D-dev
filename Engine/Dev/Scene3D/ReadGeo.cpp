@@ -452,6 +452,24 @@ struct RGEntryMaterialAdapter : public MaterialProvider
         out.wrapT = fx->wrapT;
         return true;
     }
+    bool getMaterialTextureGraph(int slot, MaterialTextureGraph& out) const OVERRIDE
+    {
+        const ::MaterialProvider::MaterialTextureGraph* g = nullptr;
+        switch (slot) {
+            case MaterialProvider::eMaterialTextureDiffuse: g = &mat->diffuseGraph; break;
+            case MaterialProvider::eMaterialTextureRoughness: g = &mat->roughnessGraph; break;
+            case MaterialProvider::eMaterialTextureMetallic: g = &mat->metallicGraph; break;
+            case MaterialProvider::eMaterialTextureNormal: g = &mat->normalGraph; break;
+            case MaterialProvider::eMaterialTextureEmission: g = &mat->emissiveGraph; break;
+            case MaterialProvider::eMaterialTextureOpacity: g = &mat->opacityGraph; break;
+            case MaterialProvider::eMaterialTextureSpecularTint: g = &mat->specularTintGraph; break;
+            case MaterialProvider::eMaterialTextureDisplacement: g = &mat->displacementGraph; break;
+            default: return false;
+        }
+        if (!g || g->empty()) return false;
+        out = *g;
+        return true;
+    }
 };
 
 // The single-mode (merged) merged-slot provider: the file material's maps /
@@ -534,6 +552,13 @@ struct RGMergedSlotMaterialAdapter : public MaterialProvider
         // map's scale/bias/wrap.
         if (slot == MaterialProvider::eMaterialTextureDiffuse && texLive()) return false;
         return file.getMaterialTextureFx(slot, out);
+    }
+    bool getMaterialTextureGraph(int slot, MaterialTextureGraph& out) const OVERRIDE
+    {
+        // A user texture replacing the diffuse map must not inherit the file
+        // graph's texture arithmetic.
+        if (slot == MaterialProvider::eMaterialTextureDiffuse && texLive()) return false;
+        return file.getMaterialTextureGraph(slot, out);
     }
 };
 

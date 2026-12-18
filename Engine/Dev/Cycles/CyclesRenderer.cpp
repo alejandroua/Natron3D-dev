@@ -28,10 +28,12 @@
 #include <cstdlib>
 #include <atomic>
 #include <cstring>
+#include <functional>
 #include <iomanip>
 #include <map>
 #include <set>
 #include <sstream>
+#include <vector>
 
 // Cycles headers — must be included BEFORE CCL_NAMESPACE_BEGIN block below
 #include "device/device.h"
@@ -1162,11 +1164,268 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
         return val;
     };
 
+    // Texture arithmetic / multi-texture Combine graphs (OpenUSD helper 0.22).
+    // A graph replaces the legacy one-file path for the slot, but only that
+    // slot; all other slots keep using the legacy maps/FX above.
+    auto loadGraph = [&](int slot, MaterialProvider::MaterialTextureGraph& g) -> bool {
+        g = MaterialProvider::MaterialTextureGraph();
+        return mat->getMaterialTextureGraph(slot, g) && !g.empty();
+    };
+    auto compileGraph = [&](const MaterialProvider::MaterialTextureGraph& g,
+                            int slot, bool wantColor,
+                            ccl::ShaderOutput*& result) -> bool {
+        result = nullptr;
+        if (g.empty() || g.root < 0 ||
+            g.root >= (int)g.nodes.size()) return false;
+
+        std::vector<ccl::ShaderOutput*> colorMemo(g.nodes.size(), nullptr);
+        std::vector<ccl::ShaderOutput*> floatMemo(g.nodes.size(), nullptr);
+        std::vector<ccl::ImageTextureNode*> texNodes(g.nodes.size(), nullptr);
+        std::vector<MaterialProvider::MaterialTextureFx> texFxs(g.nodes.size());
+
+        auto texColorspace = [&](int slotIdx) -> ccl::ustring {
+            if (slotIdx == MaterialProvider::eMaterialTextureDiffuse)
+                return materialColorspaceToCycles(mat->getMaterialDiffuseColorspace());
+            if (slotIdx == MaterialProvider::eMaterialTextureEmission)
+                return materialColorspaceToCycles(mat->getMaterialEmissionColorspace());
+            return ccl::ustring("__builtin_raw");
+        };
+        auto ensureTex = [&](int idx) -> ccl::ImageTextureNode* {
+            if (idx < 0 || idx >= (int)g.nodes.size()) return nullptr;
+            if (texNodes[idx]) return texNodes[idx];
+            const MaterialProvider::MaterialTextureGraphNode& n = g.nodes[idx];
+            ccl::ImageTextureNode* t = graph->create_node<ccl::ImageTextureNode>();
+            std::string file = resolveTextureFrame(n.path, frame);
+            if (file.empty()) file = n.path;
+            t->set_filename(ccl::ustring(file));
+            t->set_colorspace(texColorspace(slot));
+            MaterialProvider::MaterialTextureFx fx;
+            for (int i = 0; i < 4; ++i) {
+                fx.scale[i] = n.scale[i];
+                fx.bias[i] = n.bias[i];
+            }
+            fx.wrapS = n.wrapS;
+            fx.wrapT = n.wrapT;
+            texFxs[idx] = fx;
+            applyWrap(t, fx);
+            graph->connect(uvOutputFor(n.uvLayer), t->input("Vector"));
+            texNodes[idx] = t;
+            return t;
+        };
+        auto scalarMathType = [&](const std::string& op) -> ccl::NodeMathType {
+            if (op == "multiply") return ccl::NODE_MATH_MULTIPLY;
+            if (op == "subtract") return ccl::NODE_MATH_SUBTRACT;
+            if (op == "divide") return ccl::NODE_MATH_DIVIDE;
+            return ccl::NODE_MATH_ADD;
+        };
+        auto colorMathType = [&](const std::string& op) -> ccl::NodeVectorMathType {
+            if (op == "multiply") return ccl::NODE_VECTOR_MATH_MULTIPLY;
+            if (op == "subtract") return ccl::NODE_VECTOR_MATH_SUBTRACT;
+            if (op == "divide") return ccl::NODE_VECTOR_MATH_DIVIDE;
+            return ccl::NODE_VECTOR_MATH_ADD;
+        };
+
+        std::function<ccl::ShaderOutput*(int)> compileColor;
+        std::function<ccl::ShaderOutput*(int)> compileFloat;
+
+        compileColor = [&](int idx) -> ccl::ShaderOutput* {
+            if (idx < 0 || idx >= (int)g.nodes.size()) return nullptr;
+            if (colorMemo[idx]) return colorMemo[idx];
+            const MaterialProvider::MaterialTextureGraphNode& n = g.nodes[idx];
+            ccl::ShaderOutput* out = nullptr;
+
+            if (n.kind == MaterialProvider::MaterialTextureGraphNode::eValueFloat) {
+                ccl::ShaderOutput* f = compileFloat(idx);
+                if (!f) return nullptr;
+                ccl::CombineColorNode* c = graph->create_node<ccl::CombineColorNode>();
+                graph->connect(f, c->input("Red"));
+                graph->connect(f, c->input("Green"));
+                graph->connect(f, c->input("Blue"));
+                out = c->output("Color");
+            } else {
+                switch (n.type) {
+                case MaterialProvider::MaterialTextureGraphNode::eNodeTex: {
+                    ccl::ImageTextureNode* t = ensureTex(idx);
+                    if (!t) return nullptr;
+                    out = applyColorFx(t, texFxs[idx]);
+                    break;
+                }
+                case MaterialProvider::MaterialTextureGraphNode::eNodeConst: {
+                    ccl::ColorNode* c = graph->create_node<ccl::ColorNode>();
+                    c->set_value(ccl::make_float3(n.value[0], n.value[1], n.value[2]));
+                    out = c->output("Color");
+                    break;
+                }
+                case MaterialProvider::MaterialTextureGraphNode::eNodeChannel: {
+                    if (n.inputs.empty()) return nullptr;
+                    out = compileColor(n.inputs[0]);
+                    break;
+                }
+                case MaterialProvider::MaterialTextureGraphNode::eNodeCombine: {
+                    if (n.inputs.size() < 3) return nullptr;
+                    ccl::CombineColorNode* c = graph->create_node<ccl::CombineColorNode>();
+                    ccl::ShaderOutput* r = compileFloat(n.inputs[0]);
+                    ccl::ShaderOutput* gr = compileFloat(n.inputs[1]);
+                    ccl::ShaderOutput* b = compileFloat(n.inputs[2]);
+                    if (!r || !gr || !b) return nullptr;
+                    graph->connect(r, c->input("Red"));
+                    graph->connect(gr, c->input("Green"));
+                    graph->connect(b, c->input("Blue"));
+                    out = c->output("Color");
+                    break;
+                }
+                case MaterialProvider::MaterialTextureGraphNode::eNodeOp: {
+                    if (n.op == "mix") {
+                        if (n.inputs.size() < 3) return nullptr;
+                        ccl::ShaderOutput* a = compileColor(n.inputs[0]);
+                        ccl::ShaderOutput* b = compileColor(n.inputs[1]);
+                        ccl::ShaderOutput* fac = compileFloat(n.inputs[2]);
+                        if (!a || !b || !fac) return nullptr;
+                        ccl::MixNode* mx = graph->create_node<ccl::MixNode>();
+                        mx->set_use_clamp(false);
+                        graph->connect(a, mx->input("Color1"));
+                        graph->connect(b, mx->input("Color2"));
+                        graph->connect(fac, mx->input("Fac"));
+                        out = mx->output("Color");
+                    } else {
+                        if (n.op != "multiply" && n.op != "add" &&
+                            n.op != "subtract" && n.op != "divide") return nullptr;
+                        if (n.inputs.size() < 2) return nullptr;
+                        ccl::ShaderOutput* acc = compileColor(n.inputs[0]);
+                        if (!acc) return nullptr;
+                        for (std::size_t k = 1; k < n.inputs.size(); ++k) {
+                            ccl::ShaderOutput* cur = compileColor(n.inputs[k]);
+                            if (!cur) return nullptr;
+                            ccl::VectorMathNode* vm = graph->create_node<ccl::VectorMathNode>();
+                            vm->set_math_type(colorMathType(n.op));
+                            graph->connect(acc, vm->input("Vector1"));
+                            graph->connect(cur, vm->input("Vector2"));
+                            acc = vm->output("Vector");
+                        }
+                        out = acc;
+                    }
+                    break;
+                }
+                }
+            }
+            if (out) colorMemo[idx] = out;
+            return out;
+        };
+
+        compileFloat = [&](int idx) -> ccl::ShaderOutput* {
+            if (idx < 0 || idx >= (int)g.nodes.size()) return nullptr;
+            if (floatMemo[idx]) return floatMemo[idx];
+            const MaterialProvider::MaterialTextureGraphNode& n = g.nodes[idx];
+            ccl::ShaderOutput* out = nullptr;
+
+            if (n.kind == MaterialProvider::MaterialTextureGraphNode::eValueColor) {
+                ccl::ShaderOutput* col = compileColor(idx);
+                if (!col) return nullptr;
+                ccl::SeparateColorNode* sep = graph->create_node<ccl::SeparateColorNode>();
+                graph->connect(col, sep->input("Color"));
+                out = sep->output("Red");
+            } else {
+                switch (n.type) {
+                case MaterialProvider::MaterialTextureGraphNode::eNodeTex: {
+                    ccl::ImageTextureNode* t = ensureTex(idx);
+                    if (!t) return nullptr;
+                    ccl::ShaderOutput* col = applyColorFx(t, texFxs[idx]);
+                    ccl::SeparateColorNode* sep = graph->create_node<ccl::SeparateColorNode>();
+                    graph->connect(col, sep->input("Color"));
+                    out = sep->output("Red");
+                    break;
+                }
+                case MaterialProvider::MaterialTextureGraphNode::eNodeConst: {
+                    ccl::ValueNode* v = graph->create_node<ccl::ValueNode>();
+                    v->set_value(n.value[0]);
+                    out = v->output("Value");
+                    break;
+                }
+                case MaterialProvider::MaterialTextureGraphNode::eNodeChannel: {
+                    if (n.inputs.empty()) return nullptr;
+                    const int src = n.inputs[0];
+                    if (src < 0 || src >= (int)g.nodes.size()) return nullptr;
+                    if (g.nodes[src].type ==
+                            MaterialProvider::MaterialTextureGraphNode::eNodeTex &&
+                        n.channel == 3) {
+                        ccl::ImageTextureNode* t = ensureTex(src);
+                        if (!t) return nullptr;
+                        out = applyScalarFx(t->output("Alpha"), texFxs[src], 3);
+                    } else {
+                        ccl::ShaderOutput* col = compileColor(src);
+                        if (!col) return nullptr;
+                        if (n.channel == 3) return nullptr;
+                        ccl::SeparateColorNode* sep =
+                            graph->create_node<ccl::SeparateColorNode>();
+                        graph->connect(col, sep->input("Color"));
+                        out = sep->output(n.channel == 1 ? "Green"
+                                         : n.channel == 2 ? "Blue" : "Red");
+                    }
+                    break;
+                }
+                case MaterialProvider::MaterialTextureGraphNode::eNodeCombine:
+                    return nullptr;
+                case MaterialProvider::MaterialTextureGraphNode::eNodeOp: {
+                    if (n.op == "mix") {
+                        if (n.inputs.size() < 3) return nullptr;
+                        ccl::ShaderOutput* a = compileFloat(n.inputs[0]);
+                        ccl::ShaderOutput* b = compileFloat(n.inputs[1]);
+                        ccl::ShaderOutput* fac = compileFloat(n.inputs[2]);
+                        if (!a || !b || !fac) return nullptr;
+                        ccl::MixFloatNode* mx = graph->create_node<ccl::MixFloatNode>();
+                        mx->set_use_clamp(false);
+                        graph->connect(a, mx->input("A"));
+                        graph->connect(b, mx->input("B"));
+                        graph->connect(fac, mx->input("Factor"));
+                        out = mx->output("Result");
+                    } else {
+                        if (n.op != "multiply" && n.op != "add" &&
+                            n.op != "subtract" && n.op != "divide") return nullptr;
+                        if (n.inputs.size() < 2) return nullptr;
+                        ccl::ShaderOutput* acc = compileFloat(n.inputs[0]);
+                        if (!acc) return nullptr;
+                        for (std::size_t k = 1; k < n.inputs.size(); ++k) {
+                            ccl::ShaderOutput* cur = compileFloat(n.inputs[k]);
+                            if (!cur) return nullptr;
+                            ccl::MathNode* m = graph->create_node<ccl::MathNode>();
+                            m->set_math_type(scalarMathType(n.op));
+                            graph->connect(acc, m->input("Value1"));
+                            graph->connect(cur, m->input("Value2"));
+                            acc = m->output("Value");
+                        }
+                        out = acc;
+                    }
+                    break;
+                }
+                }
+            }
+            if (out) floatMemo[idx] = out;
+            return out;
+        };
+
+        ccl::ShaderOutput* out = wantColor ? compileColor(g.root) : compileFloat(g.root);
+        if (!out) return false;
+        result = out;
+        return true;
+    };
+
     // Base color texture
     ccl::ImageTextureNode* baseTex = nullptr;
     ccl::ShaderOutput* baseColorOut = nullptr;
     ccl::ShaderOutput* baseAlphaOut = nullptr;
-    std::string texFile = resolveTextureFrame(mat->getMaterialTextureFile(), frame);
+    MaterialProvider::MaterialTextureGraph diffuseGraph;
+    bool diffuseGraphOn = false;
+    if (loadGraph(MaterialProvider::eMaterialTextureDiffuse, diffuseGraph)) {
+        ccl::ShaderOutput* gOut = nullptr;
+        if (compileGraph(diffuseGraph, MaterialProvider::eMaterialTextureDiffuse,
+                         true, gOut)) {
+            baseColorOut = gOut;
+            diffuseGraphOn = true;
+        }
+    }
+    std::string texFile = diffuseGraphOn
+        ? std::string()
+        : resolveTextureFrame(mat->getMaterialTextureFile(), frame);
     if (std::getenv("NATRON_CYCLES_NOTEX")) {
         static std::atomic<int> notexCount{0};
         const int n = notexCount.fetch_add(1);
@@ -1229,6 +1488,11 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
             }
         }
     }
+    if (diffuseGraphOn && !particleColorTint && !baseFromVCol) {
+        // The provider neutralized the scalar baseColor to white when the
+        // diffuse graph owns the network; the graph already includes the tint.
+        graph->connect(baseColorOut, principled->input("Base Color"));
+    }
     if (baseFromVCol) {
         ccl::AttributeNode* vcolAttr = graph->create_node<ccl::AttributeNode>();
         vcolAttr->set_attribute(ccl::ustring("geo_face_color"));
@@ -1251,7 +1515,7 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
         faceColorAttr->set_attribute(ccl::ustring("geo_face_color"));
         ccl::VectorMathNode* mul = graph->create_node<ccl::VectorMathNode>();
         mul->set_math_type(ccl::NODE_VECTOR_MATH_MULTIPLY);
-        if (baseTex) {
+        if (baseColorOut) {
             graph->connect(baseColorOut, mul->input("Vector1"));
         } else {
             mul->set_vector1(ccl::make_float3((float)r, (float)g, (float)b));
@@ -1268,7 +1532,7 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
         particleVcol->set_attribute(ccl::ustring("particle_color"));
         ccl::VectorMathNode* mul = graph->create_node<ccl::VectorMathNode>();
         mul->set_math_type(ccl::NODE_VECTOR_MATH_MULTIPLY);
-        if (baseTex) {
+        if (baseColorOut) {
             graph->connect(baseColorOut, mul->input("Vector1"));
         } else {
             mul->set_vector1(ccl::make_float3((float)r, (float)g, (float)b));
@@ -1293,7 +1557,7 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
         graph->connect(emisMul->output("Value"), principled->input("Emission Strength"));
         if (particleVcol) {
             graph->connect(particleVcol->output("Color"), principled->input("Emission Color"));
-        } else if (baseTex) {
+        } else if (baseColorOut) {
             graph->connect(baseColorOut, principled->input("Emission Color"));
         } else {
             principled->set_emission_color(ccl::make_float3((float)r, (float)g, (float)b));
@@ -1301,7 +1565,23 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
     }
 
     // Normal map
-    std::string normalFile = resolveTextureFrame(mat->getMaterialNormalMapFile(), frame);
+    bool normalGraphOn = false;
+    {
+        MaterialProvider::MaterialTextureGraph normalGraph;
+        ccl::ShaderOutput* gOut = nullptr;
+        if (loadGraph(MaterialProvider::eMaterialTextureNormal, normalGraph) &&
+            compileGraph(normalGraph, MaterialProvider::eMaterialTextureNormal,
+                         true, gOut)) {
+            ccl::NormalMapNode* normalMap = graph->create_node<ccl::NormalMapNode>();
+            normalMap->set_strength((float)mat->getMaterialNormalStrength(time));
+            graph->connect(gOut, normalMap->input("Color"));
+            graph->connect(normalMap->output("Normal"), principled->input("Normal"));
+            normalGraphOn = true;
+        }
+    }
+    std::string normalFile = normalGraphOn
+        ? std::string()
+        : resolveTextureFrame(mat->getMaterialNormalMapFile(), frame);
     if (!normalFile.empty()) {
         ccl::ImageTextureNode* normalTex = graph->create_node<ccl::ImageTextureNode>();
         normalTex->set_filename(ccl::ustring(normalFile));
@@ -1325,8 +1605,27 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
     // non-metal assets with metallicFactor 0 but B=1 in the texture — a
     // replacing binding would render them full metal). Standalone map files
     // keep the Material3D knob's documented "overrides the slider" behavior.
-    std::string roughFile = resolveTextureFrame(mat->getMaterialRoughnessMapFile(), frame);
-    std::string metalFile = resolveTextureFrame(mat->getMaterialMetallicMapFile(), frame);
+    MaterialProvider::MaterialTextureGraph roughGraph, metalGraph;
+    bool roughGraphOn = false;
+    bool metalGraphOn = false;
+    ccl::ShaderOutput* roughGraphOut = nullptr;
+    ccl::ShaderOutput* metalGraphOut = nullptr;
+    if (loadGraph(MaterialProvider::eMaterialTextureRoughness, roughGraph) &&
+        compileGraph(roughGraph, MaterialProvider::eMaterialTextureRoughness,
+                     false, roughGraphOut)) {
+        roughGraphOn = true;
+    }
+    if (loadGraph(MaterialProvider::eMaterialTextureMetallic, metalGraph) &&
+        compileGraph(metalGraph, MaterialProvider::eMaterialTextureMetallic,
+                     false, metalGraphOut)) {
+        metalGraphOn = true;
+    }
+    std::string roughFile = roughGraphOn
+        ? std::string()
+        : resolveTextureFrame(mat->getMaterialRoughnessMapFile(), frame);
+    std::string metalFile = metalGraphOn
+        ? std::string()
+        : resolveTextureFrame(mat->getMaterialMetallicMapFile(), frame);
     const bool packedOrm = !roughFile.empty() && roughFile == metalFile;
     if (!roughFile.empty()) {
         ccl::ImageTextureNode* roughTex = graph->create_node<ccl::ImageTextureNode>();
@@ -1355,6 +1654,8 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
         } else {
             graph->connect(roughChan, principled->input("Roughness"));
         }
+    } else if (roughGraphOn) {
+        graph->connect(roughGraphOut, principled->input("Roughness"));
     }
 
     // Specular map — drives Principled's "Specular IOR Level" per-pixel (0.5 is
@@ -1378,8 +1679,22 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
 
     // UsdPreviewSurface specularColor texture (color3): drives Principled's
     // Specular Tint color, with its own UV set/transform and UsdUVTexture FX.
-    std::string specTintFile =
-        resolveTextureFrame(mat->getMaterialSpecularTintMapFile(), frame);
+    bool specTintGraphOn = false;
+    {
+        MaterialProvider::MaterialTextureGraph specTintGraph;
+        ccl::ShaderOutput* gOut = nullptr;
+        if (loadGraph(MaterialProvider::eMaterialTextureSpecularTint,
+                      specTintGraph) &&
+            compileGraph(specTintGraph,
+                         MaterialProvider::eMaterialTextureSpecularTint,
+                         true, gOut)) {
+            graph->connect(gOut, principled->input("Specular Tint"));
+            specTintGraphOn = true;
+        }
+    }
+    std::string specTintFile = specTintGraphOn
+        ? std::string()
+        : resolveTextureFrame(mat->getMaterialSpecularTintMapFile(), frame);
     if (!specTintFile.empty()) {
         ccl::ImageTextureNode* specTintTex = graph->create_node<ccl::ImageTextureNode>();
         specTintTex->set_filename(ccl::ustring(specTintFile));
@@ -1400,20 +1715,11 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
     // so it is only as detailed as the geometry is dense — the mesh sync emits
     // plain triangles, no subdivision faces, so a Card3D will not grow relief;
     // DISPLACE_BOTH moves vertices and bumps the normal for sub-vertex detail.
-    std::string dispFile = resolveTextureFrame(mat->getMaterialDisplacementMapFile(), frame);
-    if (!dispFile.empty()) {
-        ccl::ImageTextureNode* dispTex = graph->create_node<ccl::ImageTextureNode>();
-        dispTex->set_filename(ccl::ustring(dispFile));
-        dispTex->set_colorspace(ccl::ustring("__builtin_raw"));
+    auto connectDisplacement = [&](ccl::ShaderOutput* heightOut) {
         ccl::DisplacementNode* disp = graph->create_node<ccl::DisplacementNode>();
         disp->set_midlevel((float)mat->getMaterialDisplacementMidlevel(time));
         disp->set_scale((float)mat->getMaterialDisplacementScale(time));
-        const MaterialProvider::MaterialTextureFx dispFx =
-            slotFx(MaterialProvider::eMaterialTextureDisplacement);
-        applyWrap(dispTex, dispFx);
-        graph->connect(uvOutputFor(mat->getMaterialDisplacementUVLayer()),
-                       dispTex->input("Vector"));
-        graph->connect(dispTex->output("Color"), disp->input("Height"));
+        graph->connect(heightOut, disp->input("Height"));
         graph->connect(disp->output("Displacement"), graph->output()->input("Displacement"));
         ccl::DisplacementMethod method = ccl::DISPLACE_BUMP;
         switch (mat->getMaterialDisplacementMethod()) {
@@ -1423,6 +1729,36 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
             default: break;
         }
         shader->set_displacement_method(method);
+    };
+    bool dispGraphOn = false;
+    {
+        MaterialProvider::MaterialTextureGraph dispGraph;
+        if (loadGraph(MaterialProvider::eMaterialTextureDisplacement, dispGraph)) {
+            const bool dispWantColor =
+                dispGraph.nodes[dispGraph.root].kind ==
+                MaterialProvider::MaterialTextureGraphNode::eValueColor;
+            ccl::ShaderOutput* gOut = nullptr;
+            if (compileGraph(dispGraph,
+                             MaterialProvider::eMaterialTextureDisplacement,
+                             dispWantColor, gOut)) {
+                connectDisplacement(gOut);
+                dispGraphOn = true;
+            }
+        }
+    }
+    std::string dispFile = dispGraphOn
+        ? std::string()
+        : resolveTextureFrame(mat->getMaterialDisplacementMapFile(), frame);
+    if (!dispFile.empty()) {
+        ccl::ImageTextureNode* dispTex = graph->create_node<ccl::ImageTextureNode>();
+        dispTex->set_filename(ccl::ustring(dispFile));
+        dispTex->set_colorspace(ccl::ustring("__builtin_raw"));
+        const MaterialProvider::MaterialTextureFx dispFx =
+            slotFx(MaterialProvider::eMaterialTextureDisplacement);
+        applyWrap(dispTex, dispFx);
+        graph->connect(uvOutputFor(mat->getMaterialDisplacementUVLayer()),
+                       dispTex->input("Vector"));
+        connectDisplacement(dispTex->output("Color"));
     }
 
     // Metallic map — Separate Color BLUE: glTF's metallicRoughness texture
@@ -1457,10 +1793,29 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
         } else {
             graph->connect(metalChan, principled->input("Metallic"));
         }
+    } else if (metalGraphOn) {
+        graph->connect(metalGraphOut, principled->input("Metallic"));
     }
 
     // Emission map
-    std::string emissionFile = resolveTextureFrame(mat->getMaterialEmissionMapFile(), frame);
+    bool emissionGraphOn = false;
+    {
+        MaterialProvider::MaterialTextureGraph emissionGraph;
+        ccl::ShaderOutput* gOut = nullptr;
+        if (loadGraph(MaterialProvider::eMaterialTextureEmission,
+                      emissionGraph) &&
+            compileGraph(emissionGraph,
+                         MaterialProvider::eMaterialTextureEmission,
+                         true, gOut)) {
+            if (!particleEmissionOverride) {
+                graph->connect(gOut, principled->input("Emission Color"));
+            }
+            emissionGraphOn = true;
+        }
+    }
+    std::string emissionFile = emissionGraphOn
+        ? std::string()
+        : resolveTextureFrame(mat->getMaterialEmissionMapFile(), frame);
     if (!emissionFile.empty()) {
         ccl::ImageTextureNode* emissionTex = graph->create_node<ccl::ImageTextureNode>();
         emissionTex->set_filename(ccl::ustring(emissionFile));
@@ -1504,10 +1859,29 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
     //   3. the scalar opacity (glTF baseColorFactor alpha) which multiplies
     //      into whichever alpha source was linked, or sets Alpha alone.
     {
-        std::string opacityFile =
-            resolveTextureFrame(mat->getMaterialOpacityMapFile(), frame);
+        MaterialProvider::MaterialTextureGraph opacityGraph;
+        bool opacityGraphOn = false;
+        ccl::ShaderOutput* opacityGraphOut = nullptr;
+        if (loadGraph(MaterialProvider::eMaterialTextureOpacity, opacityGraph) &&
+            compileGraph(opacityGraph, MaterialProvider::eMaterialTextureOpacity,
+                         false, opacityGraphOut)) {
+            opacityGraphOn = true;
+        }
+        std::string opacityFile = opacityGraphOn
+            ? std::string()
+            : resolveTextureFrame(mat->getMaterialOpacityMapFile(), frame);
         ccl::ShaderOutput* alphaSrc = nullptr;
-        if (!opacityFile.empty()) {
+        if (opacityGraphOn) {
+            if (mat->getMaterialOpacityInvert()) {
+                ccl::MathNode* inv = graph->create_node<ccl::MathNode>();
+                inv->set_math_type(ccl::NODE_MATH_SUBTRACT);
+                inv->set_value1(1.0f);
+                graph->connect(opacityGraphOut, inv->input("Value2"));
+                alphaSrc = inv->output("Value");
+            } else {
+                alphaSrc = opacityGraphOut;
+            }
+        } else if (!opacityFile.empty()) {
             ccl::ImageTextureNode* opacityTex = graph->create_node<ccl::ImageTextureNode>();
             opacityTex->set_filename(ccl::ustring(opacityFile));
             opacityTex->set_colorspace(ccl::ustring("__builtin_raw"));
