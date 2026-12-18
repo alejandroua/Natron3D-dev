@@ -117,13 +117,8 @@ packCorner(unsigned char* dst, const float* p, const signed char n[4], float u, 
 }
 
 static inline void
-faceNormalBytes(const float* a, const float* b, const float* c, signed char out[4])
+normalBytes(const float n[3], signed char out[4])
 {
-    const float e1[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
-    const float e2[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
-    float n[3] = { e1[1] * e2[2] - e1[2] * e2[1],
-                   e1[2] * e2[0] - e1[0] * e2[2],
-                   e1[0] * e2[1] - e1[1] * e2[0] };
     const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
     if (len > 1e-20f) {
         const float s = 127.0f / len;
@@ -135,6 +130,17 @@ faceNormalBytes(const float* a, const float* b, const float* c, signed char out[
         out[0] = out[1] = out[2] = 0;   // degenerate: lit at ambient only
     }
     out[3] = 0;
+}
+
+static inline void
+faceNormalBytes(const float* a, const float* b, const float* c, signed char out[4])
+{
+    const float e1[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+    const float e2[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+    const float n[3] = { e1[1] * e2[2] - e1[2] * e2[1],
+                         e1[2] * e2[0] - e1[0] * e2[2],
+                         e1[0] * e2[1] - e1[1] * e2[0] };
+    normalBytes(n, out);
 }
 
 bool
@@ -159,6 +165,7 @@ Viewport3DMeshCache::upload(const MeshData& m, Entry& e)
     if (nTris == 0) return false;
 
     const bool perCornerUV = (m.texCoordComponents == 2) && (m.uvs.size() >= m.faceIndices.size() * 2);
+    const bool perCornerNormal = m.hasNormals && (m.normals.size() >= m.faceIndices.size() * 3);
     const bool perCornerColor = m.hasVertexColors &&
                                 m.vertexColors.size() >= m.faceIndices.size() * 3;
     std::vector<unsigned char> corners;
@@ -175,17 +182,29 @@ Viewport3DMeshCache::upload(const MeshData& m, Entry& e)
         const float* p0 = &m.vertices[(std::size_t)v0 * 3];
         const float* p1 = &m.vertices[(std::size_t)v1 * 3];
         const float* p2 = &m.vertices[(std::size_t)v2 * 3];
-        signed char n[4];
-        faceNormalBytes(p0, p1, p2, n);
+        signed char n0[4], n1[4], n2[4];
+        auto cornerNormal = [&](std::size_t corner, signed char out[4]) {
+            if (perCornerNormal) {
+                const float* n = &m.normals[corner * 3];
+                if (n[0] * n[0] + n[1] * n[1] + n[2] * n[2] > 1e-20f) {
+                    normalBytes(n, out);
+                    return;
+                }
+            }
+            faceNormalBytes(p0, p1, p2, out);
+        };
+        cornerNormal(f0, n0);
+        cornerNormal(f1, n1);
+        cornerNormal(f2, n2);
         float uv[6] = { 0, 0, 0, 0, 0, 0 };
         if (perCornerUV) {
             uv[0] = m.uvs[f0 * 2]; uv[1] = m.uvs[f0 * 2 + 1];
             uv[2] = m.uvs[f1 * 2]; uv[3] = m.uvs[f1 * 2 + 1];
             uv[4] = m.uvs[f2 * 2]; uv[5] = m.uvs[f2 * 2 + 1];
         }
-        packCorner(dst + (written    ) * kCornerStride, p0, n, uv[0], uv[1]);
-        packCorner(dst + (written + 1) * kCornerStride, p1, n, uv[2], uv[3]);
-        packCorner(dst + (written + 2) * kCornerStride, p2, n, uv[4], uv[5]);
+        packCorner(dst + (written    ) * kCornerStride, p0, n0, uv[0], uv[1]);
+        packCorner(dst + (written + 1) * kCornerStride, p1, n1, uv[2], uv[3]);
+        packCorner(dst + (written + 2) * kCornerStride, p2, n2, uv[4], uv[5]);
         if (perCornerColor) {
             // One face color per triangle corner (the bake repeats it per
             // face-vertex); quantized to normalized GLubyte for the preview.

@@ -181,6 +181,35 @@ ViewportLitFromVertexNormals(const float* n0, const float* n1, const float* n2,
     return ViewportLitFromEyeNormal(nEye);
 }
 
+static float ViewportFaceLitFactor(const float* a, const float* b, const float* c, const float mv[16]);
+
+// Per-face factor for geometry carrying authored per-corner normals (OpenUSD
+// import): average the valid corner normals (transformed to eye space) and
+// light directly instead of deriving the normal from the winding. Falls back
+// to the two-sided winding factor if every authored corner normal is zero.
+static float
+ViewportAuthoredLitFactor(const float* n0, const float* n1, const float* n2,
+                          const float* p0, const float* p1, const float* p2,
+                          const float mv[16])
+{
+    const float* ns[3] = { n0, n1, n2 };
+    float sum[3] = { 0.f, 0.f, 0.f };
+    for (int i = 0; i < 3; ++i) {
+        const float* n = ns[i];
+        if (n[0] * n[0] + n[1] * n[1] + n[2] * n[2] > 1e-20f) {
+            sum[0] += n[0]; sum[1] += n[1]; sum[2] += n[2];
+        }
+    }
+    if (sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2] <= 1e-20f)
+        return ViewportFaceLitFactor(p0, p1, p2, mv);
+    const float nEye[3] = {
+        mv[0] * sum[0] + mv[4] * sum[1] + mv[8]  * sum[2],
+        mv[1] * sum[0] + mv[5] * sum[1] + mv[9]  * sum[2],
+        mv[2] * sum[0] + mv[6] * sum[1] + mv[10] * sum[2],
+    };
+    return ViewportLitFromEyeNormal(nEye);
+}
+
 static float
 ViewportFaceLitFactor(const float* a, const float* b, const float* c, const float mv[16])
 {
@@ -655,49 +684,62 @@ project3DVertVisible(const std::vector<float>& projSTW, int idx)
     return (u >= 0.f && u <= 1.f && v >= 0.f && v <= 1.f);
 }
 
-// Compute smooth per-vertex normals for a polygon-soup mesh (vertices x,y,z interleaved;
-// faceCounts = per-face vertex count, or empty = faceIndices are triangles). Newell's method
-// per face (robust for n-gons / non-planar), accumulated to each vertex, then normalized.
-// MeshData carries no normals, so this is built on demand only when Project3D "Project On"
-// front/back needs facing info for a mesh. Winding-dependent (relies on consistent outward
-// winding, as Alembic/OBJ normally have).
+// Compute per-vertex normals for a polygon-soup mesh (vertices x,y,z interleaved;
+// faceCounts = per-face vertex count, or empty = faceIndices are triangles).
+// When the mesh carries authored per-corner normals, they are averaged per
+// vertex; otherwise each face normal is built with Newell's method (robust for
+// n-gons / non-planar) and accumulated to each vertex, then normalized.
+// Project3D "Project On" front/back needs facing info for a mesh.
 static void
 computeMeshVertexNormals(const std::vector<float>& verts,
                          const std::vector<int>& faceCounts,
                          const std::vector<int>& faceIndices,
-                         std::vector<float>& outNormals)
+                         std::vector<float>& outNormals,
+                         const std::vector<float>* cornerNormals = NULL)
 {
     const int nv = (int)(verts.size() / 3);
     outNormals.assign((size_t)nv * 3, 0.f);
-    auto addFace = [&](const int* ids, int c) {
-        float nx = 0.f, ny = 0.f, nz = 0.f;
-        for (int i = 0; i < c; ++i) {
-            const int a = ids[i], b = ids[(i + 1) % c];
-            if (a < 0 || a >= nv || b < 0 || b >= nv) return;
-            const float* pa = &verts[a * 3];
-            const float* pb = &verts[b * 3];
-            nx += (pa[1] - pb[1]) * (pa[2] + pb[2]);
-            ny += (pa[2] - pb[2]) * (pa[0] + pb[0]);
-            nz += (pa[0] - pb[0]) * (pa[1] + pb[1]);
-        }
-        for (int i = 0; i < c; ++i) {
-            const int a = ids[i];
-            outNormals[a * 3 + 0] += nx;
-            outNormals[a * 3 + 1] += ny;
-            outNormals[a * 3 + 2] += nz;
-        }
-    };
-    if (!faceCounts.empty()) {
-        size_t off = 0;
-        for (size_t f = 0; f < faceCounts.size(); ++f) {
-            const int c = faceCounts[f];
-            if (c >= 3 && off + (size_t)c <= faceIndices.size())
-                addFace(&faceIndices[off], c);
-            off += (size_t)std::max(0, c);
+    const bool useAuthored = cornerNormals &&
+        cornerNormals->size() >= faceIndices.size() * 3;
+    if (useAuthored) {
+        for (size_t i = 0; i < faceIndices.size(); ++i) {
+            const int v = faceIndices[i];
+            if (v < 0 || v >= nv) continue;
+            outNormals[(size_t)v * 3 + 0] += (*cornerNormals)[i * 3 + 0];
+            outNormals[(size_t)v * 3 + 1] += (*cornerNormals)[i * 3 + 1];
+            outNormals[(size_t)v * 3 + 2] += (*cornerNormals)[i * 3 + 2];
         }
     } else {
-        for (size_t t = 0; t + 2 < faceIndices.size(); t += 3)
-            addFace(&faceIndices[t], 3);
+        auto addFace = [&](const int* ids, int c) {
+            float nx = 0.f, ny = 0.f, nz = 0.f;
+            for (int i = 0; i < c; ++i) {
+                const int a = ids[i], b = ids[(i + 1) % c];
+                if (a < 0 || a >= nv || b < 0 || b >= nv) return;
+                const float* pa = &verts[a * 3];
+                const float* pb = &verts[b * 3];
+                nx += (pa[1] - pb[1]) * (pa[2] + pb[2]);
+                ny += (pa[2] - pb[2]) * (pa[0] + pb[0]);
+                nz += (pa[0] - pb[0]) * (pa[1] + pb[1]);
+            }
+            for (int i = 0; i < c; ++i) {
+                const int a = ids[i];
+                outNormals[a * 3 + 0] += nx;
+                outNormals[a * 3 + 1] += ny;
+                outNormals[a * 3 + 2] += nz;
+            }
+        };
+        if (!faceCounts.empty()) {
+            size_t off = 0;
+            for (size_t f = 0; f < faceCounts.size(); ++f) {
+                const int c = faceCounts[f];
+                if (c >= 3 && off + (size_t)c <= faceIndices.size())
+                    addFace(&faceIndices[off], c);
+                off += (size_t)std::max(0, c);
+            }
+        } else {
+            for (size_t t = 0; t + 2 < faceIndices.size(); t += 3)
+                addFace(&faceIndices[t], 3);
+        }
     }
     for (int i = 0; i < nv; ++i) {
         float* n = &outNormals[i * 3];
@@ -4399,8 +4441,12 @@ Viewport3D::drawMeshNode(const SceneNode& sn) const
                 if (!needNormals)
                     if (Project3D* p = dynamic_cast<Project3D*>(mat))
                         needNormals = (p->getProjectOn(meshTime) != Project3D::eProjectBoth);
-                if (needNormals)
-                    computeMeshVertexNormals(mesh->vertices, mesh->faceCounts, mesh->faceIndices, meshNormals);
+                if (needNormals) {
+                    const bool hasAuthoredNormals = mesh->hasNormals &&
+                        mesh->normals.size() >= mesh->faceIndices.size() * 3;
+                    computeMeshVertexNormals(mesh->vertices, mesh->faceCounts, mesh->faceIndices, meshNormals,
+                                             hasAuthoredNormals ? &mesh->normals : NULL);
+                }
             }
             buildGeoProject3DLayers(meshEff, mesh->vertices, meshNormals, sn.worldMatrix, meshTime, projLayers);
         }
@@ -4536,7 +4582,15 @@ Viewport3D::drawMeshNode(const SceneNode& sn) const
                     const float* p0 = &mesh->vertices[v0*3];
                     const float* p1 = &mesh->vertices[v1*3];
                     const float* p2 = &mesh->vertices[v2*3];
-                    float f = ViewportFaceLitFactor(p0, p1, p2, mvForLit);
+                    const bool authoredNormals = mesh->hasNormals &&
+                        mesh->normals.size() >= mesh->faceIndices.size() * 3 &&
+                        (f0 * 3 + 2) < mesh->normals.size() &&
+                        (f1 * 3 + 2) < mesh->normals.size() &&
+                        (f2 * 3 + 2) < mesh->normals.size();
+                    const float f = authoredNormals
+                        ? ViewportAuthoredLitFactor(&mesh->normals[f0 * 3], &mesh->normals[f1 * 3],
+                                                    &mesh->normals[f2 * 3], p0, p1, p2, mvForLit)
+                        : ViewportFaceLitFactor(p0, p1, p2, mvForLit);
                     if (hasTexPass) glColor4f(f, f, f, 0.95f);
                     else if (mesh->hasVertexColors && (f0 * 3 + 2) < mesh->vertexColors.size()) {
                         // Per face-corner file color (ReadGeo merged mode):

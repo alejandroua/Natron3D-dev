@@ -633,7 +633,7 @@ DONE (helper `usdhelper_native 0.11.0`):
 ### 11.10 Authored normals (2026-12-16)
 
 DONE (helper `usdhelper_native 0.12.0` static, `0.13.0` per-frame; Cycles
-fidelity):
+fidelity; Viewport3D + ScanlineRender 2026-12-18):
 
 - **Helper** (`usdhelper_native.cpp`): reads `UsdGeomPointBased.normals` and
   `GetNormalsInterpolation()` (`vertex`, `faceVarying`, `uniform`, `constant`;
@@ -671,7 +671,17 @@ fidelity):
   `ATTR_STD_VERTEX_NORMAL`, for both the main scene-node path (including the
   merged mesh) and native PointInstancer prototype meshes. Render-time
   subdivision ignores authored normals, so splitting is skipped then.
-  Viewport/ScanlineRender still derive normals from winding.
+- **ScanlineRender** (`ScanlineRender.cpp`): `buildGeoMeshFromMeshData`
+  consumes `MeshData::normals` for the main geo path, instancer prototypes
+  and archive entries. Shared vertices are split where corner normals differ
+  (1e-3) or per-corner UVs differ (1e-5); degenerate authored normals fall
+  back to the triangle geometric normal and invalid triangles to the
+  winding-derived smooth path.
+- **Viewport3D** (`Viewport3D.cpp`, `Viewport3DMeshCache.cpp`): the face-lit
+  shader and the quantized GPU mesh cache feed per-corner authored normals
+  (`u_normalMatrix` path), averaging valid corners per vertex where needed
+  and falling back to the winding/face normal when all authored normals are
+  degenerate or absent.
 - **Fixtures/tests**: `make_usd_normals_sample.py` writes
   `usd_normals_cube.usda` (`HardCube` faceVarying flat normals on 8 verts,
   `SmoothQuad` vertex normals, `HardCubeLH` leftHanded) and
@@ -683,12 +693,14 @@ fidelity):
   archive (including `anim.normals` for `SpinQuad`, the 11-sample skinned
   column, and morph normals at frames 1/6/11); `usd_normals_render_test.py`
   renders two lit quads with authored normals `(1,0,0)` vs `(0,0,1)` and
-  asserts the dim/bright ratio. All 12 USD suites DONE_OK.
+  asserts the dim/bright ratio; `usd_normals_scanline_test.py` renders the
+  same fixture through ScanlineRender (headless OpenGL) and asserts the same
+  ratio; the Viewport3D result was verified in a GUI session (left quad lit
+  101 vs right 154). All 15 USD suites DONE_OK (2026-12-18).
 - **Limitations**: authored normals are ignored for subdivided meshes;
-  `Material3D` and the viewport/ScanlineRender do not consume authored
-  normals; `usdhelper.py` (Python parity helper) does not emit them;
-  blend-shape normal offsets skip `faceVarying`/`uniform`/`constant` normals
-  (same as OpenUSD `BakeSkinning`).
+  `Material3D` does not consume authored normals; `usdhelper.py` (Python
+  parity helper) does not emit them; blend-shape normal offsets skip
+  `faceVarying`/`uniform`/`constant` normals (same as OpenUSD `BakeSkinning`).
 
 ### 11.12 Skinned curves (2026-12-17)
 

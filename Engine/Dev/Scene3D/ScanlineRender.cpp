@@ -1785,6 +1785,176 @@ fanTriangulate(const std::vector<int>& faceIndices,
     }
 }
 
+// Same fan-triangulation, also returning each triangle corner's index into the
+// mesh's per-face-corner arrays (normals / uvs, parallel to faceIndices).
+static void
+fanTriangulateWithCorners(const std::vector<int>& faceIndices,
+                          const std::vector<int>& faceCounts,
+                          std::vector<int>& outTris,
+                          std::vector<int>& outCorners)
+{
+    outTris.clear();
+    outCorners.clear();
+    if (faceCounts.empty()) {
+        const std::size_t n = (faceIndices.size() / 3) * 3;
+        outTris.assign(faceIndices.begin(), faceIndices.begin() + (std::ptrdiff_t)n);
+        outCorners.resize(n);
+        for (std::size_t i = 0; i < n; ++i) outCorners[i] = (int)i;
+        return;
+    }
+    outTris.reserve(faceIndices.size() * 2);
+    outCorners.reserve(faceIndices.size() * 2);
+    size_t offset = 0;
+    for (size_t f = 0; f < faceCounts.size(); ++f) {
+        const int c = faceCounts[f];
+        if (c < 3 || offset + (size_t)c > faceIndices.size()) {
+            offset += (size_t)std::max(0, c);
+            continue;
+        }
+        const int v0 = faceIndices[offset];
+        for (int i = 1; i + 1 < c; ++i) {
+            outTris.push_back(v0);
+            outTris.push_back(faceIndices[offset + i]);
+            outTris.push_back(faceIndices[offset + i + 1]);
+            outCorners.push_back((int)offset);
+            outCorners.push_back((int)(offset + i));
+            outCorners.push_back((int)(offset + i + 1));
+        }
+        offset += (size_t)c;
+    }
+}
+
+static void computeVertexNormalsFromTris(const std::vector<float>& verts,
+                                         const std::vector<int>& triIndices,
+                                         std::vector<float>& outNormals);
+
+// Build GeoData positions / UVs / triangle indices / normals from a MeshData.
+// Authored per-face-corner normals (OpenUSD import) take precedence: vertices
+// shared by corners with differing normals (or UVs) are split so each copy
+// keeps its corner values — the same normal-split rule as
+// CyclesRenderer::splitMeshByCornerNormals, extended to UVs because ScanlineRender
+// addresses UVs per output vertex too. Without authored normals, normals are
+// derived from the triangulated winding and the first UV occurrence wins.
+static void
+buildGeoMeshFromMeshData(const MeshData& mesh, GeoData& out)
+{
+    const std::size_t nCorners = mesh.faceIndices.size();
+    const int nv = (int)(mesh.vertices.size() / 3);
+    const bool hasCornerUV = mesh.hasUVs && mesh.uvs.size() >= nCorners * 2;
+    const bool hasAuthoredNormals = mesh.hasNormals && mesh.normals.size() >= nCorners * 3;
+
+    std::vector<int> triVerts, triCorners;
+    if (hasAuthoredNormals) {
+        fanTriangulateWithCorners(mesh.faceIndices, mesh.faceCounts, triVerts, triCorners);
+    } else {
+        fanTriangulate(mesh.faceIndices, mesh.faceCounts, triVerts);
+    }
+    bool validTris = true;
+    for (std::size_t i = 0; i < triVerts.size(); ++i) {
+        if (triVerts[i] < 0 || triVerts[i] >= nv) { validTris = false; break; }
+    }
+
+    if (!hasAuthoredNormals || !validTris) {
+        out.verts = mesh.vertices;
+        out.triIndices = triVerts;
+        computeVertexNormalsFromTris(out.verts, out.triIndices, out.normals);
+        out.uvs.assign((size_t)nv * 2, 0.5f);
+        if (hasCornerUV) {
+            std::vector<char> set((size_t)nv, 0);
+            for (std::size_t i = 0; i < nCorners; ++i) {
+                const int v = mesh.faceIndices[i];
+                if (v >= 0 && v < nv && !set[(size_t)v]) {
+                    out.uvs[(size_t)v * 2 + 0] = mesh.uvs[i * 2 + 0];
+                    out.uvs[(size_t)v * 2 + 1] = mesh.uvs[i * 2 + 1];
+                    set[(size_t)v] = 1;
+                }
+            }
+        }
+        return;
+    }
+
+    struct NormalSlot {
+        int next;
+        int outVert;
+        float n[3];
+        float uv[2];
+    };
+    out.verts = mesh.vertices;
+    out.normals.assign((size_t)nv * 3, 0.0f);
+    out.uvs.assign((size_t)nv * 2, 0.5f);
+    std::vector<int> firstSlot((size_t)nv, -1);
+    std::vector<NormalSlot> slots;
+    slots.reserve((size_t)nv + 8);
+    std::vector<int> newTris(triVerts.size(), 0);
+
+    auto sameSlot = [](const NormalSlot& s, const float* n, const float* uv) -> bool {
+        return std::fabs(s.n[0] - n[0]) <= 1e-3f &&
+               std::fabs(s.n[1] - n[1]) <= 1e-3f &&
+               std::fabs(s.n[2] - n[2]) <= 1e-3f &&
+               std::fabs(s.uv[0] - uv[0]) <= 1e-5f &&
+               std::fabs(s.uv[1] - uv[1]) <= 1e-5f;
+    };
+
+    for (std::size_t ci = 0; ci < triVerts.size(); ++ci) {
+        const int v = triVerts[ci];
+        const std::size_t corner = (std::size_t)triCorners[ci];
+        float n[3] = { mesh.normals[corner * 3 + 0],
+                       mesh.normals[corner * 3 + 1],
+                       mesh.normals[corner * 3 + 2] };
+        float n2 = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+        if (n2 < 1e-20f) {
+            // Degenerate authored normal — use the triangle's geometric normal
+            // so the Normal AOV and shading stay defined.
+            const std::size_t tb = ci - (ci % 3);
+            const float* p0 = &mesh.vertices[(size_t)triVerts[tb + 0] * 3];
+            const float* p1 = &mesh.vertices[(size_t)triVerts[tb + 1] * 3];
+            const float* p2 = &mesh.vertices[(size_t)triVerts[tb + 2] * 3];
+            const float ex = p1[0] - p0[0], ey = p1[1] - p0[1], ez = p1[2] - p0[2];
+            const float fx = p2[0] - p0[0], fy = p2[1] - p0[1], fz = p2[2] - p0[2];
+            n[0] = ey * fz - ez * fy;
+            n[1] = ez * fx - ex * fz;
+            n[2] = ex * fy - ey * fx;
+            n2 = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+            if (n2 <= 1e-20f) { n[0] = 0.0f; n[1] = 1.0f; n[2] = 0.0f; }
+        }
+        float uv[2] = { 0.5f, 0.5f };
+        if (hasCornerUV) {
+            uv[0] = mesh.uvs[corner * 2 + 0];
+            uv[1] = mesh.uvs[corner * 2 + 1];
+        }
+
+        int outV = -1;
+        for (int s = firstSlot[(size_t)v]; s >= 0; s = slots[(size_t)s].next) {
+            if (sameSlot(slots[(size_t)s], n, uv)) { outV = slots[(size_t)s].outVert; break; }
+        }
+        if (outV < 0) {
+            if (firstSlot[(size_t)v] < 0) {
+                outV = v;
+            } else {
+                outV = (int)(out.verts.size() / 3);
+                const float* p = &mesh.vertices[(size_t)v * 3];
+                out.verts.push_back(p[0]); out.verts.push_back(p[1]); out.verts.push_back(p[2]);
+                out.normals.push_back(0.0f); out.normals.push_back(0.0f); out.normals.push_back(0.0f);
+                out.uvs.push_back(0.5f); out.uvs.push_back(0.5f);
+            }
+            out.normals[(size_t)outV * 3 + 0] = n[0];
+            out.normals[(size_t)outV * 3 + 1] = n[1];
+            out.normals[(size_t)outV * 3 + 2] = n[2];
+            out.uvs[(size_t)outV * 2 + 0] = uv[0];
+            out.uvs[(size_t)outV * 2 + 1] = uv[1];
+            NormalSlot s;
+            s.next = firstSlot[(size_t)v];
+            s.outVert = outV;
+            s.n[0] = n[0]; s.n[1] = n[1]; s.n[2] = n[2];
+            s.uv[0] = uv[0]; s.uv[1] = uv[1];
+            firstSlot[(size_t)v] = (int)slots.size();
+            slots.push_back(s);
+        }
+        newTris[ci] = outV;
+    }
+    out.triIndices.swap(newTris);
+}
+
 // Render the volume ray-march proxy cube via a transient VBO
 // + glDrawArrays. Replaces the legacy glBegin(GL_QUADS) immediate-mode
 // path. Caller must have bound the volume shader and set its uniforms
@@ -2004,30 +2174,7 @@ extractGeometry(EffectInstancePtr effect, double time, ViewIdx view, GeoData& ou
         }
         MeshDataPtr mesh = meshProv->getMeshData(time);
         if (!mesh || mesh->numVertices == 0) return false;
-        out.verts = mesh->vertices;
-        fanTriangulate(mesh->faceIndices, mesh->faceCounts, out.triIndices);
-        const int nv = (int)(out.verts.size() / 3);
-
-        // Per-vertex normals via face-cross-product averaging — needed by the
-        // Normal AOV (without this, the AOV NaNs out → solid white). MeshData
-        // currently doesn't carry an explicit normals channel, so we compute
-        // them here from the triangulated topology.
-        computeVertexNormalsFromTris(out.verts, out.triIndices, out.normals);
-
-        // Per-vertex UVs from the per-face-vertex array. First occurrence of each
-        // vertex wins (lossy for UV seams; correct for typical clean DMP meshes).
-        out.uvs.assign(nv * 2, 0.5f);
-        if (mesh->hasUVs && mesh->uvs.size() == mesh->faceIndices.size() * 2) {
-            std::vector<char> set((size_t)nv, 0);
-            for (size_t i = 0; i < mesh->faceIndices.size(); ++i) {
-                const int v = mesh->faceIndices[i];
-                if (v >= 0 && v < nv && !set[v]) {
-                    out.uvs[v * 2 + 0] = mesh->uvs[i * 2 + 0];
-                    out.uvs[v * 2 + 1] = mesh->uvs[i * 2 + 1];
-                    set[v] = 1;
-                }
-            }
-        }
+        buildGeoMeshFromMeshData(*mesh, out);
 
         // Embedded transform from the source file (Alembic baked xform, or
         // identity for OBJ / static .abc with no xform). Row-major in
@@ -2382,22 +2529,7 @@ extractGeometries(EffectInstancePtr effect, double time, ViewIdx view, std::vect
                         if (!mesh || mesh->numVertices == 0) continue;
                         GeoData g;
                         std::memcpy(g.localMatrix, iw, sizeof(iw));
-                        g.verts = mesh->vertices;
-                        fanTriangulate(mesh->faceIndices, mesh->faceCounts, g.triIndices);
-                        const int nv = (int)(g.verts.size() / 3);
-                        computeVertexNormalsFromTris(g.verts, g.triIndices, g.normals);
-                        g.uvs.assign(nv * 2, 0.5f);
-                        if (mesh->hasUVs && mesh->uvs.size() == mesh->faceIndices.size() * 2) {
-                            std::vector<char> set((size_t)nv, 0);
-                            for (size_t k = 0; k < mesh->faceIndices.size(); ++k) {
-                                const int v = mesh->faceIndices[k];
-                                if (v >= 0 && v < nv && !set[v]) {
-                                    g.uvs[v * 2 + 0] = mesh->uvs[k * 2 + 0];
-                                    g.uvs[v * 2 + 1] = mesh->uvs[k * 2 + 1];
-                                    set[v] = 1;
-                                }
-                            }
-                        }
+                        buildGeoMeshFromMeshData(*mesh, g);
                         g.instanceTransforms = proto.restTransforms;
                         g.texImg = sharedTex;
                         stampProjector(g);
@@ -2414,28 +2546,7 @@ extractGeometries(EffectInstancePtr effect, double time, ViewIdx view, std::vect
             SceneGraph::buildTRS(0,0,0, 0,0,0, 1,1,1, g.localMatrix);
             if (!abcArchive->getEntryWorldMatrix(i, time, g.localMatrix)) continue;
 
-            g.verts = mesh->vertices;
-            fanTriangulate(mesh->faceIndices, mesh->faceCounts, g.triIndices);
-            const int nv = (int)(g.verts.size() / 3);
-
-            // Per-vertex normals via face-cross-product averaging — needed
-            // by the Normal AOV (without this, the AOV NaNs out → white).
-            // Alembic's optional N property isn't read here; if the file
-            // carries normals we'd want to prefer them in a future revision.
-            computeVertexNormalsFromTris(g.verts, g.triIndices, g.normals);
-
-            g.uvs.assign(nv * 2, 0.5f);
-            if (mesh->hasUVs && mesh->uvs.size() == mesh->faceIndices.size() * 2) {
-                std::vector<char> set((size_t)nv, 0);
-                for (size_t k = 0; k < mesh->faceIndices.size(); ++k) {
-                    const int v = mesh->faceIndices[k];
-                    if (v >= 0 && v < nv && !set[v]) {
-                        g.uvs[v * 2 + 0] = mesh->uvs[k * 2 + 0];
-                        g.uvs[v * 2 + 1] = mesh->uvs[k * 2 + 1];
-                        set[v] = 1;
-                    }
-                }
-            }
+            buildGeoMeshFromMeshData(*mesh, g);
             g.texImg = sharedTex;
             stampProjector(g);
             out.push_back(g);
