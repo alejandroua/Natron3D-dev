@@ -11,7 +11,9 @@
 #   MatGraphMix     - emissiveColor = Mix(TexA, TexB, 0.5), roughness =
 #                     TexA.r * 0.5, metallic = TexB.r + 0.2.
 # Verifies the normalized graph JSON, neutralized scalar factors, per-leaf
-# graph UV layers and their baked UV coordinates.
+# graph UV layers and their baked UV coordinates. Also forces a cold TEMP load
+# so the helper's progressive --stdout stream + engine cache conversion path
+# is covered.
 # Prints "GRAPHTEST PASS/FAIL" lines and "GRAPHTEST RESULT DONE_OK" on success.
 
 import glob
@@ -162,6 +164,14 @@ def check_uniform_layer(archive, base, mesh, layer_name, want_uv,
 
 def main():
     emit("RESULT_BEGIN")
+    # Force a cold load in a private TEMP so this test always exercises the
+    # helper's progressive --stdout stream and the background cache writer.
+    cold_tmp = os.path.join(os.environ.get("TEMP") or os.environ.get("TMP") or ".",
+                            "natron_usd_graph_stream_test_%d" % os.getpid())
+    os.makedirs(cold_tmp, exist_ok=True)
+    os.environ["TEMP"] = cold_tmp
+    os.environ["TMP"] = cold_tmp
+    os.environ["TMPDIR"] = cold_tmp
     path = os.path.join(ASSETS, FIXTURE)
     if not os.path.isfile(path):
         fail("fixture missing: %s" % path)
@@ -176,8 +186,14 @@ def main():
     if "3 mesh" not in info:
         fail("expected 3 mesh entries: %r" % info)
 
-    found = newest_archive(
-        lambda s: s.replace("\\", "/").endswith(FIXTURE))
+    found = None
+    t0 = time.time()
+    while time.time() - t0 < 5.0:
+        found = newest_archive(
+            lambda s: s.replace("\\", "/").endswith(FIXTURE))
+        if found:
+            break
+        time.sleep(0.05)
     if not found:
         fail("no archive found")
         emit("RESULT FAILED 1")
@@ -185,8 +201,8 @@ def main():
     archive, manifest, base, _ = found
     gen = manifest.get("generator") or {}
     version = str(gen.get("version", "")) if isinstance(gen, dict) else ""
-    if not version.startswith("0.22"):
-        fail("generator %r (expected helper 0.22.x)" % version)
+    if not version.startswith("0.23"):
+        fail("generator %r (expected helper 0.23.x)" % version)
 
     mats = manifest.get("materials") or []
     meshes = manifest.get("meshes") or []

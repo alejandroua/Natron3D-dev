@@ -20,10 +20,25 @@ by `{ "offset": <bytes>, "count": <elements>, "type": "f32"|"i32"|"u32"|"f64" }`
 The engine reader memory-maps the file and decodes arrays straight from the
 mapping (zero copy; `NATRON_USD_NO_MMAP=1` forces a buffered read for
 diagnostics). On a cold load the helper writes the archive to stdout
-(`--stdout`), the engine reads it over a pipe into memory (no intermediate
-file), and only then persists the cache in the background. GUI loads prefetch
-asynchronously and adopt the cached archive on a timer
-(`NATRON_USD_ASYNC_LOAD=0` disables; headless runs are synchronous).
+(`--stdout`, no intermediate file): helper 0.23.0 uses a progressive framing
+instead of emitting the complete `USDARC1` only after conversion:
+
+```
+[8]  "USDSTRM1"                       stream magic (written first)
+[...] buffer bytes                     emitted as conversion produces them, in
+                                       the same offset order as USDARC1's blob
+[...] manifest JSON                   complete neutral manifest (same JSON)
+[8]  "USDSTRM1"                       footer marker
+[8]  uint64 manifestLength (LE)       trailer length
+```
+
+The engine reads the stream into memory while the helper converts, splits the
+trailing manifest from the leading buffer body, parses the same manifest and
+body arrays directly, and only then persists a standard `USDARC1` cache in the
+background (converting the framing as it writes). `USDARC1` remains the on-disk
+cache and `--out` format. GUI loads prefetch asynchronously and adopt the
+cached archive on a timer (`NATRON_USD_ASYNC_LOAD=0` disables; headless runs
+are synchronous).
 
 ## Manifest
 

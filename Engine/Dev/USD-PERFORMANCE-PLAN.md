@@ -57,8 +57,16 @@ loop). Measured this box, MooreLane (hierarchy mode):
 The old direct file write path remains as a fallback (`--out`) for tools. The
 async prefetch keeps previous geometry until adoption; parse failure surfaces
 as a persistent message. Note: the default single-mesh mode still flattens every
-PointInstancer instance (MooreLane ≈ 145k instances) and hits `std::bad_alloc`;
+PointInstancer instance (MooreLane ~145k instances) and hits `std::bad_alloc`;
 hierarchy mode loads fine. That merged-instance blow-up is pre-existing.
+
+**Milestone 3 streaming follow-up (2026-12-18, helper 0.23.0):** the `--stdout`
+pipe now starts immediately and streams binary buffer chunks as the helper
+converts, with the manifest appended in a footer instead of waiting for the
+whole archive to be built first. The helper no longer holds all archive buffer
+chunks in memory on the cold path; the engine splits the streamed body/manifest
+for parsing and converts it to a standard `USDARC1` cache in the background.
+Mesh conversion itself is still single-threaded (next performance item).
 
 **Milestone 3 (partial, 2026-12-07):** the neutral-archive mesh decode now runs
 on a thread pool (up to 8 workers for large archives; independent `meshes[]`

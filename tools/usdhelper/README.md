@@ -140,9 +140,13 @@ fallback width 0.01); **emissiveColor textures** resolve to `emissiveMapPath`
 into Camera3D's knobs.
 
 Archive transport: `--out <path>` writes a `.usdarc` file (tool/fallback
-mode); `--stdout` streams the same bytes to stdout instead, which the engine
-uses on cold loads so no intermediate file is written. The engine pipes it into
-memory, parses it, and persists the cache in the background.
+mode); `--stdout` uses a progressive pipe framing: the helper emits the stream
+magic first, writes each binary buffer chunk as conversion produces it, and
+appends the manifest plus a footer with its length (helper 0.23.0). The engine
+reads the split body/manifest directly from memory for parsing and converts it
+to a normal `USDARC1` archive when persisting the cache in the background, so
+the cold path never waits for the whole archive in the helper or writes an
+intermediate file.
 
 Curve knobs / report: `NATRON_USD_CURVE_SIDES` (3..16, default 12) sets the
 round tube cross-section and `NATRON_USD_CURVE_SEGMENTS` (1..32, default 8) the
@@ -227,6 +231,9 @@ The `--report` JSON records `curvePrims`, `curveControlPoints`,
   `ccl::IESLightNode` into the light emission strength. Cycles' IES node
   currently consumes the profile file only; `angleScale`/`normalize` are
   carried to Light3D knobs but not yet applied by the Cycles IES sampler.
+  Helper 0.23.0 streams buffer chunks over the `--stdout` pipe as they are
+  converted (manifest at the end; engine splits body/manifest and writes the
+  cache as standard `USDARC1` in the background).
   Helper 0.22.0 emits normalized `<slot>Graph` texture-expression DAGs for
   arithmetic over textures (`UsdUVTexture` leaves + math/`Separate`/`Combine`
   nodes with per-leaf FX and UV layers) on diffuse, roughness, metallic,

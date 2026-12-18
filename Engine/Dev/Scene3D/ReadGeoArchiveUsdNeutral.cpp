@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -393,7 +394,10 @@ runNativeHelper(const std::string& native,
 
 // Like runNativeHelper, but the helper writes the neutral archive to stdout
 // (`--stdout`); the bytes are captured in memory so no intermediate .usdarc is
-// written on the cold path. Cancellation terminates the child.
+// written on the cold path. Cancellation terminates the child. The stream
+// starts as soon as the helper begins converting (magic header first), so the
+// header wait is only for start-up responsiveness; the body bytes arrive while
+// the helper walks the stage.
 int
 runNativeHelperStream(const std::string& native,
                       const std::string& src,
@@ -450,75 +454,32 @@ runNativeHelperStream(const std::string& native,
         bool cancelled = false;
         DWORD exitCode = 1;
         std::vector<unsigned char> chunk(1u << 20);
-        // Wait for the helper's first byte (it emits the header after the
-        // conversion) so cancellation stays responsive; afterwards read at
-        // full pipe bandwidth with blocking reads.
-        for (;;) {
+        // The helper writes its stream header immediately and then may pause
+        // while converting a large mesh, so poll the pipe instead of blocking:
+        // cancellation and GUI progress stay responsive between live chunks.
+        while (!cancelled) {
             DWORD avail = 0;
             if (!PeekNamedPipe(rd, NULL, 0, NULL, &avail, NULL)) break;
-            if (avail > 0) break;
-            if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) break;
-            if (progress && !(*progress)(0.05)) {
-                cancelled = true;
-                TerminateProcess(pi.hProcess, 1);
-                break;
-            }
-            Sleep(20);
-        }
-        auto readExact = [&](unsigned char* dst, DWORD n) -> DWORD {
-            DWORD total = 0;
-            while (total < n && !cancelled) {
+            if (avail > 0) {
+                const DWORD want = (avail < (DWORD)chunk.size())
+                    ? avail : (DWORD)chunk.size();
                 DWORD got = 0;
-                if (!ReadFile(rd, dst + total, n - total, &got, NULL) ||
-                    got == 0) {
+                if (!ReadFile(rd, chunk.data(), want, &got, NULL) || got == 0)
+                    break;
+                out.insert(out.end(), chunk.data(), chunk.data() + got);
+                if (progress && !(*progress)(0.05)) {
+                    cancelled = true;
+                    TerminateProcess(pi.hProcess, 1);
                     break;
                 }
-                total += got;
-                if (progress && !(*progress)(0.05)) cancelled = true;
-            }
-            return total;
-        };
-        if (!cancelled) {
-            unsigned char hdr[16];
-            if (readExact(hdr, 16) == 16 &&
-                std::memcmp(hdr, "USDARC1\n", 8) == 0) {
-                std::uint64_t jlen = 0;
-                std::memcpy(&jlen, hdr + 8, sizeof(jlen));
-                out.insert(out.end(), hdr, hdr + 16);
-                if (jlen > 0 && jlen < (512ull << 20)) {
-                    const std::size_t pos = out.size();
-                    out.resize(pos + (std::size_t)jlen);
-                    const DWORD jn = readExact(out.data() + pos, (DWORD)jlen);
-                    if (jn != (DWORD)jlen) {
-                        out.clear();
-                    } else {
-                        std::size_t bodyBytes = 0;
-                        try {
-                            json jm = json::parse(out.begin() + 16, out.end());
-                            auto it = jm.find("bufferBytes");
-                            if (it != jm.end() && it->is_number())
-                                bodyBytes = (std::size_t)it->get<double>();
-                        } catch (...) {
-                        }
-                        if (bodyBytes > 0)
-                            out.reserve(out.size() + bodyBytes);
-                    }
-                }
             } else {
-                out.clear();
-            }
-        }
-        while (!cancelled) {
-            DWORD got = 0;
-            if (!ReadFile(rd, chunk.data(), (DWORD)chunk.size(), &got, NULL) ||
-                got == 0) {
-                break;
-            }
-            out.insert(out.end(), chunk.data(), chunk.data() + got);
-            if (progress && !(*progress)(0.05)) {
-                cancelled = true;
-                TerminateProcess(pi.hProcess, 1);
-                break;
+                if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) break;
+                if (progress && !(*progress)(0.05)) {
+                    cancelled = true;
+                    TerminateProcess(pi.hProcess, 1);
+                    break;
+                }
+                Sleep(20);
             }
         }
         WaitForSingleObject(pi.hProcess, cancelled ? 2000 : INFINITE);
@@ -552,6 +513,67 @@ runNativeHelperStream(const std::string& native,
 #endif
 }
 
+// Progressive helper stream framing (`--stdout`):
+//   [8] stream magic | [body bytes ...] | [manifest JSON] | [8] stream magic |
+//   [8] manifest byte length (little-endian)
+// The body (exact USDARC1 buffer blob bytes, in offset order) is emitted as the
+// helper converts; the manifest follows once all nodes/meshes are known.
+static const char kUsdStreamMagic[8] = {'U','S','D','S','T','R','M','1'};
+static const char kUsdArcMagic[8] = {'U','S','D','A','R','C','1','\n'};
+
+struct UsdStreamParts
+{
+    const unsigned char* manifest = nullptr;
+    std::size_t manifestLen = 0;
+    const unsigned char* body = nullptr;
+    std::size_t bodyLen = 0;
+    bool ok = false;
+};
+
+UsdStreamParts
+splitUsdStream(const unsigned char* data, std::size_t size)
+{
+    UsdStreamParts p;
+    if (!data || size < 24 || std::memcmp(data, kUsdStreamMagic, 8) != 0)
+        return p;
+    if (std::memcmp(data + size - 16, kUsdStreamMagic, 8) != 0) return p;
+    std::uint64_t jsonLen = 0;
+    std::memcpy(&jsonLen, data + size - 8, sizeof(jsonLen));
+    if (jsonLen > size - 24) return p;
+    const std::size_t mStart = size - 16 - (std::size_t)jsonLen;
+    if (mStart < 8) return p;
+    p.manifest = data + mStart;
+    p.manifestLen = (std::size_t)jsonLen;
+    p.body = data + 8;
+    p.bodyLen = mStart - 8;
+    p.ok = true;
+    return p;
+}
+
+// Convert either a progressive stream buffer or a normal USDARC1 archive into
+// the USDARC1 layout cached on disk.
+bool
+writeUsdarcForCache(FILE* f, const unsigned char* data, std::size_t size)
+{
+    if (!f || !data || size == 0) return false;
+    if (size >= 8 && std::memcmp(data, kUsdStreamMagic, 8) == 0) {
+        const UsdStreamParts p = splitUsdStream(data, size);
+        if (!p.ok) return false;
+        const std::uint64_t jsonLen = (std::uint64_t)p.manifestLen;
+        if (std::fwrite(kUsdArcMagic, 1, 8, f) != 8) return false;
+        if (std::fwrite(&jsonLen, 1, sizeof(jsonLen), f) != sizeof(jsonLen))
+            return false;
+        if (p.manifestLen &&
+            std::fwrite(p.manifest, 1, p.manifestLen, f) != p.manifestLen)
+            return false;
+        if (p.bodyLen &&
+            std::fwrite(p.body, 1, p.bodyLen, f) != p.bodyLen)
+            return false;
+        return true;
+    }
+    return std::fwrite(data, 1, size, f) == size;
+}
+
 // Persist a streamed archive for later (warm) loads without blocking the
 // current load: write a temp file, then atomically replace the cache path.
 void
@@ -570,9 +592,9 @@ scheduleArchiveCacheWrite(const std::string& path,
         std::thread([path, tmp, buf]() {
             FILE* f = std::fopen(tmp.c_str(), "wb");
             if (!f) return;
-            const std::size_t n = std::fwrite(buf->data(), 1, buf->size(), f);
+            const bool wrote = writeUsdarcForCache(f, buf->data(), buf->size());
             std::fclose(f);
-            if (n != buf->size()) {
+            if (!wrote) {
                 std::remove(tmp.c_str());
                 return;
             }
@@ -870,9 +892,12 @@ usdOpenUsdHelperEnabled()
 }
 
 GeoArchiveResult
-parseUsdNeutralArchive(const unsigned char* fileData, std::size_t fileSize,
-                       const std::string& label, std::string& err,
-                       const std::function<bool(double)>* progress)
+parseUsdNeutralArchiveParts(const unsigned char* jsonData,
+                            std::size_t jsonLen,
+                            const unsigned char* bodyData,
+                            std::size_t bodyLen,
+                            const std::string& label, std::string& err,
+                            const std::function<bool(double)>* progress)
 {
     GeoArchiveResult result;
     err.clear();
@@ -893,24 +918,18 @@ parseUsdNeutralArchive(const unsigned char* fileData, std::size_t fileSize,
     };
     stamp("begin");
 
-    if (fileSize < 16 || std::memcmp(fileData, "USDARC1\n", 8) != 0) {
-        err = "bad neutral archive magic";
-        return result;
-    }
-    unsigned long long jsonLen = 0;
-    std::memcpy(&jsonLen, fileData + 8, sizeof(jsonLen));
-    if (jsonLen > fileSize - 16) {
+    if (!jsonData || jsonLen == 0) {
         err = "truncated neutral archive JSON";
         return result;
     }
     BufferView bin;
-    bin.data = fileData + 16 + (std::size_t)jsonLen;
-    bin.size = fileSize - 16 - (std::size_t)jsonLen;
+    bin.data = bodyData;
+    bin.size = bodyLen;
 
     stamp("read");
     json m;
     try {
-        m = json::parse(fileData + 16, fileData + 16 + (std::size_t)jsonLen);
+        m = json::parse(jsonData, jsonData + jsonLen);
     } catch (const std::exception& e) {
         err = std::string("neutral archive JSON parse failed: ") + e.what();
         return result;
@@ -1346,6 +1365,30 @@ parseUsdNeutralArchive(const unsigned char* fileData, std::size_t fileSize,
     return result;
 }
 
+GeoArchiveResult
+parseUsdNeutralArchive(const unsigned char* fileData, std::size_t fileSize,
+                       const std::string& label, std::string& err,
+                       const std::function<bool(double)>* progress)
+{
+    GeoArchiveResult result;
+    err.clear();
+    if (fileSize < 16 || std::memcmp(fileData, kUsdArcMagic, 8) != 0) {
+        err = "bad neutral archive magic";
+        return result;
+    }
+    unsigned long long jsonLen = 0;
+    std::memcpy(&jsonLen, fileData + 8, sizeof(jsonLen));
+    if (jsonLen > fileSize - 16) {
+        err = "truncated neutral archive JSON";
+        return result;
+    }
+    return parseUsdNeutralArchiveParts(
+        fileData + 16, (std::size_t)jsonLen,
+        fileData + 16 + (std::size_t)jsonLen,
+        fileSize - 16 - (std::size_t)jsonLen,
+        label, err, progress);
+}
+
 namespace {
 
 bool
@@ -1436,6 +1479,16 @@ loadUsdNeutralArchiveFromMemory(const unsigned char* data, std::size_t size,
                                 std::string& err,
                                 const std::function<bool(double)>* progress)
 {
+    if (size >= 8 && std::memcmp(data, kUsdStreamMagic, 8) == 0) {
+        const UsdStreamParts p = splitUsdStream(data, size);
+        if (!p.ok) {
+            err = "truncated streamed neutral archive";
+            return GeoArchiveResult();
+        }
+        return parseUsdNeutralArchiveParts(
+            p.manifest, p.manifestLen, p.body, p.bodyLen, "<stream>", err,
+            progress);
+    }
     return parseUsdNeutralArchive(data, size, "<stream>", err, progress);
 }
 
@@ -1930,8 +1983,7 @@ usdPrefetchArchive(const std::string& sourcePath)
                 FILE* f = std::fopen(tmpPath.c_str(), "wb");
                 bool wrote = false;
                 if (f) {
-                    wrote = (std::fwrite(buf.data(), 1, buf.size(), f) ==
-                             buf.size());
+                    wrote = writeUsdarcForCache(f, buf.data(), buf.size());
                     std::fclose(f);
                 }
                 if (wrote) {

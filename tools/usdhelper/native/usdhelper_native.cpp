@@ -73,24 +73,39 @@ using json = nlohmann::json;
 struct Buffers {
     std::vector<std::string> chunks;
     std::uint64_t size = 0;
+    // When set (helper --stdout), buffer chunks are written as soon as they
+    // are produced instead of being accumulated for the post-conversion file
+    // write. Offsets are identical either way.
+    std::ostream* sink = nullptr;
+    bool failed = false;
+
+    void emit(const char* data, std::size_t bytes) {
+        if (!data || bytes == 0) return;
+        if (sink) {
+            sink->write(data, (std::streamsize)bytes);
+            if (!*sink) failed = true;
+        } else {
+            chunks.emplace_back(data, bytes);
+        }
+        size += bytes;
+    }
 
     json addF32(const float* data, std::size_t count) {
         if (!data || count == 0) return json{{"offset", 0}, {"count", 0}, {"type", "f32"}};
         const std::uint64_t off = size;
-        chunks.emplace_back(reinterpret_cast<const char*>(data), count * sizeof(float));
-        size += count * sizeof(float);
+        emit(reinterpret_cast<const char*>(data), count * sizeof(float));
         return json{{"offset", off}, {"count", count}, {"type", "f32"}};
     }
 
     json addI32(const int* data, std::size_t count) {
         if (!data || count == 0) return json{{"offset", 0}, {"count", 0}, {"type", "i32"}};
         const std::uint64_t off = size;
-        chunks.emplace_back(reinterpret_cast<const char*>(data), count * sizeof(int));
-        size += count * sizeof(int);
+        emit(reinterpret_cast<const char*>(data), count * sizeof(int));
         return json{{"offset", off}, {"count", count}, {"type", "i32"}};
     }
 
     void writeTo(std::ostream& out) const {
+        if (sink) return;
         for (const std::string& c : chunks) out.write(c.data(), (std::streamsize)c.size());
     }
 };
@@ -5199,12 +5214,26 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.22.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.23.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
         std::cerr << "usdhelper_native: --input and --out are required\n";
         return 2;
+    }
+
+    const char kStreamMagic[8] = {'U','S','D','S','T','R','M','1'};
+    if (streamOut) {
+#ifdef _WIN32
+        _setmode(_fileno(stdout), _O_BINARY);
+#endif
+        std::ostream& out = std::cout;
+        out.write(kStreamMagic, 8);
+        out.flush();
+        if (!out) {
+            std::cerr << "usdhelper_native: stdout write failed\n";
+            return 4;
+        }
     }
 
 #ifdef _WIN32
@@ -5250,6 +5279,7 @@ int main(int argc, char** argv) {
     em.metersPerUnit = UsdGeomGetStageMetersPerUnit(stage);
     em.tps = stage->GetTimeCodesPerSecond();
     if (em.tps <= 1e-9) em.tps = 24.0;
+    em.buffers.sink = streamOut ? &std::cout : nullptr;
     {
         const char* kg = std::getenv("NATRON_USD_KEEP_GUIDES");
         em.keepGuides = (kg && *kg) && !envFalse("NATRON_USD_KEEP_GUIDES");
@@ -5330,7 +5360,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.22.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.23.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;
@@ -5356,14 +5386,17 @@ int main(int argc, char** argv) {
     const char magic[8] = {'U','S','D','A','R','C','1','\n'};
     const std::uint64_t jsonLen = (std::uint64_t)blob.size();
     if (streamOut) {
-#ifdef _WIN32
-        _setmode(_fileno(stdout), _O_BINARY);
-#endif
+        if (em.buffers.failed) {
+            std::cerr << "usdhelper_native: stdout write failed\n";
+            return 4;
+        }
         std::ostream& out = std::cout;
-        out.write(magic, 8);
-        out.write(reinterpret_cast<const char*>(&jsonLen), 8);
+        // Body bytes were streamed live as Buffers.add* ran; append the
+        // manifest and a footer (magic + JSON length) the reader uses to split
+        // body/manifest without ever buffering the whole archive in the helper.
         out.write(blob.data(), (std::streamsize)blob.size());
-        em.buffers.writeTo(out);
+        out.write(kStreamMagic, 8);
+        out.write(reinterpret_cast<const char*>(&jsonLen), sizeof(jsonLen));
         out.flush();
         if (!out) {
             std::cerr << "usdhelper_native: stdout write failed\n";

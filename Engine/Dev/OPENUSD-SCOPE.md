@@ -332,7 +332,7 @@ coverage and loading, cleanup last. Phase 1 shipped 2026-12-13 (Â§11.1).
 | 2 | GeomSubset multi-material splits | M (3â€“5 d) | **DONE 2026-12-13** (helper, native 0.5.0) |
 | 3 | Deeper UsdShade (UV sets/transforms, channel routing, primvars) | M (4â€“6 d) | **DONE 2026-12-16** (primvar base color + per-map UV layers + texture scale/bias/wrap + Separate/Combine routing; native 0.11.0) |
 | 4 | Subdivision surfaces + NURBS/curve fidelity | M/L (5â€“10 d, spike-gated) | **DONE 2026-12-13** (curve basis/NURBS evaluation + 12-sided tubes; native 0.7.0) |
-| 5 | Native-helper coverage + load perf | M (5â€“8 d) | 1â€“4 (so the native path is not behind) — **coverage DONE, zero-copy reader DONE 2026-12-13, streaming/async DONE 2026-12-14; single-mesh OOM guard DONE 2026-12-15; serial helper conversion remaining** |
+| 5 | Native-helper coverage + load perf | M (5â€“8 d) | 1â€“4 (so the native path is not behind) — **coverage DONE, zero-copy reader DONE 2026-12-13, streaming/async DONE 2026-12-14; single-mesh OOM guard DONE 2026-12-15; progressive stream conversion DONE 2026-12-18 (0.23.0); helper mesh conversion still single-threaded** |
 | 6 | Remove the frozen tinyusdz USD fallback | S (1â€“2 d) | **DONE 2026-12-15** (reader + `NATRON_HAVE_USD` gate removed; native helper is the sole path; `07-verify` green without overrides) |
 
 ### 11.1 UsdSkel skinning + blend shapes
@@ -527,6 +527,16 @@ Status 2026-12-17: **coverage DONE; load perf partial.**
   disables; headless stays synchronous). Measured on `4004MooreLane...usda`
   (hierarchy): cold 2.83 s (streamed), warm 0.37 s; GUI `filename` setValue
   returns in ~2 ms.
+- **Progressive stream conversion DONE 2026-12-18 (helper 0.23.0):** the
+  `--stdout` pipe no longer waits for the entire archive. The helper writes a
+  `USDSTRM1` header immediately, emits each binary buffer chunk live as the
+  walk converts (no helper-side archive buffering), and appends the manifest
+  plus a footer (marker + length). The engine splits body/manifest directly
+  from the received stream for parsing and converts it to a normal `USDARC1`
+  cache in the background; `--out` and cache files remain `USDARC1`. This
+  removes the conversion-before-stream wait and the helper's full-archive
+  memory copy. Remaining: mesh conversion inside the helper is still
+  single-threaded.
 - **Single-mesh OOM guard DONE 2026-12-15:** `ReadGeo::loadSceneGeo` estimates the
   flatten-every-instance cost (`totalVerts*12 + totalFaces*96` bytes) and, when it
   exceeds 80% of the available physical memory (`geoAvailableMemoryBytes()`, new
@@ -534,7 +544,8 @@ Status 2026-12-17: **coverage DONE; load perf partial.**
   refuses the load with a persistent error telling the user to switch off
   "Output Single Mesh" (hierarchy mode), instead of exhausting RAM. Small instancer
   fixtures and hierarchy mode are unaffected.
-- **Remaining**: helper conversion is still serial before the stream.
+- **Remaining**: helper mesh conversion is still single-threaded; streaming and
+  cache conversion now overlap it.
 
 ### 11.6 Remove the frozen tinyusdz fallback
 
