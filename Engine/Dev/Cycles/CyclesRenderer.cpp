@@ -1225,6 +1225,186 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
             return ccl::NODE_VECTOR_MATH_ADD;
         };
 
+        // Generic scalar operation nodes (OpenUSD helper 0.25.0): arithmetic,
+        // unary/binary functions, clamp/saturate, smoothstep/remap/step and
+        // multiply_add. Inputs are scalar/collapsed output sockets; returns the
+        // scalar result socket. Shared by float slots and component-wise color
+        // fallbacks.
+        auto makeConstValue = [&](float v) -> ccl::ShaderOutput* {
+            ccl::ValueNode* n = graph->create_node<ccl::ValueNode>();
+            n->set_value(v);
+            return n->output("Value");
+        };
+        auto mathNodeU = [&](ccl::NodeMathType t, ccl::ShaderOutput* x)
+            -> ccl::ShaderOutput* {
+            ccl::MathNode* m = graph->create_node<ccl::MathNode>();
+            m->set_math_type(t);
+            graph->connect(x, m->input("Value1"));
+            return m->output("Value");
+        };
+        auto mathNodeB = [&](ccl::NodeMathType t, ccl::ShaderOutput* x,
+                             ccl::ShaderOutput* y) -> ccl::ShaderOutput* {
+            ccl::MathNode* m = graph->create_node<ccl::MathNode>();
+            m->set_math_type(t);
+            graph->connect(x, m->input("Value1"));
+            graph->connect(y, m->input("Value2"));
+            return m->output("Value");
+        };
+        auto floatOpNode = [&](const std::string& op,
+                               const std::vector<ccl::ShaderOutput*>& a)
+            -> ccl::ShaderOutput* {
+            auto nodeFor = [](const std::string& name, ccl::NodeMathType& t) -> bool {
+                if (name == "abs") { t = ccl::NODE_MATH_ABSOLUTE; return true; }
+                if (name == "sqrt") { t = ccl::NODE_MATH_SQRT; return true; }
+                if (name == "exp") { t = ccl::NODE_MATH_EXPONENT; return true; }
+                if (name == "log") { t = ccl::NODE_MATH_LOGARITHM; return true; }
+                if (name == "sin") { t = ccl::NODE_MATH_SINE; return true; }
+                if (name == "cos") { t = ccl::NODE_MATH_COSINE; return true; }
+                if (name == "tan") { t = ccl::NODE_MATH_TANGENT; return true; }
+                if (name == "asin") { t = ccl::NODE_MATH_ARCSINE; return true; }
+                if (name == "acos") { t = ccl::NODE_MATH_ARCCOSINE; return true; }
+                if (name == "atan") { t = ccl::NODE_MATH_ARCTANGENT; return true; }
+                if (name == "atan2") { t = ccl::NODE_MATH_ARCTAN2; return true; }
+                if (name == "power") { t = ccl::NODE_MATH_POWER; return true; }
+                if (name == "floor") { t = ccl::NODE_MATH_FLOOR; return true; }
+                if (name == "ceil") { t = ccl::NODE_MATH_CEIL; return true; }
+                if (name == "round") { t = ccl::NODE_MATH_ROUND; return true; }
+                if (name == "fract") { t = ccl::NODE_MATH_FRACTION; return true; }
+                if (name == "trunc") { t = ccl::NODE_MATH_TRUNC; return true; }
+                if (name == "sign") { t = ccl::NODE_MATH_SIGN; return true; }
+                if (name == "modulo") { t = ccl::NODE_MATH_MODULO; return true; }
+                return false;
+            };
+            if (a.empty()) return nullptr;
+            if (op == "multiply" || op == "add" || op == "subtract" ||
+                op == "divide" || op == "min" || op == "max") {
+                if (a.size() < 2) return a[0];
+                ccl::NodeMathType t = ccl::NODE_MATH_ADD;
+                if (op == "multiply") t = ccl::NODE_MATH_MULTIPLY;
+                else if (op == "subtract") t = ccl::NODE_MATH_SUBTRACT;
+                else if (op == "divide") t = ccl::NODE_MATH_DIVIDE;
+                else if (op == "min") t = ccl::NODE_MATH_MINIMUM;
+                else if (op == "max") t = ccl::NODE_MATH_MAXIMUM;
+                ccl::ShaderOutput* acc = a[0];
+                for (std::size_t k = 1; k < a.size(); ++k)
+                    acc = mathNodeB(t, acc, a[k]);
+                return acc;
+            }
+            if (op == "multiply_add") {
+                if (a.size() < 3) return nullptr;
+                ccl::MathNode* m = graph->create_node<ccl::MathNode>();
+                m->set_math_type(ccl::NODE_MATH_MULTIPLY_ADD);
+                graph->connect(a[0], m->input("Value1"));
+                graph->connect(a[1], m->input("Value2"));
+                graph->connect(a[2], m->input("Value3"));
+                return m->output("Value");
+            }
+            if (op == "negate") {
+                if (a.size() < 1) return nullptr;
+                ccl::MathNode* m = graph->create_node<ccl::MathNode>();
+                m->set_math_type(ccl::NODE_MATH_MULTIPLY);
+                m->set_value1(-1.0f);
+                graph->connect(a[0], m->input("Value2"));
+                return m->output("Value");
+            }
+            if (op == "invert") {
+                if (a.size() < 1) return nullptr;
+                ccl::MathNode* m = graph->create_node<ccl::MathNode>();
+                m->set_math_type(ccl::NODE_MATH_SUBTRACT);
+                m->set_value1(1.0f);
+                graph->connect(a[0], m->input("Value2"));
+                return m->output("Value");
+            }
+            if (op == "mix") {
+                if (a.size() < 3) return nullptr;
+                ccl::MixFloatNode* mx = graph->create_node<ccl::MixFloatNode>();
+                mx->set_use_clamp(false);
+                graph->connect(a[0], mx->input("A"));
+                graph->connect(a[1], mx->input("B"));
+                graph->connect(a[2], mx->input("Factor"));
+                return mx->output("Result");
+            }
+            if (op == "clamp" || op == "saturate") {
+                ccl::ClampNode* c = graph->create_node<ccl::ClampNode>();
+                c->set_clamp_type(ccl::NODE_CLAMP_RANGE);
+                graph->connect(a[0], c->input("Value"));
+                if (op == "clamp" && a.size() >= 2)
+                    graph->connect(a[1], c->input("Min"));
+                else
+                    c->set_min(0.0f);
+                if (op == "clamp" && a.size() >= 3)
+                    graph->connect(a[2], c->input("Max"));
+                else
+                    c->set_max(1.0f);
+                return c->output("Result");
+            }
+            if (op == "smoothstep") {
+                if (a.size() < 3) return nullptr;
+                ccl::MapRangeNode* mr = graph->create_node<ccl::MapRangeNode>();
+                mr->set_range_type(ccl::NODE_MAP_RANGE_SMOOTHSTEP);
+                mr->set_clamp(true);
+                graph->connect(a[0], mr->input("Value"));
+                graph->connect(a[1], mr->input("From Min"));
+                graph->connect(a[2], mr->input("From Max"));
+                graph->connect(makeConstValue(0.0f), mr->input("To Min"));
+                graph->connect(makeConstValue(1.0f), mr->input("To Max"));
+                mr->set_to_min(0.0f);
+                mr->set_to_max(1.0f);
+                return mr->output("Result");
+            }
+            if (op == "remap") {
+                if (a.size() < 5) return nullptr;
+                ccl::MapRangeNode* mr = graph->create_node<ccl::MapRangeNode>();
+                mr->set_range_type(ccl::NODE_MAP_RANGE_LINEAR);
+                mr->set_clamp(true);
+                graph->connect(a[0], mr->input("Value"));
+                graph->connect(a[1], mr->input("From Min"));
+                graph->connect(a[2], mr->input("From Max"));
+                graph->connect(a[3], mr->input("To Min"));
+                graph->connect(a[4], mr->input("To Max"));
+                return mr->output("Result");
+            }
+            if (op == "step") {
+                if (a.size() < 2) return nullptr;
+                ccl::ShaderOutput* less =
+                    mathNodeB(ccl::NODE_MATH_LESS_THAN, a[0], a[1]);
+                ccl::MathNode* m = graph->create_node<ccl::MathNode>();
+                m->set_math_type(ccl::NODE_MATH_SUBTRACT);
+                m->set_value1(1.0f);
+                graph->connect(less, m->input("Value2"));
+                return m->output("Value");
+            }
+            ccl::NodeMathType mt = ccl::NODE_MATH_ADD;
+            if (!nodeFor(op, mt) || a.empty()) return nullptr;
+            if (op == "atan2" || op == "power") {
+                if (a.size() < 2) return nullptr;
+                return mathNodeB(mt, a[0], a[1]);
+            }
+            return mathNodeU(mt, a[0]);
+        };
+        auto perChannelColorOp = [&](const std::string& op,
+                                     const std::vector<ccl::ShaderOutput*>& cols)
+            -> ccl::ShaderOutput* {
+            if (cols.empty()) return nullptr;
+            std::vector<ccl::SeparateColorNode*> seps(cols.size(), nullptr);
+            for (std::size_t i = 0; i < cols.size(); ++i) {
+                seps[i] = graph->create_node<ccl::SeparateColorNode>();
+                graph->connect(cols[i], seps[i]->input("Color"));
+            }
+            ccl::CombineColorNode* comb = graph->create_node<ccl::CombineColorNode>();
+            const char* const outNames[3] = {"Red", "Green", "Blue"};
+            for (int ch = 0; ch < 3; ++ch) {
+                std::vector<ccl::ShaderOutput*> cargs;
+                cargs.reserve(cols.size());
+                for (std::size_t i = 0; i < cols.size(); ++i)
+                    cargs.push_back(seps[i]->output(outNames[ch]));
+                ccl::ShaderOutput* r = floatOpNode(op, cargs);
+                if (!r) return nullptr;
+                graph->connect(r, comb->input(outNames[ch]));
+            }
+            return comb->output("Color");
+        };
+
         std::function<ccl::ShaderOutput*(int)> compileColor;
         std::function<ccl::ShaderOutput*(int)> compileFloat;
 
@@ -1248,6 +1428,13 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
                     ccl::ImageTextureNode* t = ensureTex(idx);
                     if (!t) return nullptr;
                     out = applyColorFx(t, texFxs[idx]);
+                    break;
+                }
+                case MaterialProvider::MaterialTextureGraphNode::eNodePrimvar: {
+                    if (n.name.empty()) return nullptr;
+                    ccl::AttributeNode* a = graph->create_node<ccl::AttributeNode>();
+                    a->set_attribute(ccl::ustring("usd_" + n.name));
+                    out = a->output("Color");
                     break;
                 }
                 case MaterialProvider::MaterialTextureGraphNode::eNodeConst: {
@@ -1287,9 +1474,8 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
                         graph->connect(b, mx->input("Color2"));
                         graph->connect(fac, mx->input("Fac"));
                         out = mx->output("Color");
-                    } else {
-                        if (n.op != "multiply" && n.op != "add" &&
-                            n.op != "subtract" && n.op != "divide") return nullptr;
+                    } else if (n.op == "multiply" || n.op == "add" ||
+                               n.op == "subtract" || n.op == "divide") {
                         if (n.inputs.size() < 2) return nullptr;
                         ccl::ShaderOutput* acc = compileColor(n.inputs[0]);
                         if (!acc) return nullptr;
@@ -1303,6 +1489,36 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
                             acc = vm->output("Vector");
                         }
                         out = acc;
+                    } else if (n.op == "normalize" || n.op == "cross") {
+                        if (n.inputs.empty()) return nullptr;
+                        ccl::ShaderOutput* a = compileColor(n.inputs[0]);
+                        if (!a) return nullptr;
+                        ccl::VectorMathNode* vm = graph->create_node<ccl::VectorMathNode>();
+                        vm->set_math_type(n.op == "normalize"
+                                              ? ccl::NODE_VECTOR_MATH_NORMALIZE
+                                              : ccl::NODE_VECTOR_MATH_CROSS_PRODUCT);
+                        graph->connect(a, vm->input("Vector1"));
+                        if (n.op == "cross") {
+                            if (n.inputs.size() < 2) return nullptr;
+                            ccl::ShaderOutput* b = compileColor(n.inputs[1]);
+                            if (!b) return nullptr;
+                            graph->connect(b, vm->input("Vector2"));
+                        }
+                        out = vm->output("Vector");
+                    } else if (n.op == "luminance" || n.op == "dot" ||
+                               n.op == "length" || n.op == "distance") {
+                        return nullptr;
+                    } else {
+                        // General scalar function on colors: component-wise.
+                        std::vector<ccl::ShaderOutput*> cols;
+                        cols.reserve(n.inputs.size());
+                        for (int inIdx : n.inputs) {
+                            ccl::ShaderOutput* col = compileColor(inIdx);
+                            if (!col) return nullptr;
+                            cols.push_back(col);
+                        }
+                        out = perChannelColorOp(n.op, cols);
+                        if (!out) return nullptr;
                     }
                     break;
                 }
@@ -1333,6 +1549,13 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
                     ccl::SeparateColorNode* sep = graph->create_node<ccl::SeparateColorNode>();
                     graph->connect(col, sep->input("Color"));
                     out = sep->output("Red");
+                    break;
+                }
+                case MaterialProvider::MaterialTextureGraphNode::eNodePrimvar: {
+                    if (n.name.empty()) return nullptr;
+                    ccl::AttributeNode* a = graph->create_node<ccl::AttributeNode>();
+                    a->set_attribute(ccl::ustring("usd_" + n.name));
+                    out = a->output("Fac");
                     break;
                 }
                 case MaterialProvider::MaterialTextureGraphNode::eNodeConst: {
@@ -1366,34 +1589,68 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
                 case MaterialProvider::MaterialTextureGraphNode::eNodeCombine:
                     return nullptr;
                 case MaterialProvider::MaterialTextureGraphNode::eNodeOp: {
-                    if (n.op == "mix") {
-                        if (n.inputs.size() < 3) return nullptr;
-                        ccl::ShaderOutput* a = compileFloat(n.inputs[0]);
-                        ccl::ShaderOutput* b = compileFloat(n.inputs[1]);
-                        ccl::ShaderOutput* fac = compileFloat(n.inputs[2]);
-                        if (!a || !b || !fac) return nullptr;
-                        ccl::MixFloatNode* mx = graph->create_node<ccl::MixFloatNode>();
-                        mx->set_use_clamp(false);
-                        graph->connect(a, mx->input("A"));
-                        graph->connect(b, mx->input("B"));
-                        graph->connect(fac, mx->input("Factor"));
-                        out = mx->output("Result");
-                    } else {
-                        if (n.op != "multiply" && n.op != "add" &&
-                            n.op != "subtract" && n.op != "divide") return nullptr;
-                        if (n.inputs.size() < 2) return nullptr;
-                        ccl::ShaderOutput* acc = compileFloat(n.inputs[0]);
-                        if (!acc) return nullptr;
-                        for (std::size_t k = 1; k < n.inputs.size(); ++k) {
-                            ccl::ShaderOutput* cur = compileFloat(n.inputs[k]);
-                            if (!cur) return nullptr;
-                            ccl::MathNode* m = graph->create_node<ccl::MathNode>();
-                            m->set_math_type(scalarMathType(n.op));
-                            graph->connect(acc, m->input("Value1"));
-                            graph->connect(cur, m->input("Value2"));
-                            acc = m->output("Value");
+                    if (n.op == "luminance") {
+                        if (n.inputs.empty()) return nullptr;
+                        ccl::ShaderOutput* col = compileColor(n.inputs[0]);
+                        if (!col) return nullptr;
+                        ccl::RGBToBWNode* bw = graph->create_node<ccl::RGBToBWNode>();
+                        graph->connect(col, bw->input("Color"));
+                        out = bw->output("Val");
+                    } else if (n.op == "dot" || n.op == "distance" ||
+                               n.op == "length") {
+                        const bool vecArgs =
+                            !n.inputs.empty() && n.inputs[0] >= 0 &&
+                            n.inputs[0] < (int)g.nodes.size() &&
+                            g.nodes[n.inputs[0]].kind ==
+                                MaterialProvider::MaterialTextureGraphNode::eValueColor;
+                        if (vecArgs) {
+                            if (n.inputs.empty()) return nullptr;
+                            ccl::ShaderOutput* a = compileColor(n.inputs[0]);
+                            if (!a) return nullptr;
+                            ccl::VectorMathNode* vm = graph->create_node<ccl::VectorMathNode>();
+                            if (n.op == "length") {
+                                vm->set_math_type(ccl::NODE_VECTOR_MATH_LENGTH);
+                                graph->connect(a, vm->input("Vector1"));
+                            } else {
+                                if (n.inputs.size() < 2) return nullptr;
+                                ccl::ShaderOutput* b = compileColor(n.inputs[1]);
+                                if (!b) return nullptr;
+                                vm->set_math_type(n.op == "dot"
+                                                      ? ccl::NODE_VECTOR_MATH_DOT_PRODUCT
+                                                      : ccl::NODE_VECTOR_MATH_DISTANCE);
+                                graph->connect(a, vm->input("Vector1"));
+                                graph->connect(b, vm->input("Vector2"));
+                            }
+                            out = vm->output("Value");
+                        } else {
+                            std::vector<ccl::ShaderOutput*> a;
+                            for (int inIdx : n.inputs) {
+                                ccl::ShaderOutput* f = compileFloat(inIdx);
+                                if (!f) return nullptr;
+                                a.push_back(f);
+                            }
+                            if (a.empty()) return nullptr;
+                            if (n.op == "length")
+                                out = floatOpNode("abs", a);
+                            else if (n.op == "dot")
+                                out = floatOpNode("multiply", a);
+                            else {
+                                if (a.size() < 2) return nullptr;
+                                ccl::ShaderOutput* d = mathNodeB(
+                                    ccl::NODE_MATH_SUBTRACT, a[0], a[1]);
+                                out = mathNodeU(ccl::NODE_MATH_ABSOLUTE, d);
+                            }
                         }
-                        out = acc;
+                    } else {
+                        std::vector<ccl::ShaderOutput*> a;
+                        a.reserve(n.inputs.size());
+                        for (int inIdx : n.inputs) {
+                            ccl::ShaderOutput* f = compileFloat(inIdx);
+                            if (!f) return nullptr;
+                            a.push_back(f);
+                        }
+                        out = floatOpNode(n.op, a);
+                        if (!out) return nullptr;
                     }
                     break;
                 }
@@ -3081,6 +3338,51 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
                             for (std::size_t c = 0; c < triCol.size(); ++c) cDst[c] = triCol[c];
                         }
                     }
+                    // Per-corner primvar channels for shader-network graphs
+                    // (UsdPrimvarReader leaves, OpenUSD helper 0.25.0).
+                    for (std::size_t pi = 0; pi < md->primvars.size(); ++pi) {
+                        const MeshPrimvar& pv = md->primvars[pi];
+                        if ((pv.comps != 1 && pv.comps != 3) ||
+                            pv.values.size() != md->faceIndices.size() *
+                                                       (std::size_t)pv.comps)
+                            continue;
+                        std::vector<float> triV;
+                        triV.reserve(tri.size() * (std::size_t)pv.comps);
+                        std::size_t off = 0;
+                        for (std::size_t f = 0; f < md->numFaces; ++f) {
+                            const int cnt = md->faceCounts[f];
+                            for (int t = 1; t < cnt - 1; ++t) {
+                                const std::size_t cs[3] = {
+                                    off, off + (std::size_t)t,
+                                    off + (std::size_t)t + 1};
+                                for (int k = 0; k < 3; ++k)
+                                    for (int c = 0; c < pv.comps; ++c)
+                                        triV.push_back(
+                                            pv.values[cs[k] * (std::size_t)pv.comps +
+                                                      (std::size_t)c]);
+                            }
+                            off += (std::size_t)cnt;
+                        }
+                        if (triV.size() != tri.size() * (std::size_t)pv.comps)
+                            continue;
+                        if (pv.comps == 3) {
+                            ccl::Attribute* a = pm->attributes.add(
+                                ccl::ustring("usd_" + pv.name), ccl::TypeRGBA,
+                                ccl::ATTR_ELEMENT_CORNER);
+                            ccl::float4* dst = a->data_float4();
+                            for (std::size_t c = 0; c < triV.size() / 3; ++c)
+                                dst[c] = ccl::make_float4(triV[c * 3],
+                                                          triV[c * 3 + 1],
+                                                          triV[c * 3 + 2], 1.0f);
+                        } else {
+                            ccl::Attribute* a = pm->attributes.add(
+                                ccl::ustring("usd_" + pv.name), ccl::TypeFloat,
+                                ccl::ATTR_ELEMENT_CORNER);
+                            float* dst = a->data_float();
+                            for (std::size_t c = 0; c < triV.size(); ++c)
+                                dst[c] = triV[c];
+                        }
+                    }
 
                     MaterialProvider* mp = protoMats[pi];
                     if (!mp) mp = partMat;
@@ -4527,6 +4829,54 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
                     ccl::float4* cDst = colAttr->data_float4();
                     for (std::size_t c = 0; c < triColors.size(); ++c) {
                         cDst[c] = ccl::make_float4(triColors[c].x, triColors[c].y, triColors[c].z, 1.0f);
+                    }
+                }
+            }
+            // Per-corner primvar channels for shader-network graphs
+            // (UsdPrimvarReader leaves, OpenUSD helper 0.25.0).
+            if (meshData) {
+                for (std::size_t pi = 0; pi < meshData->primvars.size(); ++pi) {
+                    const MeshPrimvar& pv = meshData->primvars[pi];
+                    if ((pv.comps != 1 && pv.comps != 3) ||
+                        pv.values.size() != meshData->faceIndices.size() *
+                                                   (std::size_t)pv.comps)
+                        continue;
+                    std::vector<float> triV;
+                    triV.reserve((std::size_t)numTris * 3 * (std::size_t)pv.comps);
+                    std::size_t off = 0;
+                    for (std::size_t f = 0; f < meshData->numFaces; ++f) {
+                        const int cnt = meshData->faceCounts[f];
+                        for (int t = 1; t < cnt - 1; ++t) {
+                            const std::size_t cs[3] = {
+                                off, off + (std::size_t)t,
+                                off + (std::size_t)t + 1};
+                            for (int k = 0; k < 3; ++k)
+                                for (int c = 0; c < pv.comps; ++c)
+                                    triV.push_back(
+                                        pv.values[cs[k] * (std::size_t)pv.comps +
+                                                  (std::size_t)c]);
+                        }
+                        off += (std::size_t)cnt;
+                    }
+                    if (triV.size() !=
+                        (std::size_t)numTris * 3 * (std::size_t)pv.comps)
+                        continue;
+                    if (pv.comps == 3) {
+                        ccl::Attribute* a = mesh->attributes.add(
+                            ccl::ustring("usd_" + pv.name), ccl::TypeRGBA,
+                            ccl::ATTR_ELEMENT_CORNER);
+                        ccl::float4* dst = a->data_float4();
+                        for (std::size_t c = 0; c < triV.size() / 3; ++c)
+                            dst[c] = ccl::make_float4(triV[c * 3],
+                                                      triV[c * 3 + 1],
+                                                      triV[c * 3 + 2], 1.0f);
+                    } else {
+                        ccl::Attribute* a = mesh->attributes.add(
+                            ccl::ustring("usd_" + pv.name), ccl::TypeFloat,
+                            ccl::ATTR_ELEMENT_CORNER);
+                        float* dst = a->data_float();
+                        for (std::size_t c = 0; c < triV.size(); ++c)
+                            dst[c] = triV[c];
                     }
                 }
             }

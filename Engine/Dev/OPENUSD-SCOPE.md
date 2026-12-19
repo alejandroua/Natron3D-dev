@@ -332,7 +332,7 @@ coverage and loading, cleanup last. Phase 1 shipped 2026-12-13 (Â§11.1).
 | 2 | GeomSubset multi-material splits | M (3â€“5 d) | **DONE 2026-12-13** (helper, native 0.5.0) |
 | 3 | Deeper UsdShade (UV sets/transforms, channel routing, primvars) | M (4â€“6 d) | **DONE 2026-12-16** (primvar base color + per-map UV layers + texture scale/bias/wrap + Separate/Combine routing; native 0.11.0) |
 | 4 | Subdivision surfaces + NURBS/curve fidelity | M/L (5â€“10 d, spike-gated) | **DONE 2026-12-13** (curve basis/NURBS evaluation + 12-sided tubes; native 0.7.0) |
-| 5 | Native-helper coverage + load perf | M (5â€“8 d) | 1â€“4 (so the native path is not behind) — **coverage DONE, zero-copy reader DONE 2026-12-13, streaming/async DONE 2026-12-14; single-mesh OOM guard DONE 2026-12-15; progressive stream conversion DONE 2026-12-18 (0.23.0); parallel mesh conversion DONE 2026-12-18 (0.24.0)** |
+| 5 | Native-helper coverage + load perf | M (5â€“8 d) | 1â€“4 (so the native path is not behind) — **coverage DONE, zero-copy reader DONE 2026-12-13, streaming/async DONE 2026-12-14; single-mesh OOM guard DONE 2026-12-15; progressive stream conversion DONE 2026-12-18 (0.23.0); parallel mesh conversion DONE 2026-12-18 (0.24.0); general shader networks DONE 2026-12-19 (0.25.0)** |
 | 6 | Remove the frozen tinyusdz USD fallback | S (1â€“2 d) | **DONE 2026-12-15** (reader + `NATRON_HAVE_USD` gate removed; native helper is the sole path; `07-verify` green without overrides) |
 
 ### 11.1 UsdSkel skinning + blend shapes
@@ -447,11 +447,17 @@ knobs for its texture inputs (§11.19).
   `mix`/`lerp` arithmetic networks over constants (scalar or color3) feeding
   UsdPreviewSurface inputs are evaluated and folded into the material's fields
   (§11.17).
-- **Remaining**: general UsdPreviewSurface shader networks beyond the math
-  nodes (`multiply`/`divide`/`subtract`/`add`/`mix`/`lerp`, `Separate`,
-  `Combine`) are not executed; Cycles remains the fidelity target and
-  viewport/Scanline do not sample file textures. Texture arithmetic and
-  multi-texture `Combine` are covered by helper 0.22.0 (§11.20).
+- **General networks DONE 2026-12-19 (helper 0.25.0, §11.21)**: function
+  nodes beyond arithmetic (`clamp`/`saturate`/`min`/`max`/`abs`/`sqrt`/
+  `power`/`exp`/`log`/trig/`floor`/`ceil`/`round`/`fract`/`trunc`/`sign`/
+  `modulo`/`step`/`smoothstep`/`remap`/`invert`/`negate`/`multiply_add`),
+  vector ops (`luminance`/`dot`/`cross`/`normalize`/`length`/`distance`),
+  `UsdPrimvarReader_float`/`_float3` graph leaves (mesh `primvars[]` channels),
+  `UsdShadeNodeGraph` output traversal and `ND_constant`/`ND_convert`/
+  `ND_swizzle`/`ND_image_*` aliases. Remaining: procedural shader nodes
+  (noise/voronoi/checker/...); Cycles remains the fidelity target and
+  viewport/Scanline still do not sample file textures. Texture arithmetic and
+  multi-texture `Combine` were covered by helper 0.22.0 (§11.20).
 
 ### 11.4 Subdivision surfaces + NURBS/curve fidelity
 
@@ -1030,8 +1036,59 @@ DONE (helper `usdhelper_native 0.22.0` + engine/Cycles).
   scalar roughness/metallic graphs, proving both graph compilation and leaf UV
   binding. Existing `usd_shade_test.py` (constant folding) and render suites
   remain green.
-- **Remaining**: general UsdPreviewSurface networks beyond these math nodes;
-  viewport/Scanline still do not sample file textures.
+- **Remaining**: general UsdPreviewSurface networks beyond these math nodes
+  were completed in 0.25.0 (§11.21); viewport/Scanline still do not sample
+  file textures.
+
+### 11.21 General UsdPreviewSurface shader networks (helper 0.25.0)
+
+DONE (helper `usdhelper_native 0.25.0` + engine/Cycles).
+
+- **Helper vocabulary**: shader node ids are tokenized (separators + camel
+  case), mapping MaterialX `ND_*`, `UsdMath*`, `mx_*` and generic names to
+  canonical ops. `evalConst` folds constant-only networks using any of the new
+  ops into plain scalar/color material fields; `resolveExpr` builds `<slot>Graph`
+  for expressions over textures and/or primvar readers.
+- **Function nodes**: arithmetic (`multiply`/`add`/`subtract`/`divide`/`mix`,
+  `multiply_add`, `negate`, `invert`), unary (`abs`, `sqrt`, `exp`, `log`,
+  `sin`/`cos`/`tan`/`asin`/`acos`/`atan`, `floor`/`ceil`/`round`/`fract`/
+  `trunc`/`sign`), binary/ternary (`power`, `atan2`, `modulo`, `min`/`max`,
+  `clamp`/`saturate`, `step`, `smoothstep`, `remap`), vector ops (`luminance`,
+  `dot`, `cross`, `normalize`, `length`/`magnitude`, `distance`) and utility
+  nodes (`ND_constant_*`, `ND_convert_*`, `ND_swizzle_*`, extra
+  `Separate`/`Combine` output names, MaterialX `ND_image_*` texture + address
+  mode aliases).
+- **Primvar graph leaves**: `UsdPrimvarReader_float` / `_float3` (and
+  MaterialX `geompropvalue`) resolve to `{"type":"primvar","kind":...,"name":...}`
+  nodes. Mesh entries emit `meshes[].primvars[]` (`name`, `comps` 1|3,
+  `values` per face-corner, non-subdivided meshes only) for every primvar a
+  material graph references; the engine parses them into `MeshData::primvars`
+  (`MeshPrimvar`), merges them across parts in single-mesh mode, and
+  `CyclesRenderer` uploads them as `usd_<name>` corner attributes read by
+  `AttributeNode` in the compiled graph (float `Fac` / color `Color`).
+- **NodeGraph traversal**: `connectedShader` follows `UsdShadeNodeGraph`
+  outputs and interface inputs (up to 12 hops), so material inputs connected to
+  a graph output resolve the inner producing shader.
+- **Cycles compile**: `MaterialTextureGraphNode::eNodePrimvar`; scalar ops via
+  `MathNode`/`ClampNode`/`MixFloatNode`/`MapRangeNode`; color ops via
+  `VectorMathNode`/`MixNode`, `InvertNode`/`RGBToBWNode`, and component-wise
+  scalar fallback (`SeparateColor`/`CombineColor`) for ops without direct
+  vector equivalents. `luminance` → `RGBToBWNode`; `dot`/`distance`/`length` →
+  `VectorMathNode` scalar outputs.
+- **Fixtures / tests**: `usd_tex_graph.usda` adds `MatGraphFunc` (`FuncCube`:
+  primvars `tint` color + `ao` float; diffuse = TexA x tint; roughness =
+  clamp(TexA.r*2, .25,.75); metallic = power(abs(0.3-TexB.g),2); opacity =
+  clamp(ao,.2,.8); emissive = Combine(smoothstep(TexA.r,.25,.75),0,.1);
+  displacement = remap(TexA.r,0,1,0,.25)), `MatGraphNodeGraph` (texture x
+  constant inside a `UsdShadeNodeGraph` output) and `MatGraphMath` (constant
+  power/clamp/smoothstep/remap/invert_color/max_color folding).
+  `usd_tex_graph_test.py` checks graph nodes/ops, per-leaf UV layers, folded
+  fields and mesh `primvars[]` values. New `usd_network_render_test.py` renders
+  6 emission cubes through Cycles: primvar function network (green), NodeGraph
+  multiply (green), invert_color texture (red), step/round/multiply_add/min/
+  clamp (magenta), luminance/length/cross/dot/normalize (white) and
+  distance/invert/cos/log/exp (cyan) — `NETR RESULT DONE_OK`. All existing USD
+  suites + `07-verify` green.
 
 ### Verification harness
 

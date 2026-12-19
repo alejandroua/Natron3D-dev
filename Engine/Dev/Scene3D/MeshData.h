@@ -54,6 +54,18 @@ struct MeshUvLayer
     std::vector<float> uvs;          // u,v per face-corner
 };
 
+/** An extra named per-face-corner primvar channel read by a shader-network
+ *  graph (OpenUSD UsdPrimvarReader_float / _float3 leaves, helper 0.25.0).
+ *  `comps` is 1 (float) or 3 (color/vector); `values` holds that many floats
+ *  per face corner, parallel to faceIndices. Cycles binds them through
+ *  AttributeNode("usd_<name>") on the mesh. */
+struct MeshPrimvar
+{
+    std::string name;
+    int comps = 1;
+    std::vector<float> values;
+};
+
 struct MeshData
 {
     std::vector<float> vertices;     // x,y,z interleaved
@@ -80,6 +92,9 @@ struct MeshData
     // Extra named UV channels (see MeshUvLayer). Empty for every producer
     // except the OpenUSD archive importer; `uvs` remains the primary channel.
     std::vector<MeshUvLayer> uvLayers;
+    // Extra named primvar channels for OpenUSD shader-network graphs
+    // (UsdPrimvarReader_float / _float3 leaves); parallel to faceIndices.
+    std::vector<MeshPrimvar> primvars;
 
     // Per face-corner color (r,g,b parallel to faceIndices) — file-authored
     // material colors baked onto the mesh by loaders whose consumers can't

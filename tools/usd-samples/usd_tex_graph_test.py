@@ -1,4 +1,5 @@
-# Deeper-UsdShade texture graph test (helper 0.22.0).
+# Deeper-UsdShade texture/network graph test (helper 0.22.0; generalized
+# UsdPreviewSurface networks + primvar graph leaves in 0.25.0).
 #
 # Run inside Natron's headless interpreter:
 #   Natron-install\Renderer\NatronRenderer.exe \
@@ -10,8 +11,14 @@
 #   MatGraphCombine - emissiveColor = Combine(TexA.r, TexB.r, 0.0).
 #   MatGraphMix     - emissiveColor = Mix(TexA, TexB, 0.5), roughness =
 #                     TexA.r * 0.5, metallic = TexB.r + 0.2.
+#   MatGraphFunc    - general function nodes + primvar graph leaves (helper
+#                     0.25.0): primvars tint/ao, clamp/power/abs/smoothstep/
+#                     remap graphs, mesh primvars[] extraction.
+#   MatGraphNodeGraph - UsdShadeNodeGraph output feeding emissiveColor.
+#   MatGraphMath    - constant-only new-function networks folded to fields.
 # Verifies the normalized graph JSON, neutralized scalar factors, per-leaf
-# graph UV layers and their baked UV coordinates. Also forces a cold TEMP load
+# graph UV layers and their baked UV coordinates, primvar values and folded
+# material fields. Also forces a cold TEMP load
 # so the helper's progressive --stdout stream + engine cache conversion path
 # is covered.
 # Prints "GRAPHTEST PASS/FAIL" lines and "GRAPHTEST RESULT DONE_OK" on success.
@@ -183,8 +190,8 @@ def main():
         fail("parse failed: %r" % info)
         emit("RESULT FAILED 1")
         sys.exit(1)
-    if "3 mesh" not in info:
-        fail("expected 3 mesh entries: %r" % info)
+    if "6 mesh" not in info:
+        fail("expected 6 mesh entries: %r" % info)
 
     found = None
     t0 = time.time()
@@ -201,8 +208,8 @@ def main():
     archive, manifest, base, _ = found
     gen = manifest.get("generator") or {}
     version = str(gen.get("version", "")) if isinstance(gen, dict) else ""
-    if not version.startswith("0.24"):
-        fail("generator %r (expected helper 0.24.x)" % version)
+    if not version.startswith("0.25"):
+        fail("generator %r (expected helper 0.25.x)" % version)
 
     mats = manifest.get("materials") or []
     meshes = manifest.get("meshes") or []
@@ -453,6 +460,223 @@ def main():
                                 "UVL%d_roughness_0" % mi, ST_UV)
             check_uniform_layer(archive, base, mesh,
                                 "UVL%d_metallic_0" % mi, ST2_UV)
+
+    # --- MatGraphFunc: function nodes + primvar graph leaves --------------
+    if "MatGraphFunc" not in by_name:
+        fail("missing MatGraphFunc, got %r" % sorted(by_name))
+    else:
+        mi, mm = by_name["MatGraphFunc"]
+        near_vec(mm.get("baseColor"), [1.0, 1.0, 1.0],
+                 "MatGraphFunc baseColor")
+        near_vec(mm.get("emission"), [1.0, 1.0, 1.0],
+                 "MatGraphFunc emission")
+        if abs(float(mm.get("displacementScale", -1.0)) - 1.0) > 1e-4 or \
+                abs(float(mm.get("displacementMidlevel", -1.0))) > 1e-4 or \
+                int(mm.get("displacementMethod", -1)) != 2:
+            fail("MatGraphFunc displacement neutral fields=%r/%r/%r"
+                 % (mm.get("displacementScale"), mm.get("displacementMidlevel"),
+                    mm.get("displacementMethod")))
+        nodes, root = graph_nodes(mm, "diffuseGraph")
+        if nodes is not None:
+            if root.get("type") != "op" or root.get("op") != "multiply" or \
+                    root.get("kind") != "color":
+                fail("MatGraphFunc diffuse root=%r" % root)
+            kinds = {n.get("type") for n in nodes}
+            if kinds != {"tex", "primvar", "op"}:
+                fail("MatGraphFunc diffuse node types=%r" % sorted(kinds))
+            pvs = [n for n in nodes if n.get("type") == "primvar"]
+            if len(pvs) != 1 or pvs[0].get("name") != "tint" or \
+                    pvs[0].get("kind") != "color":
+                fail("MatGraphFunc diffuse primvar=%r" % pvs)
+            texs = tex_leaves(nodes)
+            if len(texs) != 1 or str(texs[0].get("uvSet", "")) != "st" or \
+                    str(texs[0].get("uvLayer", "")) != "":
+                fail("MatGraphFunc diffuse tex=%r" % texs)
+        nodes, root = graph_nodes(mm, "roughnessGraph")
+        if nodes is not None:
+            if root.get("type") != "op" or root.get("op") != "clamp" or \
+                    root.get("kind") != "float":
+                fail("MatGraphFunc roughness root=%r" % root)
+            ins = root.get("inputs") or []
+            if len(ins) != 3:
+                fail("MatGraphFunc roughness clamp inputs=%r" % ins)
+            else:
+                x = nodes[ins[0]]
+                if x.get("type") != "op" or x.get("op") != "multiply":
+                    fail("MatGraphFunc roughness clamp x=%r" % x)
+                if abs(float(nodes[ins[1]].get("value", -1)) - 0.25) > 1e-4 or \
+                        abs(float(nodes[ins[2]].get("value", -1)) - 0.75) > 1e-4:
+                    fail("MatGraphFunc roughness clamp bounds=%r/%r"
+                         % (nodes[ins[1]], nodes[ins[2]]))
+                ch = [n for n in nodes if n.get("type") == "channel"]
+                if len(ch) != 1 or int(ch[0].get("channel", -1)) != 0:
+                    fail("MatGraphFunc roughness channel=%r" % ch)
+            leaves = tex_leaves(nodes)
+            if len(leaves) != 1 or \
+                    str(leaves[0].get("uvLayer", "")) != \
+                    "UVL%d_roughness_0" % mi:
+                fail("MatGraphFunc roughness leaf=%r" % leaves)
+        nodes, root = graph_nodes(mm, "metallicGraph")
+        if nodes is not None:
+            if root.get("type") != "op" or root.get("op") != "power":
+                fail("MatGraphFunc metallic root=%r" % root)
+            ins = root.get("inputs") or []
+            if len(ins) != 2 or nodes[ins[0]].get("op") != "abs" or \
+                    abs(float(nodes[ins[1]].get("value", -1)) - 2.0) > 1e-4:
+                fail("MatGraphFunc metallic power=%r" % [nodes[i] for i in ins
+                                                         if 0 <= i < len(nodes)])
+            sub = nodes[ins[0]].get("inputs", []) if len(ins) == 2 else []
+            if len(sub) < 1 or nodes[sub[0]].get("op") != "subtract":
+                fail("MatGraphFunc metallic abs/sub=%r" % sub)
+            leaves = tex_leaves(nodes)
+            if len(leaves) != 1 or str(leaves[0].get("uvSet", "")) != "st2" or \
+                    str(leaves[0].get("uvLayer", "")) != \
+                    "UVL%d_metallic_0" % mi:
+                fail("MatGraphFunc metallic leaf=%r" % leaves)
+        nodes, root = graph_nodes(mm, "opacityGraph")
+        if nodes is not None:
+            if root.get("type") != "op" or root.get("op") != "clamp":
+                fail("MatGraphFunc opacity root=%r" % root)
+            ins = root.get("inputs") or []
+            if len(ins) != 3 or nodes[ins[0]].get("type") != "primvar" or \
+                    nodes[ins[0]].get("name") != "ao" or \
+                    nodes[ins[0]].get("kind") != "float" or \
+                    abs(float(nodes[ins[1]].get("value", -1)) - 0.2) > 1e-4 or \
+                    abs(float(nodes[ins[2]].get("value", -1)) - 0.8) > 1e-4:
+                fail("MatGraphFunc opacity nodes=%r"
+                     % [nodes[i] for i in ins if 0 <= i < len(nodes)])
+        nodes, root = graph_nodes(mm, "emissiveGraph")
+        if nodes is not None:
+            if root.get("type") != "combine" or root.get("kind") != "color":
+                fail("MatGraphFunc emissive root=%r" % root)
+            ins = root.get("inputs") or []
+            if len(ins) != 3 or nodes[ins[0]].get("op") != "smoothstep":
+                fail("MatGraphFunc emissive combine=%r" % ins)
+            if abs(float(nodes[ins[1]].get("value", -1))) > 1e-4 or \
+                    abs(float(nodes[ins[2]].get("value", -1)) - 0.1) > 1e-4:
+                fail("MatGraphFunc emissive consts=%r/%r"
+                     % (nodes[ins[1]], nodes[ins[2]]))
+            leaves = tex_leaves(nodes)
+            if len(leaves) != 1 or \
+                    str(leaves[0].get("uvLayer", "")) != \
+                    "UVL%d_emissive_0" % mi:
+                fail("MatGraphFunc emissive leaf=%r" % leaves)
+        nodes, root = graph_nodes(mm, "displacementGraph")
+        if nodes is not None:
+            if root.get("type") != "op" or root.get("op") != "remap" or \
+                    root.get("kind") != "float":
+                fail("MatGraphFunc displacement root=%r" % root)
+            ins = root.get("inputs") or []
+            if len(ins) != 5:
+                fail("MatGraphFunc displacement inputs=%r" % ins)
+            else:
+                vals = [nodes[i].get("value") for i in ins[1:]
+                        if 0 <= i < len(nodes) and
+                        nodes[i].get("type") == "const"]
+                for got, want in zip(vals, [0.0, 1.0, 0.0, 0.25]):
+                    if abs(float(got) - want) > 1e-4:
+                        fail("MatGraphFunc displacement consts=%r" % vals)
+                        break
+                if nodes[ins[0]].get("type") != "channel":
+                    fail("MatGraphFunc displacement x=%r" % nodes[ins[0]])
+            leaves = tex_leaves(nodes)
+            if len(leaves) != 1 or \
+                    str(leaves[0].get("uvLayer", "")) != \
+                    "UVL%d_displacement_0" % mi:
+                fail("MatGraphFunc displacement leaf=%r" % leaves)
+        mesh = mesh_for(mi)
+        if mesh is None:
+            fail("no mesh for MatGraphFunc")
+        else:
+            pvs = {str(p.get("name", "")): p
+                   for p in (mesh.get("primvars") or [])}
+            if set(pvs) != {"tint", "ao"}:
+                fail("MatGraphFunc primvars=%r" % sorted(pvs))
+            else:
+                if int(pvs["tint"].get("comps", 0)) != 3 or \
+                        int(pvs["ao"].get("comps", 0)) != 1:
+                    fail("MatGraphFunc primvar comps=%r/%r"
+                         % (pvs["tint"].get("comps"), pvs["ao"].get("comps")))
+                tints = floats(archive, base, pvs["tint"]["values"], 3)
+                aos = floats(archive, base, pvs["ao"]["values"], 1)
+                if len(tints) != 24 or len(aos) != 24:
+                    fail("MatGraphFunc primvar counts=%d/%d (expected 24)"
+                         % (len(tints), len(aos)))
+                else:
+                    want_t = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 0)]
+                    want_a = [0.0, 0.25, 0.5, 0.75]
+                    for k in range(4):
+                        near_vec(list(tints[k]), list(want_t[k]),
+                                 "MatGraphFunc tint[%d]" % k)
+                        if abs(aos[k][0] - want_a[k]) > 1e-4:
+                            fail("MatGraphFunc ao[%d]=%r != %r"
+                                 % (k, aos[k][0], want_a[k]))
+            names = {str(l.get("name", ""))
+                     for l in (mesh.get("uvLayers") or [])}
+            want_names = {"UVL%d_roughness_0" % mi,
+                          "UVL%d_metallic_0" % mi,
+                          "UVL%d_emissive_0" % mi,
+                          "UVL%d_displacement_0" % mi}
+            if names != want_names:
+                fail("MatGraphFunc uvLayers=%r != %r"
+                     % (sorted(names), sorted(want_names)))
+            check_uniform_layer(archive, base, mesh,
+                                "UVL%d_roughness_0" % mi, ST_UV)
+            check_uniform_layer(archive, base, mesh,
+                                "UVL%d_metallic_0" % mi, ST_UV)
+            check_uniform_layer(archive, base, mesh,
+                                "UVL%d_emissive_0" % mi, ST_UV)
+            check_uniform_layer(archive, base, mesh,
+                                "UVL%d_displacement_0" % mi, ST_UV)
+
+    # --- MatGraphNodeGraph: UsdShadeNodeGraph output indirection -----------
+    if "MatGraphNodeGraph" not in by_name:
+        fail("missing MatGraphNodeGraph, got %r" % sorted(by_name))
+    else:
+        mi, mm = by_name["MatGraphNodeGraph"]
+        nodes, root = graph_nodes(mm, "emissiveGraph")
+        if nodes is not None:
+            if root.get("type") != "op" or root.get("op") != "multiply":
+                fail("MatGraphNodeGraph root=%r" % root)
+            leaves = tex_leaves(nodes)
+            if len(leaves) != 1 or \
+                    str(leaves[0].get("uvLayer", "")) != \
+                    "UVL%d_emissive_0" % mi:
+                fail("MatGraphNodeGraph leaf=%r" % leaves)
+            consts = [n for n in nodes if n.get("type") == "const"]
+            if len(consts) != 1:
+                fail("MatGraphNodeGraph consts=%r" % consts)
+            else:
+                near_vec((consts[0].get("value") or [])[:3],
+                         [0.5, 1.0, 0.5], "MatGraphNodeGraph const")
+        mesh = mesh_for(mi)
+        if mesh is None:
+            fail("no mesh for MatGraphNodeGraph")
+        else:
+            names = {str(l.get("name", ""))
+                     for l in (mesh.get("uvLayers") or [])}
+            if names != {"UVL%d_emissive_0" % mi}:
+                fail("MatGraphNodeGraph uvLayers=%r" % sorted(names))
+            check_uniform_layer(archive, base, mesh,
+                                "UVL%d_emissive_0" % mi, ST_UV)
+
+    # --- MatGraphMath: constant-only new function nodes fold --------------
+    if "MatGraphMath" not in by_name:
+        fail("missing MatGraphMath, got %r" % sorted(by_name))
+    else:
+        _, mm = by_name["MatGraphMath"]
+        for k in sorted(mm):
+            if k.endswith("Graph"):
+                fail("MatGraphMath unexpected graph %s" % k)
+        near_vec(mm.get("baseColor"), [0.9, 0.8, 0.7],
+                 "MatGraphMath baseColor")
+        near_vec(mm.get("emission"), [0.4, 0.5, 0.3],
+                 "MatGraphMath emission")
+        for field, want in (("roughness", 0.25), ("metallic", 0.5),
+                            ("specular", 0.5), ("opacity", 0.4)):
+            if abs(float(mm.get(field, -9.0)) - want) > 1e-4:
+                fail("MatGraphMath %s=%r != %r"
+                     % (field, mm.get(field), want))
 
     # NatronRenderer needs a writer node in the project to exit cleanly.
     try:

@@ -3506,6 +3506,40 @@ appendArchiveMesh(const MeshData& src, const float world[16], MeshData* dst,
         const std::size_t want = (faceIdxBegin + corners) * 2;
         if (dl.uvs.size() < want) dl.uvs.resize(want, 0.0f);
     }
+    // Extra named primvars for OpenUSD shader-network graphs: merge keyed by
+    // name + component count, zero-padding parts that do not carry one so the
+    // corner slots stay aligned with faceIndices.
+    for (std::size_t i = 0; i < src.primvars.size(); ++i) {
+        const MeshPrimvar& sp = src.primvars[i];
+        if (sp.name.empty() || sp.comps <= 0 ||
+            sp.values.size() != corners * (std::size_t)sp.comps)
+            continue;
+        MeshPrimvar* dp = nullptr;
+        for (std::size_t j = 0; j < dst->primvars.size(); ++j) {
+            if (dst->primvars[j].name == sp.name) {
+                dp = &dst->primvars[j];
+                break;
+            }
+        }
+        if (!dp) {
+            dst->primvars.push_back(MeshPrimvar());
+            dp = &dst->primvars.back();
+            dp->name = sp.name;
+            dp->comps = sp.comps;
+            dp->values.resize(faceIdxBegin * (std::size_t)sp.comps, 0.0f);
+        }
+        if (dp->comps != sp.comps) continue;
+        if (dp->values.size() < faceIdxBegin * (std::size_t)sp.comps)
+            dp->values.resize(faceIdxBegin * (std::size_t)sp.comps, 0.0f);
+        dp->values.insert(dp->values.end(), sp.values.begin(),
+                          sp.values.end());
+    }
+    for (std::size_t j = 0; j < dst->primvars.size(); ++j) {
+        MeshPrimvar& dp = dst->primvars[j];
+        const std::size_t want = (faceIdxBegin + corners) *
+                                 (std::size_t)dp.comps;
+        if (dp.values.size() < want) dp.values.resize(want, 0.0f);
+    }
 }
 
 // Core of ReadGeo::buildSceneMesh: build the merged / single-part mesh from

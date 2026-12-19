@@ -119,6 +119,9 @@ into their instancer's local frame).
   "uvLayers": [                // optional: extra named per-corner UV channels
     { "name": "UVL0_emissive", "uvs": {offset,count,type:"f32"} }
   ],
+  "primvars": [                // optional (helper 0.25.0): graph primvar channels
+    { "name": "ao", "comps": 1, "values": {offset,count,type:"f32"} }
+  ],
   "vertexColors": {offset,count,type:"f32"},  // per-corner r,g,b (optional)
   "hasVertexColors": false,
   "vertexColorsAreMaterial": false,
@@ -245,26 +248,47 @@ Deeper-UsdShade fields (native helper 0.6.0, optional):
   scalars derived from the texture's `scale`/`bias` RGB averages (`avg(scale)`,
   `-avg(bias)/avg(scale)`), and `displacementMethod = 2` (move + bump), matching
   Blender's USD importer; wrapS/wrapT are tokens applied to the image lookup.
-- `<slot>Graph` (helper 0.22.0) - normalized texture-expression DAG emitted for
-  `diffuse`, `roughness`, `metallic`, `opacity`, `emissive`, `normal`,
-  `specularTint` and `displacement` when the input is arithmetic over textures
-  or a multi-texture `Combine` (single-leaf/map-chain inputs keep the legacy
-  fields above; constant-only networks still fold into scalar/color fields).
-  Shape: `{ "nodes": [...], "root": <index> }`; nodes are topologically sorted
-  and reference earlier nodes.
-  - Every node has `type` (`tex`, `const`, `channel`, `combine`, `op`) and
-    `kind` (`float` or `color`).
+- `<slot>Graph` (helper 0.22.0, generalized 0.25.0) - normalized
+  expression DAG emitted for `diffuse`, `roughness`, `metallic`, `opacity`,
+  `emissive`, `normal`, `specularTint` and `displacement` when the input is an
+  expression over textures and/or primvar readers beyond a single direct
+  texture/primvar (single-leaf/map-chain inputs keep the legacy fields above;
+  constant-only networks still fold into scalar/color fields). Shape:
+  `{ "nodes": [...], "root": <index> }`; nodes are topologically sorted and
+  reference earlier nodes.
+  - Every node has `type` (`tex`, `primvar`, `const`, `channel`, `combine`,
+    `op`) and `kind` (`float` or `color`).
   - `tex`: `path`, optional `uvSet`, `uvTransform` (`[a,b,c,d,e,f]` as above),
     optional `uvLayer`, and optional nested `fx` (`scale[4]`, `bias[4]`,
     `wrapS`, `wrapT`, non-default fields only). The primary diffuse leaf keeps
     an empty `uvLayer` (it uses the mesh entry's standard `uvs`); every other
     leaf gets `UVL<matIdx>_<slot>_<ordinal>` and a corresponding `uvLayers[]`
     entry carrying its baked set+transform.
+  - `primvar` (helper 0.25.0): `name` of a `UsdPrimvarReader_float` (kind
+    `float`) or `UsdPrimvarReader_float3`/`geompropvalue` (kind `color`)
+    leaf. The mesh entry carries the per-corner values in `primvars[]`
+    (`name`, `comps` 1 or 3, `values` buffer ref); Cycles binds them as
+    `AttributeNode("usd_<name>")`.
   - `const`: `value` (number for `float`, 4-element array for `color`).
   - `channel`: `input` (node index) and `channel` (0..3).
   - `combine`: `inputs` = `[r, g, b]` node indices (color output).
-  - `op`: `op` (`multiply`, `add`, `subtract`, `divide`, `mix`) and `inputs`;
-    `mix` inputs are `[a, b, factor]`.
+  - `op` (helper 0.25.0 expands the vocabulary): `op` plus `inputs` in the
+    canonical order below; `mix` = `[a, b, factor]`, `multiply_add` =
+    `[a, b, c]` (`a*b+c`), `clamp`/`smoothstep` = `[x, low, high]`,
+    `remap` = `[x, inLow, inHigh, outLow, outHigh]`, `step` = `[x, edge]`,
+    unary = `[x]`, binary/vector ops = `[a, b]`.
+    - arithmetic: `multiply`, `add`, `subtract`, `divide`, `mix`,
+      `multiply_add`, `negate`, `invert`
+    - unary math: `abs`, `sqrt`, `exp`, `log`, `sin`, `cos`, `tan`, `asin`,
+      `acos`, `atan`, `floor`, `ceil`, `round`, `fract`, `trunc`, `sign`
+    - binary/ternary: `power`, `atan2`, `modulo`, `min`, `max`, `clamp`,
+      `saturate`, `step`, `smoothstep`, `remap`
+    - vector/color: `luminance`, `dot`, `cross`, `normalize`, `length`,
+      `distance` (`length`/`distance`/`dot`/`luminance` output `float`;
+      `normalize`/`cross` output `color`).
+    MaterialX `ND_*`, `UsdMath*` and `mx_*` node ids are tokenized to these
+    canonical names; constant-only new-function networks fold into scalar or
+    color material fields instead of emitting a graph.
   - When a graph owns `diffuse`/`emissive`/`displacement`, the helper sets the
     corresponding scalar fields neutral (`baseColor=[1,1,1]` or
     `emission=[1,1,1]`, `emissionStrength=1`; `displacementScale=1`,

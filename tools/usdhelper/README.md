@@ -254,8 +254,23 @@ The `--report` JSON records `curvePrims`, `curveControlPoints`,
   nodes with per-leaf FX and UV layers) on diffuse, roughness, metallic,
   opacity, emissive, normal, specularTint and displacement inputs; Cycles
   compiles the DAG into its shader graph. Schema: `NEUTRAL-ARCHIVE.md`
-  (`<slot>Graph`). General UsdPreviewSurface shader networks beyond these math
-  nodes remain unsupported.
+  (`<slot>Graph`).
+  Helper 0.25.0 generalizes those networks: expression graphs also resolve
+  function nodes (`clamp`/`saturate`, `min`/`max`, `abs`, `sqrt`, `power`,
+  `exp`, `log`, `sin`/`cos`/`tan`/`asin`/`acos`/`atan`/`atan2`,
+  `floor`/`ceil`/`round`/`fract`/`trunc`/`sign`/`modulo`,
+  `step`/`smoothstep`/`remap`, `invert`/`negate`, `multiply_add`, `mix`,
+  `luminance`, `dot`, `cross`, `normalize`, `length`/`magnitude`, `distance`),
+  `ND_constant_*`/`ND_convert_*`/`ND_swizzle_*` nodes, `UsdShadeNodeGraph`
+  outputs (including nested/interface paths) and `UsdPrimvarReader_float` /
+  `UsdPrimvarReader_float3` leaves (plus MaterialX `geompropvalue` /
+  `ND_image_*` texture aliases). Primvar leaves are emitted into
+  `meshes[].primvars[]` per face corner and bound by Cycles through
+  `AttributeNode("usd_<name>")`; constant-only networks using the new
+  functions still fold into scalar/color material fields. Per-leaf UV layers
+  and the primary-diffuse standard `uvs` rule are unchanged. Remaining:
+  procedural shader nodes (noise/voronoi/checker/etc.) and
+  viewport/Scanline file-texture sampling.
 - Authored normals (helper 0.12.0, animated/skinned 0.13.0, blend-shape
   offsets 0.14.0): `UsdGeomPointBased.normals` (`vertex`, `faceVarying`,
   `uniform`, `constant`) are emitted per face corner as `meshes[].normals`

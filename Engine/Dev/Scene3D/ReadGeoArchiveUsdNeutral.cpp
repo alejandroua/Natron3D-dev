@@ -1062,6 +1062,9 @@ parseUsdNeutralArchiveParts(const unsigned char* jsonData,
                                 n.wrapS = jstr(jf, "wrapS");
                                 n.wrapT = jstr(jf, "wrapT");
                             }
+                        } else if (type == "primvar") {
+                            n.type = MaterialTextureGraphNode::eNodePrimvar;
+                            n.name = jstr(jn, "name");
                         } else if (type == "const") {
                             n.type = MaterialTextureGraphNode::eNodeConst;
                             if (jn.contains("value") && jn["value"].is_array()) {
@@ -1144,6 +1147,21 @@ parseUsdNeutralArchiveParts(const unsigned char* jsonData,
                     layer.uvs = getF32(jl, "uvs", bin);
                     if (!layer.name.empty() && !layer.uvs.empty())
                         mesh->uvLayers.push_back(std::move(layer));
+                }
+            }
+            if (jmesh.contains("primvars") && jmesh["primvars"].is_array()) {
+                for (const json& jp : jmesh["primvars"]) {
+                    if (!jp.is_object()) continue;
+                    MeshPrimvar pv;
+                    pv.name = jstr(jp, "name");
+                    pv.comps = (int)jnum(jp, "comps", 1);
+                    if (pv.comps != 1 && pv.comps != 3) continue;
+                    pv.values = getF32(jp, "values", bin);
+                    if (pv.name.empty() ||
+                        pv.values.size() != mesh->faceIndices.size() *
+                                                 (std::size_t)pv.comps)
+                        continue;
+                    mesh->primvars.push_back(std::move(pv));
                 }
             }
             mesh->vertexColors = getF32(jmesh, "vertexColors", bin);

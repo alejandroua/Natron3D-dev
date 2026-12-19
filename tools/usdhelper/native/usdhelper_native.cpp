@@ -25,6 +25,8 @@
 #include "pxr/usd/usdShade/connectableAPI.h"
 #include "pxr/usd/usdShade/materialBindingAPI.h"
 #include "pxr/usd/usdShade/material.h"
+#include "pxr/usd/usdShade/nodeGraph.h"
+#include "pxr/usd/usdShade/output.h"
 #include "pxr/usd/usdShade/shader.h"
 #include "pxr/usd/usdShade/input.h"
 #include "pxr/usd/sdf/assetPath.h"
@@ -41,6 +43,7 @@
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -59,6 +62,7 @@
 #include <memory>
 #include <new>
 #include <mutex>
+#include <numeric>
 #include <set>
 #include <string>
 #include <thread>
@@ -76,6 +80,428 @@ PXR_NAMESPACE_USING_DIRECTIVE
 namespace {
 
 using json = nlohmann::json;
+
+// ---- shader-network operation vocabulary (helper 0.25.0) -------------------
+// A general UsdPreviewSurface shader network connects inputs through
+// MaterialX-style node definitions, DCC math nodes and UsdShade sources other
+// than UsdUVTexture. Node ids are tokenized (non-alphanumeric separators plus
+// camelCase boundaries), so ND_multiply_color3, UsdMathMultiply and
+// mx_mul_float all normalize to "multiply". This vocabulary is shared by the
+// constant folder and the texture/primvar expression resolver; the engine
+// compiles the same canonical op names.
+std::vector<std::string> shaderTokens(const std::string& id) {
+    std::vector<std::string> out;
+    std::string cur;
+    for (std::size_t i = 0; i < id.size(); ++i) {
+        const unsigned char ch = (unsigned char)id[i];
+        if (!std::isalnum(ch)) {
+            if (!cur.empty()) { out.push_back(cur); cur.clear(); }
+            continue;
+        }
+        if (!cur.empty() && std::isupper(ch)) {
+            const unsigned char prev = (unsigned char)id[i - 1];
+            if (std::islower(prev) || std::isdigit(prev)) {
+                out.push_back(cur);
+                cur.clear();
+            }
+        }
+        cur.push_back((char)std::tolower(ch));
+    }
+    if (!cur.empty()) out.push_back(cur);
+    return out;
+}
+
+inline bool shaderHasTok(const std::vector<std::string>& t, const char* s) {
+    for (const std::string& x : t)
+        if (x == s) return true;
+    return false;
+}
+
+inline bool shaderHasPair(const std::vector<std::string>& t, const char* a,
+                          const char* b) {
+    for (std::size_t i = 0; i + 1 < t.size(); ++i)
+        if (t[i] == a && t[i + 1] == b) return true;
+    return false;
+}
+
+std::string shaderOpFromId(const std::string& id) {
+    const std::vector<std::string> t = shaderTokens(id);
+    auto has = [&](const char* s) { return shaderHasTok(t, s); };
+    auto pair = [&](const char* a, const char* b) {
+        return shaderHasPair(t, a, b);
+    };
+    if (has("smoothstep")) return "smoothstep";
+    if (has("step")) return "step";
+    if (has("remap") || has("maprange") || pair("map", "range")) return "remap";
+    if (pair("multiply", "add") || has("multiplyadd") || has("mad") ||
+        has("madd"))
+        return "multiply_add";
+    if (has("multiply") || has("mul")) return "multiply";
+    if (has("divide") || has("div")) return "divide";
+    if (has("subtract") || has("sub")) return "subtract";
+    if (has("saturate")) return "saturate";
+    if (has("clamp")) return "clamp";
+    if (has("invert") || has("oneminus") || pair("one", "minus"))
+        return "invert";
+    if (has("mix") || has("lerp")) return "mix";
+    if (has("luminance") || has("rgb2bw") || pair("rgb", "bw") ||
+        pair("rgb", "tobw"))
+        return "luminance";
+    if (has("dotproduct") || pair("dot", "product") || has("dot")) return "dot";
+    if (has("crossproduct") || pair("cross", "product") || has("cross"))
+        return "cross";
+    if (has("normalize")) return "normalize";
+    if (has("magnitude") || has("length")) return "length";
+    if (has("distance")) return "distance";
+    if (has("absval") || has("absolute") || has("abs")) return "abs";
+    if (has("sqrt")) return "sqrt";
+    if (has("power") || has("pow")) return "power";
+    if (has("exponent") || has("exp")) return "exp";
+    if (has("logarithm") || has("log") || has("ln")) return "log";
+    if (has("floor")) return "floor";
+    if (has("ceil")) return "ceil";
+    if (has("round")) return "round";
+    if (has("fract") || has("fraction")) return "fract";
+    if (has("trunc") || has("truncate")) return "trunc";
+    if (has("sign")) return "sign";
+    if (has("modulo") || has("mod")) return "modulo";
+    if (has("arctan2") || has("atan2")) return "atan2";
+    if (has("arctan") || has("atan")) return "atan";
+    if (has("arcsine") || has("arcsin") || has("asin")) return "asin";
+    if (has("arccosine") || has("arccos") || has("acos")) return "acos";
+    if (has("sine") || has("sin")) return "sin";
+    if (has("cosine") || has("cos")) return "cos";
+    if (has("tangent") || has("tan")) return "tan";
+    if (has("minimum") || has("min")) return "min";
+    if (has("maximum") || has("max")) return "max";
+    if (has("negate") || has("neg")) return "negate";
+    if (has("add")) return "add";
+    return "";
+}
+
+bool shaderIdLooksColor(const std::string& id) {
+    const std::vector<std::string> t = shaderTokens(id);
+    for (const std::string& x : t) {
+        if (x == "color3" || x == "color4" || x == "color3f" ||
+            x == "color4f" || x == "vector3" || x == "vector4" ||
+            x == "vector3f" || x == "vector4f" || x == "point3" ||
+            x == "normal3" || x == "color" || x == "vector" || x == "rgb")
+            return true;
+    }
+    return false;
+}
+
+std::string shaderNormArg(const std::string& s) {
+    std::string n;
+    for (char c : s)
+        if (std::isalnum((unsigned char)c))
+            n.push_back((char)std::tolower((unsigned char)c));
+    return n;
+}
+
+// Canonical argument order for an operation, given the node's input base names
+// (already gathered). Returns indices into `names`; arguments the operation
+// does not need are omitted. Ordering follows the helper/engine contract:
+//   clamp: [x, low, high]   smoothstep: [x, low, high]
+//   remap: [x, inLow, inHigh, outLow, outHigh]   step: [x, edge]
+//   mix: [a, b, factor]     multiply_add: [a, b, c]
+// All other operations keep the operands sorted by base name (MaterialX
+// in1/in2/... order).
+std::vector<int> shaderOrderArgs(const std::string& op,
+                                 const std::vector<std::string>& names) {
+    std::vector<int> sorted(names.size());
+    std::iota(sorted.begin(), sorted.end(), 0);
+    std::stable_sort(sorted.begin(), sorted.end(), [&](int a, int b) {
+        return shaderNormArg(names[(std::size_t)a]) <
+               shaderNormArg(names[(std::size_t)b]);
+    });
+    std::vector<char> used(names.size(), 0);
+    auto take = [&](std::initializer_list<const char*> keys) -> int {
+        for (const char* k : keys) {
+            for (int i : sorted) {
+                if (used[(std::size_t)i]) continue;
+                if (shaderNormArg(names[(std::size_t)i]) == k) {
+                    used[(std::size_t)i] = 1;
+                    return i;
+                }
+            }
+        }
+        return -1;
+    };
+    auto rest = [&]() -> int {
+        for (int i : sorted) {
+            if (!used[(std::size_t)i]) {
+                used[(std::size_t)i] = 1;
+                return i;
+            }
+        }
+        return -1;
+    };
+    std::vector<int> out;
+    auto push = [&](int i) {
+        if (i >= 0) out.push_back(i);
+    };
+    if (op == "mix") {
+        int fac = take({"fac", "factor", "mix", "alpha", "t", "f"});
+        int a = rest();
+        int b = rest();
+        if (fac < 0) fac = rest();
+        push(a);
+        push(b);
+        push(fac);
+        return out;
+    }
+    if (op == "clamp" || op == "saturate") {
+        int x = take({"in", "in1", "value", "x", "src", "color", "col",
+                      "vector", "v", "a"});
+        if (x < 0) x = rest();
+        push(x);
+        if (op == "saturate") return out;
+        int lo = take({"low", "min", "minval", "minimum", "from", "lo",
+                       "lower", "in2"});
+        int hi = take({"high", "max", "maxval", "maximum", "to", "hi",
+                       "upper", "in3"});
+        if (lo < 0) lo = rest();
+        if (hi < 0) hi = rest();
+        push(lo);
+        push(hi);
+        return out;
+    }
+    if (op == "smoothstep") {
+        int x = take({"in", "in1", "value", "x", "src", "v"});
+        int lo = take({"low", "edge0", "edge", "min", "lo", "in2"});
+        int hi = take({"high", "edge1", "max", "hi", "upper", "in3"});
+        if (x < 0) x = rest();
+        if (lo < 0) lo = rest();
+        if (hi < 0) hi = rest();
+        push(x);
+        push(lo);
+        push(hi);
+        return out;
+    }
+    if (op == "remap") {
+        int x = take({"in", "in1", "value", "x", "src", "v"});
+        int il = take({"inlow", "frommin", "inmin", "low", "lo"});
+        int ih = take({"inhigh", "frommax", "inmax", "high", "hi"});
+        int ol = take({"outlow", "tomin", "outmin"});
+        int oh = take({"outhigh", "tomax", "outmax"});
+        if (x < 0) x = rest();
+        if (il < 0) il = rest();
+        if (ih < 0) ih = rest();
+        if (ol < 0) ol = rest();
+        if (oh < 0) oh = rest();
+        push(x);
+        push(il);
+        push(ih);
+        push(ol);
+        push(oh);
+        return out;
+    }
+    if (op == "step") {
+        int x = take({"in", "in1", "value", "x", "src", "v"});
+        int e = take({"edge", "edgevalue", "step"});
+        if (x < 0) x = rest();
+        if (e < 0) e = rest();
+        push(x);
+        push(e);
+        return out;
+    }
+    return sorted;
+}
+
+inline float shaderClampf(float x, float lo, float hi) {
+    if (lo > hi) std::swap(lo, hi);
+    return std::min(std::max(x, lo), hi);
+}
+
+// Evaluate a canonical operation on constant RGBA operands. Scalars are
+// expected replicated in all four components; color/vector operations work on
+// the RGB components. `isColor` selects vector semantics for the vector ops
+// (dot/length/normalize/...). Returns false for malformed argument lists.
+bool shaderApplyConstOp(const std::string& op, bool isColor,
+                        const std::vector<std::array<float, 4>>& a,
+                        float out[4]) {
+    out[0] = out[1] = out[2] = out[3] = 0.f;
+    const std::size_t n = a.size();
+    auto unary = [&](auto fn) -> bool {
+        if (n < 1) return false;
+        for (int c = 0; c < 4; ++c) out[c] = fn(a[0][(std::size_t)c]);
+        return true;
+    };
+    auto binary = [&](auto fn) -> bool {
+        if (n < 2) return false;
+        for (int c = 0; c < 4; ++c)
+            out[c] = fn(a[0][(std::size_t)c], a[1][(std::size_t)c]);
+        return true;
+    };
+    if (op == "multiply" || op == "add" || op == "subtract" ||
+        op == "divide" || op == "min" || op == "max") {
+        if (n < 2) return false;
+        for (int c = 0; c < 4; ++c) {
+            float v = a[0][(std::size_t)c];
+            for (std::size_t k = 1; k < n; ++k) {
+                const float x = a[k][(std::size_t)c];
+                if (op == "multiply") v *= x;
+                else if (op == "add") v += x;
+                else if (op == "subtract") v -= x;
+                else if (op == "divide") v = (std::abs(x) > 1e-20f) ? v / x : 0.f;
+                else if (op == "min") v = std::min(v, x);
+                else v = std::max(v, x);
+            }
+            out[c] = v;
+        }
+        return true;
+    }
+    if (op == "multiply_add") {
+        if (n < 3) return false;
+        for (int c = 0; c < 4; ++c)
+            out[c] = a[0][(std::size_t)c] * a[1][(std::size_t)c] +
+                     a[2][(std::size_t)c];
+        return true;
+    }
+    if (op == "mix") {
+        if (n < 3) return false;
+        for (int c = 0; c < 4; ++c) {
+            const float f = a[2][(std::size_t)c];
+            out[c] = a[0][(std::size_t)c] * (1.f - f) +
+                     a[1][(std::size_t)c] * f;
+        }
+        return true;
+    }
+    if (op == "clamp" || op == "saturate") {
+        if (n < 1) return false;
+        for (int c = 0; c < 4; ++c) {
+            float lo = 0.f, hi = 1.f;
+            if (op == "clamp") {
+                if (n >= 2) lo = a[1][(std::size_t)c];
+                if (n >= 3) hi = a[2][(std::size_t)c];
+            }
+            out[c] = shaderClampf(a[0][(std::size_t)c], lo, hi);
+        }
+        return true;
+    }
+    if (op == "smoothstep") {
+        if (n < 3) return false;
+        for (int c = 0; c < 4; ++c) {
+            const float x = a[0][(std::size_t)c];
+            const float lo = a[1][(std::size_t)c];
+            const float hi = a[2][(std::size_t)c];
+            float t = (std::abs(hi - lo) > 1e-20f) ? (x - lo) / (hi - lo)
+                                                   : (x >= hi ? 1.f : 0.f);
+            t = shaderClampf(t, 0.f, 1.f);
+            out[c] = t * t * (3.f - 2.f * t);
+        }
+        return true;
+    }
+    if (op == "remap") {
+        if (n < 5) return false;
+        for (int c = 0; c < 4; ++c) {
+            const float x = a[0][(std::size_t)c];
+            const float il = a[1][(std::size_t)c];
+            const float ih = a[2][(std::size_t)c];
+            const float ol = a[3][(std::size_t)c];
+            const float oh = a[4][(std::size_t)c];
+            float t = (std::abs(ih - il) > 1e-20f) ? (x - il) / (ih - il) : 0.f;
+            t = shaderClampf(t, 0.f, 1.f);
+            float v = ol + t * (oh - ol);
+            out[c] = shaderClampf(v, std::min(ol, oh), std::max(ol, oh));
+        }
+        return true;
+    }
+    if (op == "step") {
+        if (n < 2) return false;
+        for (int c = 0; c < 4; ++c)
+            out[c] = (a[0][(std::size_t)c] < a[1][(std::size_t)c]) ? 0.f : 1.f;
+        return true;
+    }
+    if (op == "invert") return unary([](float x) { return 1.f - x; });
+    if (op == "negate") return unary([](float x) { return -x; });
+    if (op == "abs") return unary([](float x) { return std::abs(x); });
+    if (op == "sqrt") return unary([](float x) { return std::sqrt(std::max(0.f, x)); });
+    if (op == "exp") return unary([](float x) { return std::exp(x); });
+    if (op == "log")
+        return unary([](float x) { return std::log(std::max(1e-20f, x)); });
+    if (op == "sin") return unary([](float x) { return std::sin(x); });
+    if (op == "cos") return unary([](float x) { return std::cos(x); });
+    if (op == "tan") return unary([](float x) { return std::tan(x); });
+    if (op == "asin") return unary([](float x) { return std::asin(std::min(1.f, std::max(-1.f, x))); });
+    if (op == "acos") return unary([](float x) { return std::acos(std::min(1.f, std::max(-1.f, x))); });
+    if (op == "atan") return unary([](float x) { return std::atan(x); });
+    if (op == "atan2") return binary([](float y, float x) { return std::atan2(y, x); });
+    if (op == "power")
+        return binary([](float x, float e) { return (x < 0.f) ? 0.f : std::pow(x, e); });
+    if (op == "floor") return unary([](float x) { return std::floor(x); });
+    if (op == "ceil") return unary([](float x) { return std::ceil(x); });
+    if (op == "round") return unary([](float x) { return std::floor(x + 0.5f); });
+    if (op == "fract") return unary([](float x) { return x - std::floor(x); });
+    if (op == "trunc") return unary([](float x) { return std::trunc(x); });
+    if (op == "sign") return unary([](float x) { return (x > 0.f) ? 1.f : (x < 0.f ? -1.f : 0.f); });
+    if (op == "modulo")
+        return binary([](float x, float y) {
+            if (std::abs(y) < 1e-20f) return 0.f;
+            return x - y * std::floor(x / y);
+        });
+    if (op == "luminance") {
+        if (n < 1) return false;
+        const float y = 0.2126729f * a[0][0] + 0.7151522f * a[0][1] +
+                        0.0721750f * a[0][2];
+        for (int c = 0; c < 4; ++c) out[c] = y;
+        return true;
+    }
+    if (op == "dot" || op == "distance" || op == "length" ||
+        op == "normalize" || op == "cross") {
+        if (op == "normalize" || op == "length") {
+            if (n < 1) return false;
+            if (!isColor) {
+                const float x = a[0][0];
+                const float v = (op == "length") ? std::abs(x)
+                                                 : ((x > 0.f) ? 1.f : (x < 0.f ? -1.f : 0.f));
+                for (int c = 0; c < 4; ++c) out[c] = v;
+                return true;
+            }
+            const float x = a[0][0], y = a[0][1], z = a[0][2];
+            const float len = std::sqrt(x * x + y * y + z * z);
+            if (op == "length") {
+                for (int c = 0; c < 4; ++c) out[c] = len;
+                return true;
+            }
+            out[0] = (len > 1e-20f) ? x / len : 0.f;
+            out[1] = (len > 1e-20f) ? y / len : 0.f;
+            out[2] = (len > 1e-20f) ? z / len : 0.f;
+            out[3] = 0.f;
+            return true;
+        }
+        if (n < 2) return false;
+        if (!isColor) {
+            const float x = a[0][0], y = a[1][0];
+            const float v = (op == "dot") ? x * y
+                            : (op == "distance") ? std::abs(x - y) : 0.f;
+            for (int c = 0; c < 4; ++c) out[c] = v;
+            return true;
+        }
+        const float ax = a[0][0], ay = a[0][1], az = a[0][2];
+        const float bx = a[1][0], by = a[1][1], bz = a[1][2];
+        if (op == "dot") {
+            const float v = ax * bx + ay * by + az * bz;
+            for (int c = 0; c < 4; ++c) out[c] = v;
+            return true;
+        }
+        if (op == "distance") {
+            const float dx = ax - bx, dy = ay - by, dz = az - bz;
+            const float v = std::sqrt(dx * dx + dy * dy + dz * dz);
+            for (int c = 0; c < 4; ++c) out[c] = v;
+            return true;
+        }
+        if (op == "cross") {
+            out[0] = ay * bz - az * by;
+            out[1] = az * bx - ax * bz;
+            out[2] = ax * by - ay * bx;
+            out[3] = 0.f;
+            return true;
+        }
+    }
+    return false;
+}
 
 // ---- pooled allocator for large transient buffers --------------------------
 // Worker threads convert meshes concurrently. Handing megabyte-sized scratch
@@ -1250,14 +1676,41 @@ struct Emitter {
                 UsdShadeAttributeType sourceType;
                 return in.GetConnectedSource(&source, &sourceName, &sourceType);
             };
+            // Resolve a connection to the producing shader, following
+            // UsdShadeNodeGraph outputs / interface inputs (nested networks).
             auto connectedShader = [&](UsdShadeInput in, UsdShadeShader& src, TfToken& outName) -> bool {
                 if (!in) return false;
                 UsdShadeConnectableAPI source;
                 UsdShadeAttributeType sourceType;
                 if (!in.GetConnectedSource(&source, &outName, &sourceType)) return false;
-                if (!source) return false;
-                src = UsdShadeShader(source.GetPrim());
-                return (bool)src;
+                for (int hop = 0; hop < 12 && source; ++hop) {
+                    UsdPrim sp = source.GetPrim();
+                    if (!sp) return false;
+                    if (sp.IsA<UsdShadeNodeGraph>()) {
+                        UsdShadeNodeGraph ng(sp);
+                        UsdShadeConnectableAPI next;
+                        TfToken nextName;
+                        UsdShadeAttributeType nextType;
+                        bool ok = false;
+                        if (sourceType == UsdShadeAttributeType::Output) {
+                            UsdShadeOutput o = ng.GetOutput(outName);
+                            ok = o && o.GetConnectedSource(&next, &nextName,
+                                                           &nextType);
+                        } else if (sourceType == UsdShadeAttributeType::Input) {
+                            UsdShadeInput i = ng.GetInput(outName);
+                            ok = i && i.GetConnectedSource(&next, &nextName,
+                                                           &nextType);
+                        }
+                        if (!ok) return false;
+                        source = next;
+                        outName = nextName;
+                        sourceType = nextType;
+                        continue;
+                    }
+                    src = UsdShadeShader(sp);
+                    return (bool)src;
+                }
+                return false;
             };
             auto lowerCopy = [](std::string s) {
                 for (char& c : s)
@@ -1272,16 +1725,16 @@ struct Emitter {
                 for (char c : raw)
                     n.push_back((char)std::tolower((unsigned char)c));
                 if (n == "r" || n == "red" || n == "outr" || n == "out_r" ||
-                    n == "x" || n == "in1" || n == "inr")
+                    n == "outx" || n == "x" || n == "in1" || n == "inr")
                     return 0;
                 if (n == "g" || n == "green" || n == "outg" || n == "out_g" ||
-                    n == "y" || n == "in2" || n == "ing")
+                    n == "outy" || n == "y" || n == "in2" || n == "ing")
                     return 1;
                 if (n == "b" || n == "blue" || n == "outb" || n == "out_b" ||
-                    n == "z" || n == "in3" || n == "inb")
+                    n == "outz" || n == "z" || n == "in3" || n == "inb")
                     return 2;
                 if (n == "a" || n == "alpha" || n == "outa" || n == "out_a" ||
-                    n == "w" || n == "in4" || n == "ina")
+                    n == "outw" || n == "w" || n == "in4" || n == "ina")
                     return 3;
                 return -1;
             };
@@ -1308,13 +1761,28 @@ struct Emitter {
                 }
                 return false;
             };
-            // Constant-only shader graph folding (helper 0.20.0): common
-            // arithmetic nodes with no texture/primvar dependency are reduced
-            // to a constant RGBA value so they can feed UsdPreviewSurface
-            // inputs even when authored as a node network.
+            auto readStringInput = [&](UsdShadeInput vi, std::string& out) -> bool {
+                if (!vi) return false;
+                VtValue vv;
+                if (!vi.Get(&vv, tc)) return false;
+                if (vv.IsHolding<std::string>()) {
+                    out = vv.UncheckedGet<std::string>();
+                    return true;
+                }
+                if (vv.IsHolding<TfToken>()) {
+                    out = vv.UncheckedGet<TfToken>().GetString();
+                    return true;
+                }
+                return false;
+            };
+            // Constant-only shader graph folding (helper 0.20.0, generalized
+            // in 0.25.0): any network whose leaves are constants (arithmetic,
+            // unary/binary functions, vector ops, separate/combine, constant
+            // and conversion nodes) is reduced to a constant RGBA value so it
+            // can feed UsdPreviewSurface inputs as a plain scalar/color.
             std::function<bool(UsdShadeInput, float[4], int)> evalConst;
             evalConst = [&](UsdShadeInput in, float out[4], int depth) -> bool {
-                if (!in || depth > 16) return false;
+                if (!in || depth > 24) return false;
                 UsdShadeShader src;
                 TfToken outName;
                 if (!connectedShader(in, src, outName)) {
@@ -1323,7 +1791,102 @@ struct Emitter {
                 }
                 TfToken id;
                 if (!src.GetIdAttr().Get(&id)) return false;
-                const std::string idl = lowerCopy(id.GetString());
+                const std::string rawId = id.GetString();
+                const std::string idl = lowerCopy(rawId);
+                const std::vector<std::string> toks = shaderTokens(rawId);
+                if (idl.find("primvarreader") != std::string::npos ||
+                    idl.find("geompropvalue") != std::string::npos ||
+                    shaderHasTok(toks, "texcoord"))
+                    return false;
+                if (shaderHasTok(toks, "constant")) {
+                    const float zero[4] = {0.f, 0.f, 0.f, 0.f};
+                    float v[4];
+                    if (!readVec4(src.GetInput(TfToken("value")), zero, v))
+                        return false;
+                    for (int c = 0; c < 4; ++c) out[c] = v[c];
+                    return true;
+                }
+                if (shaderHasTok(toks, "convert")) {
+                    UsdShadeInput ci = src.GetInput(TfToken("in"));
+                    if (!ci) ci = src.GetInput(TfToken("in1"));
+                    if (!ci) return false;
+                    if (hasConnection(ci)) return evalConst(ci, out, depth + 1);
+                    const float zero[4] = {0.f, 0.f, 0.f, 0.f};
+                    return readVec4(ci, zero, out);
+                }
+                if (shaderHasTok(toks, "swizzle")) {
+                    UsdShadeInput si = src.GetInput(TfToken("in"));
+                    if (!si) si = src.GetInput(TfToken("in1"));
+                    if (!si) return false;
+                    float v[4];
+                    if (hasConnection(si)) {
+                        if (!evalConst(si, v, depth + 1)) return false;
+                    } else {
+                        const float zero[4] = {0.f, 0.f, 0.f, 0.f};
+                        if (!readVec4(si, zero, v)) return false;
+                    }
+                    std::string sw;
+                    if (!readStringInput(src.GetInput(TfToken("swizzle")), sw))
+                        readStringInput(src.GetInput(TfToken("channels")), sw);
+                    std::vector<int> chs;
+                    for (char c : sw) {
+                        const int k = componentIndex(std::string(1, c));
+                        if (k >= 0 && k < 4) chs.push_back(k);
+                    }
+                    if (chs.empty()) {
+                        for (int c = 0; c < 4; ++c) out[c] = v[c];
+                        return true;
+                    }
+                    if (chs.size() == 1) {
+                        for (int c = 0; c < 4; ++c) out[c] = v[chs[0]];
+                        return true;
+                    }
+                    for (int c = 0; c < 4; ++c)
+                        out[c] = (c < (int)chs.size()) ? v[chs[(std::size_t)c]]
+                                                      : (c == 3 ? 1.f : 0.f);
+                    return true;
+                }
+                if (shaderHasTok(toks, "separate")) {
+                    UsdShadeInput si = src.GetInput(TfToken("in"));
+                    if (!si) si = src.GetInput(TfToken("in1"));
+                    if (!si) si = src.GetInput(TfToken("color"));
+                    if (!si) si = src.GetInput(TfToken("vector"));
+                    if (!si) {
+                        for (UsdShadeInput ci : src.GetInputs())
+                            if (hasConnection(ci)) { si = ci; break; }
+                    }
+                    float v[4];
+                    if (!si || !evalConst(si, v, depth + 1)) return false;
+                    const int k = componentIndex(outName.GetString());
+                    const float s = (k >= 0 && k < 4) ? v[k] : v[0];
+                    for (int c = 0; c < 4; ++c) out[c] = s;
+                    return k >= 0;
+                }
+                if (shaderHasTok(toks, "combine")) {
+                    float r[4] = {0.f, 0.f, 0.f, 0.f};
+                    float g[4] = {0.f, 0.f, 0.f, 0.f};
+                    float b[4] = {0.f, 0.f, 0.f, 0.f};
+                    for (UsdShadeInput ci : src.GetInputs()) {
+                        const int k =
+                            componentIndex(ci.GetBaseName().GetString());
+                        if (k < 0 || k > 2) continue;
+                        float v[4];
+                        if (hasConnection(ci)) {
+                            if (!evalConst(ci, v, depth + 1)) return false;
+                        } else {
+                            const float zero[4] = {0.f, 0.f, 0.f, 0.f};
+                            if (!readVec4(ci, zero, v)) continue;
+                        }
+                        if (k == 0) std::memcpy(r, v, sizeof(r));
+                        else if (k == 1) std::memcpy(g, v, sizeof(g));
+                        else std::memcpy(b, v, sizeof(b));
+                    }
+                    out[0] = r[0]; out[1] = g[0]; out[2] = b[0]; out[3] = 1.f;
+                    return true;
+                }
+                const std::string op = shaderOpFromId(rawId);
+                if (op.empty()) return false;
+                const bool isColor = shaderIdLooksColor(rawId);
                 struct Operand {
                     std::string name;
                     float v[4];
@@ -1331,79 +1894,40 @@ struct Emitter {
                 std::vector<Operand> ops;
                 for (UsdShadeInput ci : src.GetInputs()) {
                     float v[4] = {0.f, 0.f, 0.f, 0.f};
-                    const bool conn = hasConnection(ci);
-                    if (conn) {
+                    if (hasConnection(ci)) {
                         if (!evalConst(ci, v, depth + 1)) return false;
                     } else {
                         const float zero[4] = {0.f, 0.f, 0.f, 0.f};
                         if (!readVec4(ci, zero, v)) return false;
                     }
-                    Operand op;
-                    op.name = lowerCopy(ci.GetBaseName().GetString());
-                    for (int c = 0; c < 4; ++c) op.v[c] = v[c];
-                    ops.push_back(op);
+                    Operand o;
+                    o.name = ci.GetBaseName().GetString();
+                    for (int c = 0; c < 4; ++c) o.v[c] = v[c];
+                    ops.push_back(o);
                 }
-                if (ops.size() < 2) return false;
-                std::sort(ops.begin(), ops.end(),
-                          [](const Operand& a, const Operand& b) {
-                              return a.name < b.name;
-                          });
-                if (idl.find("multiply") != std::string::npos) {
-                    for (int c = 0; c < 4; ++c) out[c] = 1.f;
-                    for (const Operand& o : ops)
-                        for (int c = 0; c < 4; ++c) out[c] *= o.v[c];
-                    return true;
+                if (ops.empty()) return false;
+                std::vector<std::string> names;
+                for (const Operand& o : ops) names.push_back(o.name);
+                const std::vector<int> order = shaderOrderArgs(op, names);
+                std::vector<std::array<float, 4>> args;
+                for (int idx : order) {
+                    if (idx < 0 || idx >= (int)ops.size()) continue;
+                    std::array<float, 4> av = {ops[(std::size_t)idx].v[0],
+                                               ops[(std::size_t)idx].v[1],
+                                               ops[(std::size_t)idx].v[2],
+                                               ops[(std::size_t)idx].v[3]};
+                    args.push_back(av);
                 }
-                if (idl.find("divide") != std::string::npos) {
-                    for (int c = 0; c < 4; ++c) out[c] = ops[0].v[c];
-                    for (std::size_t k = 1; k < ops.size(); ++k)
-                        for (int c = 0; c < 4; ++c) {
-                            if (std::abs(ops[k].v[c]) < 1e-20f) return false;
-                            out[c] /= ops[k].v[c];
-                        }
-                    return true;
-                }
-                if (idl.find("subtract") != std::string::npos ||
-                    idl.find("sub_") != std::string::npos) {
-                    for (int c = 0; c < 4; ++c) out[c] = ops[0].v[c];
-                    for (std::size_t k = 1; k < ops.size(); ++k)
-                        for (int c = 0; c < 4; ++c) out[c] -= ops[k].v[c];
-                    return true;
-                }
-                if (idl.find("add") != std::string::npos) {
-                    for (int c = 0; c < 4; ++c) out[c] = 0.f;
-                    for (const Operand& o : ops)
-                        for (int c = 0; c < 4; ++c) out[c] += o.v[c];
-                    return true;
-                }
-                if (idl.find("mix") != std::string::npos ||
-                    idl.find("lerp") != std::string::npos) {
-                    if (ops.size() < 3) return false;
-                    int facIdx = -1;
-                    for (std::size_t k = 0; k < ops.size(); ++k) {
-                        if (ops[k].name.find("fac") != std::string::npos ||
-                            ops[k].name == "mix" || ops[k].name == "alpha" ||
-                            ops[k].name == "t") {
-                            facIdx = (int)k;
-                            break;
-                        }
+                if (op == "clamp" && (args.size() == 1 || args.size() == 2)) {
+                    if (args.size() == 1) {
+                        std::array<float, 4> z{};
+                        args.push_back(z);
                     }
-                    if (facIdx < 0) facIdx = (int)ops.size() - 1;
-                    int aIdx = -1, bIdx = -1;
-                    for (std::size_t k = 0; k < ops.size(); ++k) {
-                        if ((int)k == facIdx) continue;
-                        if (aIdx < 0) aIdx = (int)k;
-                        else if (bIdx < 0) bIdx = (int)k;
-                    }
-                    if (aIdx < 0 || bIdx < 0) return false;
-                    for (int c = 0; c < 4; ++c) {
-                        const float f = ops[(std::size_t)facIdx].v[c];
-                        out[c] = ops[(std::size_t)aIdx].v[c] * (1.f - f) +
-                                 ops[(std::size_t)bIdx].v[c] * f;
-                    }
-                    return true;
+                    std::array<float, 4> one;
+                    one.fill(1.f);
+                    args.push_back(one);
                 }
-                return false;
+                return shaderApplyConstOp(op, isColor, args, out);
             };
             auto constVec = [&](UsdShadeInput in, float out[3], int depth = 0) -> bool {
                 float v[4] = {0.f, 0.f, 0.f, 0.f};
@@ -1426,9 +1950,10 @@ struct Emitter {
             // layers are assigned after all material inputs are parsed.
             enum { kExprFloat = 1, kExprColor = 2 };
             struct ExprNode {
-                std::string type;  // tex | const | channel | combine | op
+                std::string type;  // tex | primvar | const | channel | combine | op
                 int kind = kExprColor;
                 std::string path;
+                std::string name;  // primvar leaf name
                 std::string uvSet;
                 bool hasUvXf = false;
                 float uvXf[6] = {1.f, 0.f, 0.f, 0.f, 1.f, 0.f};
@@ -1491,7 +2016,9 @@ struct Emitter {
                     json o = json::object();
                     o["type"] = n.type;
                     o["kind"] = (n.kind == kExprFloat) ? "float" : "color";
-                    if (n.type == "tex") {
+                    if (n.type == "primvar") {
+                        o["name"] = n.name;
+                    } else if (n.type == "tex") {
                         o["path"] = n.path;
                         if (!n.uvSet.empty()) o["uvSet"] = n.uvSet;
                         if (n.hasUvXf)
@@ -1556,27 +2083,25 @@ struct Emitter {
                 }
                 return g.add(n);
             };
-            auto graphOpFromId = [](const std::string& idl) -> std::string {
-                if (idl.find("multiply") != std::string::npos ||
-                    idl.find("mul_") != std::string::npos)
-                    return "multiply";
-                if (idl.find("divide") != std::string::npos ||
-                    idl.find("div_") != std::string::npos)
-                    return "divide";
-                if (idl.find("subtract") != std::string::npos ||
-                    idl.find("sub_") != std::string::npos)
-                    return "subtract";
-                if (idl.find("add") != std::string::npos)
-                    return "add";
-                if (idl.find("mix") != std::string::npos ||
-                    idl.find("lerp") != std::string::npos)
-                    return "mix";
-                return std::string();
+            auto tokenComps = [](const std::vector<std::string>& t) -> int {
+                for (const std::string& x : t) {
+                    if (x == "float2" || x == "color2" || x == "vector2" ||
+                        x == "half2")
+                        return 2;
+                    if (x == "float3" || x == "color3" || x == "color3f" ||
+                        x == "vector3" || x == "vector3f" || x == "point3" ||
+                        x == "normal3" || x == "point3f" || x == "normal3f")
+                        return 3;
+                    if (x == "float4" || x == "color4" || x == "color4f" ||
+                        x == "vector4" || x == "vector4f")
+                        return 4;
+                }
+                return 1;
             };
             std::function<int(UsdShadeInput, ExprGraph&, int, int)> resolveExpr;
             resolveExpr = [&](UsdShadeInput in, ExprGraph& g, int want,
                               int depth) -> int {
-                if (!in || depth > 24) return -1;
+                if (!in || depth > 32) return -1;
                 UsdShadeShader src;
                 TfToken outName;
                 if (!connectedShader(in, src, outName)) {
@@ -1588,9 +2113,17 @@ struct Emitter {
                 }
                 TfToken id;
                 if (!src.GetIdAttr().Get(&id)) return -1;
+                const std::string rawId = id.GetString();
+                const std::string idl = lowerCopy(rawId);
+                const std::vector<std::string> toks = shaderTokens(rawId);
                 const std::string n = outName.GetString();
-                if (id == TfToken("UsdUVTexture")) {
-                    UsdShadeInput file = src.GetInput(TfToken("file"));
+                UsdShadeInput fileInput = src.GetInput(TfToken("file"));
+                const bool isTextureNode =
+                    id == TfToken("UsdUVTexture") ||
+                    ((idl.find("image") != std::string::npos ||
+                      shaderHasTok(toks, "texture")) && (bool)fileInput);
+                if (isTextureNode) {
+                    UsdShadeInput file = fileInput;
                     if (!file) return -1;
                     VtValue v;
                     if (!file.Get(&v, tc) || !v.IsHolding<SdfAssetPath>())
@@ -1604,22 +2137,23 @@ struct Emitter {
                     tn.type = "tex";
                     tn.kind = kExprColor;
                     tn.path = path;
-                    // Resolve the st chain (PrimvarReader_float2 + optional
-                    // UsdTransform2d), same rules as the legacy resolver.
+                    // Resolve the st chain (PrimvarReader_float2 / texcoord +
+                    // optional UsdTransform2d), same rules as the legacy
+                    // resolver; NodeGraph indirection is followed too.
                     double xf[6] = {1, 0, 0, 0, 1, 0};
                     bool hasXf = false;
                     std::string set;
                     UsdShadeInput stIn = src.GetInput(TfToken("st"));
-                    UsdShadeConnectableAPI cs;
-                    TfToken cn;
-                    UsdShadeAttributeType ct;
-                    bool haveSrc = stIn &&
-                        stIn.GetConnectedSource(&cs, &cn, &ct) && (bool)cs;
-                    for (int hop = 0; hop < 4 && haveSrc; ++hop) {
-                        UsdShadeShader node(cs.GetPrim());
-                        if (!node) break;
+                    if (!stIn) stIn = src.GetInput(TfToken("texcoord"));
+                    if (!stIn) stIn = src.GetInput(TfToken("uv"));
+                    UsdShadeShader node;
+                    TfToken nOut;
+                    bool haveSrc = connectedShader(stIn, node, nOut);
+                    for (int hop = 0; hop < 6 && haveSrc; ++hop) {
                         TfToken nid;
                         if (!node.GetIdAttr().Get(&nid)) break;
+                        const std::string nRaw = nid.GetString();
+                        const std::string nLow = lowerCopy(nRaw);
                         if (nid == TfToken("UsdTransform2d")) {
                             double rot = 0.0;
                             GfVec2f sc(1.0f, 1.0f);
@@ -1644,19 +2178,19 @@ struct Emitter {
                             xf[5] = (double)tr[1];
                             hasXf = true;
                             UsdShadeInput inner = node.GetInput(TfToken("in"));
-                            haveSrc = inner &&
-                                inner.GetConnectedSource(&cs, &cn, &ct) && (bool)cs;
+                            haveSrc = inner && connectedShader(inner, node, nOut);
                             continue;
                         }
-                        if (nid == TfToken("UsdPrimvarReader_float2")) {
-                            UsdShadeInput vi = node.GetInput(TfToken("varname"));
-                            VtValue vv;
-                            if (vi && vi.Get(&vv, tc)) {
-                                if (vv.IsHolding<std::string>())
-                                    set = vv.UncheckedGet<std::string>();
-                                else if (vv.IsHolding<TfToken>())
-                                    set = vv.UncheckedGet<TfToken>().GetString();
-                            }
+                        if (nLow.find("primvarreader") != std::string::npos) {
+                            std::string vn;
+                            if (readStringInput(node.GetInput(TfToken("varname")), vn) &&
+                                !vn.empty())
+                                set = vn;
+                        } else if (shaderHasTok(shaderTokens(nRaw), "texcoord")) {
+                            std::string vn;
+                            if (readStringInput(node.GetInput(TfToken("varname")), vn) &&
+                                !vn.empty())
+                                set = vn;
                         }
                         break;
                     }
@@ -1673,28 +2207,32 @@ struct Emitter {
                     auto readWrap = [&](const char* name) -> std::string {
                         UsdShadeInput wi = src.GetInput(TfToken(name));
                         if (!wi) return std::string();
-                        VtValue vv;
-                        if (!wi.Get(&vv, tc)) return std::string();
                         std::string w;
-                        if (vv.IsHolding<TfToken>())
-                            w = vv.UncheckedGet<TfToken>().GetString();
-                        else if (vv.IsHolding<std::string>())
-                            w = vv.UncheckedGet<std::string>();
-                        else
-                            return std::string();
+                        if (!readStringInput(wi, w)) return std::string();
                         w = lowerCopy(w);
-                        if (w == "repeat" || w == "useMetadata" || w.empty())
+                        if (w == "repeat" || w == "useMetadata" || w.empty() ||
+                            w == "periodic")
                             return std::string();
+                        if (w == "constant") return "black";
                         return w;
                     };
                     tn.wrapS = readWrap("wrapS");
+                    if (tn.wrapS.empty()) tn.wrapS = readWrap("uaddressmode");
                     tn.wrapT = readWrap("wrapT");
+                    if (tn.wrapT.empty()) tn.wrapT = readWrap("vaddressmode");
                     const int ti = g.add(tn);
                     const std::string nl = lowerCopy(n);
                     int ch = -1;
+                    const bool floatImage =
+                        shaderHasTok(toks, "float") &&
+                        !shaderIdLooksColor(rawId);
                     if (nl != "rgb" && nl != "rgba" && nl != "out" &&
-                        nl != "color" && nl != "vector")
+                        nl != "color" && nl != "vector") {
                         ch = componentIndex(n);
+                        if (ch < 0 && floatImage) ch = 0;
+                    } else if (nl == "out" && floatImage) {
+                        ch = 0;
+                    }
                     if (ch >= 0 && ch < 4) {
                         ExprNode cn;
                         cn.type = "channel";
@@ -1705,7 +2243,41 @@ struct Emitter {
                     }
                     return ti;
                 }
-                const std::string idl = lowerCopy(id.GetString());
+                const bool isPrimvarNode =
+                    idl.find("primvarreader") != std::string::npos ||
+                    idl.find("geompropvalue") != std::string::npos ||
+                    shaderHasTok(toks, "vertexcolor");
+                if (isPrimvarNode) {
+                    std::string varName;
+                    if (!readStringInput(src.GetInput(TfToken("varname")), varName))
+                        readStringInput(src.GetInput(TfToken("geomprop")), varName);
+                    if (varName.empty() && shaderHasTok(toks, "vertexcolor"))
+                        varName = "displayColor";
+                    if (varName.empty()) return -1;
+                    const int comps = tokenComps(toks);
+                    if (comps != 1 && comps != 3) return -1;
+                    ExprNode pn;
+                    pn.type = "primvar";
+                    pn.kind = (comps == 1) ? kExprFloat : kExprColor;
+                    pn.name = varName;
+                    return g.add(pn);
+                }
+                if (shaderHasTok(toks, "constant")) {
+                    float v[4] = {0.f, 0.f, 0.f, 0.f};
+                    UsdShadeInput vi = src.GetInput(TfToken("value"));
+                    const float zero4[4] = {0.f, 0.f, 0.f, 0.f};
+                    if (!vi || !readVec4(vi, zero4, v)) return -1;
+                    int k = (want != 0) ? want
+                            : (shaderIdLooksColor(rawId) ? kExprColor
+                                                         : kExprFloat);
+                    return g.addConst(v, k);
+                }
+                if (shaderHasTok(toks, "convert")) {
+                    UsdShadeInput ci = src.GetInput(TfToken("in"));
+                    if (!ci) ci = src.GetInput(TfToken("in1"));
+                    if (!ci) return -1;
+                    return resolveExpr(ci, g, want, depth + 1);
+                }
                 if (idl.find("separate") != std::string::npos) {
                     UsdShadeInput si = src.GetInput(TfToken("in"));
                     if (!si) si = src.GetInput(TfToken("in1"));
@@ -1728,6 +2300,50 @@ struct Emitter {
                     cn.channel = k;
                     cn.inputs.push_back(sub);
                     return g.add(cn);
+                }
+                if (shaderHasTok(toks, "swizzle")) {
+                    UsdShadeInput si = src.GetInput(TfToken("in"));
+                    if (!si) si = src.GetInput(TfToken("in1"));
+                    const int sub = resolveExpr(si, g, kExprColor, depth + 1);
+                    if (sub < 0) return -1;
+                    std::string sw;
+                    readStringInput(src.GetInput(TfToken("swizzle")), sw);
+                    if (sw.empty())
+                        readStringInput(src.GetInput(TfToken("channels")), sw);
+                    std::vector<int> chs;
+                    for (char c : sw) {
+                        const int k = componentIndex(std::string(1, c));
+                        if (k >= 0 && k < 4) chs.push_back(k);
+                    }
+                    if (chs.size() == 1) {
+                        ExprNode cn;
+                        cn.type = "channel";
+                        cn.kind = kExprFloat;
+                        cn.channel = chs[0];
+                        cn.inputs.push_back(sub);
+                        return g.add(cn);
+                    }
+                    if (chs.empty()) return sub;
+                    ExprNode cb;
+                    cb.type = "combine";
+                    cb.kind = kExprColor;
+                    for (int k = 0; k < 3; ++k) {
+                        const int srcCh = (k < (int)chs.size()) ? chs[(std::size_t)k] : -1;
+                        int e = -1;
+                        if (srcCh >= 0) {
+                            ExprNode cn;
+                            cn.type = "channel";
+                            cn.kind = kExprFloat;
+                            cn.channel = srcCh;
+                            cn.inputs.push_back(sub);
+                            e = g.add(cn);
+                        } else {
+                            const float z[4] = {0.f, 0.f, 0.f, 0.f};
+                            e = g.addConst(z, kExprFloat);
+                        }
+                        cb.inputs.push_back(e);
+                    }
+                    return g.add(cb);
                 }
                 if (idl.find("combine") != std::string::npos) {
                     UsdShadeInput comp[3];
@@ -1760,25 +2376,38 @@ struct Emitter {
                     }
                     return g.add(cn);
                 }
-                const std::string op = graphOpFromId(idl);
+                std::string op = shaderOpFromId(rawId);
                 if (op.empty()) return -1;
+                const bool idColor = shaderIdLooksColor(rawId);
+                const bool floatVariant = shaderHasTok(toks, "float") ||
+                                          shaderHasTok(toks, "float1");
                 int outKind = want;
-                if (outKind == 0) {
-                    outKind = (idl.find("float") != std::string::npos)
-                                  ? kExprFloat : kExprColor;
-                }
+                if (op == "luminance" || op == "dot" || op == "length" ||
+                    op == "distance")
+                    outKind = kExprFloat;
+                else if (op == "normalize" || op == "cross")
+                    outKind = idColor ? kExprColor : kExprFloat;
+                else if (outKind == 0)
+                    outKind = (idColor || !floatVariant) ? kExprColor
+                                                         : kExprFloat;
+                int opInKind = outKind;
+                if (op == "luminance" || op == "dot" || op == "length" ||
+                    op == "distance" || op == "normalize" || op == "cross")
+                    opInKind = (idColor || !floatVariant) ? kExprColor
+                                                          : kExprFloat;
+                if (op == "saturate") op = "clamp";
                 struct GOperand { std::string name; int expr; };
                 std::vector<GOperand> ops;
                 const float zero4[4] = {0.f, 0.f, 0.f, 0.f};
                 for (UsdShadeInput ci : src.GetInputs()) {
-                    const std::string nm =
-                        lowerCopy(ci.GetBaseName().GetString());
+                    const std::string nm = ci.GetBaseName().GetString();
+                    const std::string nml = lowerCopy(nm);
                     const bool isFactor =
-                        nm.find("fac") != std::string::npos ||
-                        nm == "mix" || nm == "alpha" || nm == "t" ||
-                        nm == "factor" || nm == "f";
-                    const int opWant =
-                        (op == "mix" && isFactor) ? kExprFloat : outKind;
+                        nml.find("fac") != std::string::npos ||
+                        nml == "mix" || nml == "alpha" || nml == "t" ||
+                        nml == "factor" || nml == "f";
+                    int opWant = opInKind;
+                    if (op == "mix" && isFactor) opWant = kExprFloat;
                     int e = -1;
                     if (hasConnection(ci)) {
                         e = resolveExpr(ci, g, opWant, depth + 1);
@@ -1793,33 +2422,47 @@ struct Emitter {
                     go.expr = e;
                     ops.push_back(go);
                 }
-                if (ops.size() < 2) return -1;
-                std::sort(ops.begin(), ops.end(),
-                          [](const GOperand& a, const GOperand& b) {
-                              return a.name < b.name;
-                          });
+                std::vector<std::string> names;
+                for (const GOperand& o : ops) names.push_back(o.name);
+                const std::vector<int> order = shaderOrderArgs(op, names);
+                std::vector<int> ins;
+                for (int idx : order) {
+                    if (idx >= 0 && idx < (int)ops.size())
+                        ins.push_back(ops[(std::size_t)idx].expr);
+                }
+                // Optional bounds fall back to the MaterialX defaults
+                // (clamp/saturate: 0..1).
+                auto addDef = [&](float value) {
+                    const float v4[4] = {value, value, value, value};
+                    ins.push_back(g.addConst(v4, outKind));
+                };
+                if (op == "clamp") {
+                    if (ins.empty()) return -1;
+                    if (ins.size() < 2) addDef(0.f);
+                    if (ins.size() < 3) addDef(1.f);
+                    if (ins.size() > 3) ins.resize(3);
+                }
+                if (op == "smoothstep" || op == "remap" || op == "mix" ||
+                    op == "multiply_add") {
+                    const std::size_t need = (op == "mix" || op == "multiply_add")
+                                                 ? 3 : (op == "remap" ? 5 : 3);
+                    if (ins.size() < need) return -1;
+                }
+                if (ins.empty()) return -1;
+                if ((op == "luminance" || op == "normalize" || op == "abs" ||
+                     op == "sqrt" || op == "exp" || op == "log" ||
+                     op == "sin" || op == "cos" || op == "tan" ||
+                     op == "asin" || op == "acos" || op == "atan" ||
+                     op == "floor" || op == "ceil" || op == "round" ||
+                     op == "fract" || op == "trunc" || op == "sign" ||
+                     op == "invert" || op == "negate" || op == "length") &&
+                    ins.size() != 1)
+                    return -1;
                 ExprNode on;
                 on.type = "op";
                 on.kind = outKind;
                 on.op = op;
-                if (op == "mix") {
-                    int fac = -1;
-                    std::vector<int> ab;
-                    for (const GOperand& o : ops) {
-                        const bool isFactor =
-                            o.name.find("fac") != std::string::npos ||
-                            o.name == "mix" || o.name == "alpha" ||
-                            o.name == "t" || o.name == "factor" ||
-                            o.name == "f";
-                        if (isFactor && fac < 0) fac = o.expr;
-                        else ab.push_back(o.expr);
-                    }
-                    if (fac < 0 && !ops.empty()) fac = ops.back().expr;
-                    if (ab.size() < 2 || fac < 0) return -1;
-                    on.inputs = {ab[0], ab[1], fac};
-                } else {
-                    for (const GOperand& o : ops) on.inputs.push_back(o.expr);
-                }
+                on.inputs = ins;
                 return g.add(on);
             };
 
@@ -2118,15 +2761,19 @@ struct Emitter {
                 if (root < 0) return false;
                 g.root = root;
                 firstTexNode = -1;
+                bool hasSource = false;
                 for (std::size_t i = 0; i < g.nodes.size(); ++i) {
                     if (g.nodes[i].type == "tex") {
-                        firstTexNode = (int)i;
-                        break;
+                        if (firstTexNode < 0) firstTexNode = (int)i;
+                        hasSource = true;
+                    } else if (g.nodes[i].type == "primvar") {
+                        hasSource = true;
                     }
                 }
                 // Constant-only networks are folded by the legacy scalar/color
-                // resolvers; graphs are only for expressions over textures.
-                if (firstTexNode < 0) return false;
+                // resolvers; graphs carry expressions over textures and/or
+                // primvar readers.
+                if (!hasSource) return false;
                 out = std::move(g);
                 return true;
             };
@@ -2577,6 +3224,38 @@ struct Emitter {
         if (!getPrimvar(prim, name, v)) return false;
         out.assign((std::size_t)indices.size() * (std::size_t)comps, dflt);
         std::size_t off = 0;
+        if (comps == 1) {
+            auto process = [&](const auto& vals) {
+                const std::size_t n = vals.size();
+                for (std::size_t f = 0; f < faceCounts.size(); ++f) {
+                    const int c = faceCounts[f];
+                    for (int k = 0; k < c; ++k) {
+                        const std::size_t oldCorner =
+                            off + (std::size_t)(leftHanded ? (c - 1 - k) : k);
+                        std::size_t src = 0;
+                        if (n == indices.size()) src = oldCorner;
+                        else if (n == numVerts && oldCorner < indices.size())
+                            src = (std::size_t)indices[oldCorner];
+                        else if (n == faceCounts.size()) src = f;
+                        else if (n >= 1) src = 0;
+                        if (src < n)
+                            out[off + (std::size_t)k] = (double)vals[src];
+                    }
+                    off += (std::size_t)std::max(0, c);
+                }
+            };
+            if (v.IsHolding<VtArray<float>>())
+                process(v.UncheckedGet<VtArray<float>>());
+            else if (v.IsHolding<VtArray<double>>())
+                process(v.UncheckedGet<VtArray<double>>());
+            else if (v.IsHolding<VtArray<int>>())
+                process(v.UncheckedGet<VtArray<int>>());
+            else {
+                out.clear();
+                return false;
+            }
+            return true;
+        }
         if (comps == 2 && v.IsHolding<VtArray<GfVec2f>>()) {
             const VtArray<GfVec2f>& vals = v.UncheckedGet<VtArray<GfVec2f>>();
             const std::size_t n = vals.size();
@@ -2600,28 +3279,35 @@ struct Emitter {
             }
             return true;
         }
-        if (comps == 3 && v.IsHolding<VtArray<GfVec3f>>()) {
-            const VtArray<GfVec3f>& vals = v.UncheckedGet<VtArray<GfVec3f>>();
-            const std::size_t n = vals.size();
-            for (std::size_t f = 0; f < faceCounts.size(); ++f) {
-                const int c = faceCounts[f];
-                for (int k = 0; k < c; ++k) {
-                    const std::size_t oldCorner =
-                        off + (std::size_t)(leftHanded ? (c - 1 - k) : k);
-                    std::size_t src = 0;
-                    if (n == indices.size()) src = oldCorner;
-                    else if (n == numVerts && oldCorner < indices.size())
-                        src = (std::size_t)indices[oldCorner];
-                    else if (n == faceCounts.size()) src = f;
-                    else if (n >= 1) src = 0;
-                    if (src < n) {
-                        out[(off + (std::size_t)k) * 3 + 0] = (double)vals[src][0];
-                        out[(off + (std::size_t)k) * 3 + 1] = (double)vals[src][1];
-                        out[(off + (std::size_t)k) * 3 + 2] = (double)vals[src][2];
+        if (comps == 3 &&
+            (v.IsHolding<VtArray<GfVec3f>>() ||
+             v.IsHolding<VtArray<GfVec3d>>())) {
+            auto process = [&](const auto& vals) {
+                const std::size_t n = vals.size();
+                for (std::size_t f = 0; f < faceCounts.size(); ++f) {
+                    const int c = faceCounts[f];
+                    for (int k = 0; k < c; ++k) {
+                        const std::size_t oldCorner =
+                            off + (std::size_t)(leftHanded ? (c - 1 - k) : k);
+                        std::size_t src = 0;
+                        if (n == indices.size()) src = oldCorner;
+                        else if (n == numVerts && oldCorner < indices.size())
+                            src = (std::size_t)indices[oldCorner];
+                        else if (n == faceCounts.size()) src = f;
+                        else if (n >= 1) src = 0;
+                        if (src < n) {
+                            out[(off + (std::size_t)k) * 3 + 0] = (double)vals[src][0];
+                            out[(off + (std::size_t)k) * 3 + 1] = (double)vals[src][1];
+                            out[(off + (std::size_t)k) * 3 + 2] = (double)vals[src][2];
+                        }
                     }
+                    off += (std::size_t)std::max(0, c);
                 }
-                off += (std::size_t)std::max(0, c);
-            }
+            };
+            if (v.IsHolding<VtArray<GfVec3f>>())
+                process(v.UncheckedGet<VtArray<GfVec3f>>());
+            else
+                process(v.UncheckedGet<VtArray<GfVec3d>>());
             return true;
         }
         out.clear();
@@ -3256,7 +3942,7 @@ struct Emitter {
 
         // ---- authored normals (per face-corner) ----------------------------
         // Stored per face-corner, parallel to faceIndices (like UVs/colors);
-        // the topology is NOT split here — CyclesRenderer expands vertices in
+        // the topology is NOT split here â€” CyclesRenderer expands vertices in
         // its own local mesh only when a corner's normal disagrees. Emitted
         // for level==0 meshes (subdivision owns limit normals). Animated /
         // skinned meshes additionally carry per-frame normals in anim.normals:
@@ -3681,6 +4367,76 @@ struct Emitter {
                 pushJsonVerts(fcol, cf);
                 md["vertexColors"] = buffers.addF32(cf.data(), cf.size());
                 md["hasVertexColors"] = true;
+            }
+            // Primvar channels read by this entry's material graphs
+            // (UsdPrimvarReader_float / _float3 leaves): per face-corner
+            // values, emitted for non-subdivided meshes (level 0 topology ==
+            // cage corner order).
+            if (level == 0 && material >= 0 &&
+                material < (int)materials.size()) {
+                const json& mm = materials[(std::size_t)material];
+                static const char* const kPvGraphSlots[] = {
+                    "diffuseGraph", "roughnessGraph", "metallicGraph",
+                    "opacityGraph", "emissiveGraph", "normalGraph",
+                    "specularTintGraph", "displacementGraph"};
+                std::vector<std::pair<std::string, int>> reqPvars;
+                for (const char* gsk : kPvGraphSlots) {
+                    if (!mm.contains(gsk) || !mm[gsk].is_object() ||
+                        !mm[gsk].contains("nodes") ||
+                        !mm[gsk]["nodes"].is_array())
+                        continue;
+                    for (const json& jn : mm[gsk]["nodes"]) {
+                        if (!jn.is_object() ||
+                            jn.value("type", std::string()) != "primvar")
+                            continue;
+                        const std::string nm =
+                            jn.value("name", std::string());
+                        if (nm.empty()) continue;
+                        const int comps =
+                            (jn.value("kind", std::string()) == "float") ? 1 : 3;
+                        bool dup = false;
+                        for (const auto& rp : reqPvars) {
+                            if (rp.first == nm) { dup = true; break; }
+                        }
+                        if (!dup) reqPvars.push_back({nm, comps});
+                    }
+                }
+                json pvArr = json::array();
+                for (const auto& rp : reqPvars) {
+                    PVec<double> full;
+                    if (!emplaceCornerPrimvar(
+                            prim, rp.first.c_str(), rp.second, leftHanded,
+                            numVerts, topo.fsize, origIdx, full,
+                            rp.second == 1 ? 0.0 : 1.0) ||
+                        full.empty())
+                        continue;
+                    PVec<double> kept;
+                    const PVec<double>* src = &full;
+                    if (faceKeep) {
+                        std::size_t corner = 0;
+                        for (std::size_t f = 0; f < topo.fsize.size(); ++f) {
+                            const int c = topo.fsize[f];
+                            if (f < faceKeep->size() && (*faceKeep)[f] &&
+                                c > 0) {
+                                kept.insert(
+                                    kept.end(),
+                                    full.begin() + (std::ptrdiff_t)(corner * (std::size_t)rp.second),
+                                    full.begin() + (std::ptrdiff_t)((corner + (std::size_t)c) * (std::size_t)rp.second));
+                            }
+                            corner += (std::size_t)std::max(0, c);
+                        }
+                        src = &kept;
+                    }
+                    if (src->empty()) continue;
+                    PVec<float> pf;
+                    pushJsonVerts(*src, pf);
+                    json pe;
+                    pe["name"] = rp.first;
+                    pe["comps"] = rp.second;
+                    pe["values"] = buffers.addF32(pf.data(), pf.size());
+                    pvArr.push_back(pe);
+                }
+                if (!pvArr.empty()) md["primvars"] = pvArr;
             }
             if (!animJson.is_null()) md["anim"] = animJson;
             return md;
@@ -5782,7 +6538,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.24.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.25.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
@@ -5990,7 +6746,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.24.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.25.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;

@@ -37,7 +37,7 @@ reads that manifest.
 | `usd_subset_cube.usda` | One cube whose 6 faces form two `GeomSubset`s (`familyName=materialBind`, red top/bottom + blue sides) with distinct UsdPreviewSurface materials. Checks the helper's per-subset mesh entries and shared point buffer (`make_usd_subset_sample.py`, `usd_subset_test.py`). |
 | `usd_shade_cube.usda` | Four cubes for deeper UsdShade: `ColorCube` drives `diffuseColor` from a `Col` primvar, `UVCube` samples its texture through `UsdTransform2d(scale 2,3 / translate .1,.2)` reading UV set `st2`, `MultiUV` (material `MatMulti`) reads emissive from `st3` through its own `UsdTransform2d(0.5,0.5,0.05,0.15)` while diffuse stays on `st` - emitting the per-map `UVL0_emissive` channel; and `FxCube` (material `MatFx`) exercises `UsdUVTexture` `scale`/`bias`, `wrapS`/`wrapT` and `Separate`/`Combine` routing: `DiffTex` scale(0.5,0.5,0.5,1) bias(0.1,0.05,0.2,0) wrapS clamp wrapT black; `RoughTex` via `Separate(outg)` (channel r) scale(0.5,0.75,1,1) bias(0.1,0.2,0,0) wrapS clamp; `MetalTex` output `r` -> `Combine(in2)` -> `Separate(outg)` scale(1,0.5,1,0.25) bias(0,0.05,0,0.1) wrapS mirror wrapT clamp. Checks primvar base color, UV-set selection, baked UV transforms, per-map UV layers and the `diffuse/roughness/metallic` `Scale`/`Bias`/`WrapS`/`WrapT` fields (`make_usd_shade_sample.py`, `usd_shade_test.py`). |
 | `usd_pbr_polish.usda` | PBR/polish fixture (helper 0.18-0.20): `SpecCube` material `MatPolish` has `specularColor` from `UsdUVTexture` on `st_spec` through `UsdTransform2d` + scale/bias/wrapS, and `displacement` from `UsdUVTexture` on `st_disp` through `UsdTransform2d` + scale/bias/wrapT; `ConstantTintCube`/`MatTint` has constant `specularColor=(0.25,0.5,0.75)`; `MathCube`/`MatMath` feeds constant multiply/add networks into diffuseColor/roughness/metallic/specularColor/emissiveColor. Checks archive fields, both per-map UV layers and constant-network folding (`make_usd_shade_sample.py`, `usd_shade_test.py`). |
-| `usd_tex_graph.usda` | Texture-expression graph fixture (helper 0.22.0): `MatGraphMul` multiplies two textures on different UV sets (for diffuse and emissive); `MatGraphCombine` builds `Combine(TexA.r, TexB.r, 0.0)`; `MatGraphMix` uses `Mix(..., 0.5)` plus scalar roughness/metallic graphs. Checks `<slot>Graph` JSON, per-leaf UV layers/FX and neutralized scalar fields (`make_usd_shade_sample.py`, `usd_tex_graph_test.py`). `usd_tex_graph_render_test.py` renders emission multiply/Combine/mix graphs with per-leaf UV binding and scalar roughness/metallic graphs. |
+| `usd_tex_graph.usda` | Texture/network expression graph fixture (helper 0.22.0; general networks 0.25.0): `MatGraphMul` multiplies two textures on different UV sets (for diffuse and emissive); `MatGraphCombine` builds `Combine(TexA.r, TexB.r, 0.0)`; `MatGraphMix` uses `Mix(..., 0.5)` plus scalar roughness/metallic graphs; `MatGraphFunc` adds clamp/power/abs/smoothstep/remap + `UsdPrimvarReader_float`/`_float3` leaves and mesh `primvars[]`; `MatGraphNodeGraph` routes a texture x `ND_constant_color3` network through a `UsdShadeNodeGraph` output; `MatGraphMath` folds constant-only new-function networks (invert_color/power/clamp/smoothstep/remap/max_color). Checks `<slot>Graph` JSON, per-leaf UV layers/FX, neutralized scalar fields, primvar values and folded fields (`make_usd_shade_sample.py`, `usd_tex_graph_test.py`). `usd_tex_graph_render_test.py` renders emission multiply/Combine/mix graphs with per-leaf UV binding and scalar roughness/metallic graphs; `usd_network_render_test.py` renders 6 emission cubes covering function nodes (clamp/step/round/power/smoothstep/remap/invert), vector ops (luminance/dot/cross/normalize/length/distance), trig/log/exp, primvar leaves and NodeGraph output traversal. |
 | `usd_normals_cube.usda` | Three meshes for authored normals (helper 0.12.0): `HardCube` (faceVarying flat face normals: 24 corner normals on 8 vertices), `SmoothQuad` (vertex-interpolated (0.6, 0, 0.8) normals) and `HardCubeLH` (leftHanded hard-edge cube). Checks the per-corner `normals` array, no topology split in the archive, and Cycles hard-edge shading (`make_usd_normals_sample.py`, `usd_normals_test.py`, `usd_normals_render_test.py`). |
 | `usd_curves.usda` | One curve per basis: linear, cubic Bezier, cubic B-spline, Catmull-Rom and quadratic NURBS (per-point widths), a ranges-narrowed quadratic NURBS (`[0.5,1.5]`), a rational quadratic NURBS unit circle (weights), a periodic quadratic NURBS diamond, a high-curvature cubic Bezier (adaptive probe), and a Bezier ribbon (authored normals). Checks basis evaluation, rational weights, periodic domain/seam closure, NURBS `ranges` domain/width interpolation, adaptive refinement, round-vs-ribbon profile, per-corner curve normals (analytic radial tubes, geometric ribbons) and sampling density (`make_usd_curve_sample.py`, `usd_curve_test.py`). |
 | `usd_skel_curves.usda` | UsdSkel fixture with a linear `Curve` and a normals-backed `Ribbon` skinned to a 2-joint skeleton (frame 1 rest, frame 11 Tip rotated 90° about X). Generated by `make_usd_curve_sample.py`; `usd_curve_test.py` checks per-frame curve `anim.points` and skinned ribbon normals (helper 0.15.0). |
@@ -305,6 +305,23 @@ sample, then renders frames 1 and 11 through Cycles in ReadGeo multi-emit mode
 and verifies the lit-pixel centroid moves upward by the instance motion
 (proving animated instancer transforms/membership reach the renderer).
 Prints `INST RESULT DONE_OK`.
+
+## General UsdPreviewSurface shader networks (helper 0.25.0)
+
+```bat
+Natron-install\bin\usdhelper\python\python.exe Natron\tools\usd-samples\make_usd_shade_sample.py
+Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_tex_graph_test.py
+Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_tex_graph_render_test.py
+Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_network_render_test.py
+```
+
+`usd_tex_graph_test.py` checks the extended fixture above (general function
+nodes, primvar graph leaves and mesh `primvars[]`, NodeGraph output traversal,
+constant-only folding). `usd_network_render_test.py` writes an inline 6-cube
+emission scene under `%TEMP%`: top row = primvar function chain / NodeGraph
+multiply / invert_color texture; bottom row = step/round/multiply_add/min/clamp
+(magenta) / luminance/length/cross/dot/normalize (white) /
+distance/invert/cos/log/exp (cyan). Prints `NETR RESULT DONE_OK`.
 
 ## Test
 

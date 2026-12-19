@@ -398,6 +398,197 @@ def build_tex_graph(path, tex_rel):
     UsdShade.MaterialBindingAPI.Apply(
         stage.GetPrimAtPath("/GraphScene/MixCube")).Bind(mat_mix)
 
+    # --- General UsdPreviewSurface networks (helper 0.25.0) ----------------
+    # Function nodes beyond arithmetic (clamp/power/abs/smoothstep/remap),
+    # UsdPrimvarReader_float / _float3 leaves feeding graph expressions,
+    # ND_constant_* nodes, and a UsdShadeNodeGraph-wrapped sub-network.
+    def node(mat_path, name, node_id, inputs, outputs):
+        s = UsdShade.Shader.Define(stage, mat_path + "/" + name)
+        s.CreateIdAttr(node_id)
+        for iname, (vtype, val) in inputs.items():
+            inp = s.CreateInput(iname, vtype)
+            if isinstance(val, tuple) and len(val) == 2 and \
+                    hasattr(val[0], "ConnectableAPI"):
+                inp.ConnectToSource(val[0].ConnectableAPI(), val[1])
+            else:
+                inp.Set(val)
+        for oname, vtype in outputs.items():
+            s.CreateOutput(oname, vtype)
+        return s
+
+    # MatGraphFunc: texture x primvar color, nested scalar functions and
+    # primvar-driven scalar graphs.
+    func_path = "/GraphScene/Materials/MatGraphFunc"
+    func_mesh = cube(stage, "/GraphScene/FuncCube", 8.0,
+                     uv_sets={"st": st, "st2": st2})
+    fapi = UsdGeom.PrimvarsAPI(func_mesh.GetPrim())
+    ao = fapi.CreatePrimvar("ao", Sdf.ValueTypeNames.FloatArray,
+                            UsdGeom.Tokens.vertex)
+    ao.Set(Vt.FloatArray([0.0, 0.25, 0.5, 0.75, 1.0, 0.5, 0.25, 0.125]))
+    tint = fapi.CreatePrimvar("tint", Sdf.ValueTypeNames.Color3fArray,
+                              UsdGeom.Tokens.vertex)
+    tint.Set(Vt.Vec3fArray([
+        Gf.Vec3f(1, 0, 0), Gf.Vec3f(0, 1, 0), Gf.Vec3f(0, 0, 1),
+        Gf.Vec3f(1, 1, 0), Gf.Vec3f(0, 1, 1), Gf.Vec3f(1, 0, 1),
+        Gf.Vec3f(0.5, 0.5, 0.5), Gf.Vec3f(0.2, 0.4, 0.6)]))
+    mat_func, sh_func = surface_material(stage, func_path, 0.9)
+    fst = uv_reader(func_path, "ST", "st")
+    fst2 = uv_reader(func_path, "ST2", "st2")
+    ftex_a = tex(func_path, "TexA", fst, tex_rel)
+    ftex_b = tex(func_path, "TexB", fst2, tex_rel)
+    tint_rd = node(func_path, "TintP", "UsdPrimvarReader_float3", {
+        "varname": (Sdf.ValueTypeNames.String, "tint"),
+    }, {"result": Sdf.ValueTypeNames.Float3})
+    ao_rd = node(func_path, "AOP", "UsdPrimvarReader_float", {
+        "varname": (Sdf.ValueTypeNames.String, "ao"),
+    }, {"result": Sdf.ValueTypeNames.Float})
+    dmul = node(func_path, "DiffMul", "ND_multiply_color3", {
+        "in1": (Sdf.ValueTypeNames.Color3f, (ftex_a, "rgb")),
+        "in2": (Sdf.ValueTypeNames.Color3f, (tint_rd, "result")),
+    }, {"out": Sdf.ValueTypeNames.Color3f})
+    sh_func.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f) \
+        .ConnectToSource(dmul.ConnectableAPI(), "out")
+    rmul = node(func_path, "RoughMul", "ND_multiply_float", {
+        "in1": (Sdf.ValueTypeNames.Float, (ftex_a, "r")),
+        "in2": (Sdf.ValueTypeNames.Float, 2.0),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    rclamp = node(func_path, "RoughClamp", "ND_clamp_float", {
+        "in": (Sdf.ValueTypeNames.Float, (rmul, "out")),
+        "low": (Sdf.ValueTypeNames.Float, 0.25),
+        "high": (Sdf.ValueTypeNames.Float, 0.75),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    sh_func.CreateInput("roughness", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(rclamp.ConnectableAPI(), "out")
+    msub = node(func_path, "MetalSub", "ND_subtract_float", {
+        "in1": (Sdf.ValueTypeNames.Float, 0.3),
+        "in2": (Sdf.ValueTypeNames.Float, (ftex_b, "g")),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    mabs = node(func_path, "MetalAbs", "ND_absval_float", {
+        "in": (Sdf.ValueTypeNames.Float, (msub, "out")),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    mpow = node(func_path, "MetalPow", "ND_power_float", {
+        "in1": (Sdf.ValueTypeNames.Float, (mabs, "out")),
+        "in2": (Sdf.ValueTypeNames.Float, 2.0),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    sh_func.CreateInput("metallic", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(mpow.ConnectableAPI(), "out")
+    oclamp = node(func_path, "OpClamp", "ND_clamp_float", {
+        "in": (Sdf.ValueTypeNames.Float, (ao_rd, "result")),
+        "low": (Sdf.ValueTypeNames.Float, 0.2),
+        "high": (Sdf.ValueTypeNames.Float, 0.8),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    sh_func.CreateInput("opacity", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(oclamp.ConnectableAPI(), "out")
+    esm = node(func_path, "EmSmooth", "ND_smoothstep_float", {
+        "in": (Sdf.ValueTypeNames.Float, (ftex_a, "r")),
+        "low": (Sdf.ValueTypeNames.Float, 0.25),
+        "high": (Sdf.ValueTypeNames.Float, 0.75),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    ecomb = node(func_path, "EmComb", "ND_combine3_color3", {
+        "in1": (Sdf.ValueTypeNames.Float, (esm, "out")),
+        "in2": (Sdf.ValueTypeNames.Float, 0.0),
+        "in3": (Sdf.ValueTypeNames.Float, 0.1),
+    }, {"out": Sdf.ValueTypeNames.Color3f})
+    sh_func.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f) \
+        .ConnectToSource(ecomb.ConnectableAPI(), "out")
+    dremap = node(func_path, "DispRemap", "ND_remap_float", {
+        "in": (Sdf.ValueTypeNames.Float, (ftex_a, "r")),
+        "inlow": (Sdf.ValueTypeNames.Float, 0.0),
+        "inhigh": (Sdf.ValueTypeNames.Float, 1.0),
+        "outlow": (Sdf.ValueTypeNames.Float, 0.0),
+        "outhigh": (Sdf.ValueTypeNames.Float, 0.25),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    sh_func.CreateInput("displacement", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(dremap.ConnectableAPI(), "out")
+    UsdShade.MaterialBindingAPI.Apply(func_mesh.GetPrim()).Bind(mat_func)
+
+    # MatGraphNodeGraph: the network lives inside a UsdShadeNodeGraph whose
+    # interface output feeds emissiveColor.
+    ng_path = "/GraphScene/Materials/MatGraphNodeGraph"
+    cube(stage, "/GraphScene/NodeGraphCube", 12.0,
+         uv_sets={"st": st, "st2": st2})
+    mat_ng, sh_ng = surface_material(stage, ng_path, 0.7)
+    ng = UsdShade.NodeGraph.Define(stage, ng_path + "/NG")
+    nst = node(ng_path + "/NG", "ST", "UsdPrimvarReader_float2", {
+        "varname": (Sdf.ValueTypeNames.String, "st"),
+    }, {"result": Sdf.ValueTypeNames.Float2})
+    ntex = node(ng_path + "/NG", "Tex", "UsdUVTexture", {
+        "file": (Sdf.ValueTypeNames.Asset, Sdf.AssetPath(tex_rel)),
+        "st": (Sdf.ValueTypeNames.Float2, (nst, "result")),
+    }, {"rgb": Sdf.ValueTypeNames.Float3, "r": Sdf.ValueTypeNames.Float,
+        "g": Sdf.ValueTypeNames.Float, "b": Sdf.ValueTypeNames.Float})
+    nconst = node(ng_path + "/NG", "Tint", "ND_constant_color3", {
+        "value": (Sdf.ValueTypeNames.Color3f, Gf.Vec3f(0.5, 1.0, 0.5)),
+    }, {"out": Sdf.ValueTypeNames.Color3f})
+    nmul = node(ng_path + "/NG", "Mul", "ND_multiply_color3", {
+        "in1": (Sdf.ValueTypeNames.Color3f, (ntex, "rgb")),
+        "in2": (Sdf.ValueTypeNames.Color3f, (nconst, "out")),
+    }, {"out": Sdf.ValueTypeNames.Color3f})
+    ng.CreateOutput("out", Sdf.ValueTypeNames.Color3f) \
+        .ConnectToSource(nmul.ConnectableAPI(), "out")
+    sh_ng.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f) \
+        .ConnectToSource(ng.ConnectableAPI(), "out")
+    UsdShade.MaterialBindingAPI.Apply(
+        stage.GetPrimAtPath("/GraphScene/NodeGraphCube")).Bind(mat_ng)
+
+    # MatGraphMath: constant-only networks with the new function nodes fold
+    # into plain material fields (no graph emitted).
+    math2_path = "/GraphScene/Materials/MatGraphMath"
+    cube(stage, "/GraphScene/MathOpCube", 16.0,
+         uv_sets={"st": st, "st2": st2})
+    mat_m2, sh_m2 = surface_material(stage, math2_path, 0.9)
+    csrc = node(math2_path, "ColorSrc", "ND_constant_color3", {
+        "value": (Sdf.ValueTypeNames.Color3f, Gf.Vec3f(0.1, 0.2, 0.3)),
+    }, {"out": Sdf.ValueTypeNames.Color3f})
+    invc = node(math2_path, "DiffInv", "ND_invert_color3", {
+        "in": (Sdf.ValueTypeNames.Color3f, (csrc, "out")),
+    }, {"out": Sdf.ValueTypeNames.Color3f})
+    sh_m2.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f) \
+        .ConnectToSource(invc.ConnectableAPI(), "out")
+    rpow = node(math2_path, "RoughPow", "ND_power_float", {
+        "in1": (Sdf.ValueTypeNames.Float, 0.5),
+        "in2": (Sdf.ValueTypeNames.Float, 2.0),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    sh_m2.CreateInput("roughness", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(rpow.ConnectableAPI(), "out")
+    mclamp = node(math2_path, "MetalClamp", "ND_clamp_float", {
+        "in": (Sdf.ValueTypeNames.Float, 0.7),
+        "low": (Sdf.ValueTypeNames.Float, 0.0),
+        "high": (Sdf.ValueTypeNames.Float, 0.5),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    sh_m2.CreateInput("metallic", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(mclamp.ConnectableAPI(), "out")
+    ssm = node(math2_path, "SpecSmooth", "ND_smoothstep_float", {
+        "in": (Sdf.ValueTypeNames.Float, 0.5),
+        "low": (Sdf.ValueTypeNames.Float, 0.3),
+        "high": (Sdf.ValueTypeNames.Float, 0.7),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    sh_m2.CreateInput("specular", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(ssm.ConnectableAPI(), "out")
+    oremap = node(math2_path, "OpRemap", "ND_remap_float", {
+        "in": (Sdf.ValueTypeNames.Float, 0.5),
+        "inlow": (Sdf.ValueTypeNames.Float, 0.0),
+        "inhigh": (Sdf.ValueTypeNames.Float, 1.0),
+        "outlow": (Sdf.ValueTypeNames.Float, 0.0),
+        "outhigh": (Sdf.ValueTypeNames.Float, 0.8),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    sh_m2.CreateInput("opacity", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(oremap.ConnectableAPI(), "out")
+    cmax_a = node(math2_path, "EmA", "ND_constant_color3", {
+        "value": (Sdf.ValueTypeNames.Color3f, Gf.Vec3f(0.2, 0.5, 0.3)),
+    }, {"out": Sdf.ValueTypeNames.Color3f})
+    cmax_b = node(math2_path, "EmB", "ND_constant_color3", {
+        "value": (Sdf.ValueTypeNames.Color3f, Gf.Vec3f(0.4, 0.1, 0.3)),
+    }, {"out": Sdf.ValueTypeNames.Color3f})
+    emax = node(math2_path, "EmMax", "ND_max_color3", {
+        "in1": (Sdf.ValueTypeNames.Color3f, (cmax_a, "out")),
+        "in2": (Sdf.ValueTypeNames.Color3f, (cmax_b, "out")),
+    }, {"out": Sdf.ValueTypeNames.Color3f})
+    sh_m2.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f) \
+        .ConnectToSource(emax.ConnectableAPI(), "out")
+    UsdShade.MaterialBindingAPI.Apply(
+        stage.GetPrimAtPath("/GraphScene/MathOpCube")).Bind(mat_m2)
+
     stage.GetRootLayer().Save()
     print("wrote", path)
 

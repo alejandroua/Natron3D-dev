@@ -137,7 +137,8 @@ public:
             eNodeConst = 1,
             eNodeChannel = 2,
             eNodeCombine = 3,
-            eNodeOp = 4
+            eNodeOp = 4,
+            eNodePrimvar = 5
         };
         enum ValueKind {
             eValueFloat = 0,
@@ -146,6 +147,7 @@ public:
         NodeType type = eNodeConst;
         ValueKind kind = eValueColor;
         std::string path;
+        std::string name;
         std::string uvLayer;
         float scale[4] = {1.f, 1.f, 1.f, 1.f};
         float bias[4] = {0.f, 0.f, 0.f, 0.f};
@@ -154,7 +156,12 @@ public:
         float value[4] = {0.f, 0.f, 0.f, 0.f};
         std::vector<int> inputs;
         int channel = 0;
-        std::string op;  // multiply | add | subtract | divide | mix
+        // Canonical op name: arithmetic (multiply/add/subtract/divide/mix/
+        // multiply_add/negate/invert), unary/binary functions (abs/sqrt/power/
+        // exp/log/sin/cos/tan/asin/acos/atan/atan2/floor/ceil/round/fract/
+        // trunc/sign/modulo/min/max/clamp/saturate/smoothstep/remap/step) and
+        // vector ops (luminance/dot/cross/normalize/length/distance).
+        std::string op;
     };
     struct MaterialTextureGraph {
         bool valid = false;
