@@ -36,11 +36,13 @@ roughness/metallic scalar graphs), `MatGraphFunc` (function + primvar graph
 leaves), `MatGraphNodeGraph` (NodeGraph output) and `MatGraphMath` (constant
 function folding), using `textures/graph_tex.png`.
 
-Also writes `usd_proc_graph.usda` (procedural networks, helper 0.26.0):
-`MatProcNoise` (noise2d with place2d, fractal2d, cellnoise2d), `MatProcVoronoi`
-(worley2d color + 3D object-space noise/fractal/cell/worley),
-`MatProcChecker` (checkerboard tiling/offset) and `MatProcRamps`
-(ramplr/ramptb/splitlr/splittb/ramp4).
+Also writes `usd_proc_graph.usda` (procedural networks, helper 0.26.0;
+shape-pattern nodes 0.27.0): `MatProcNoise` (noise2d with place2d, fractal2d,
+cellnoise2d), `MatProcVoronoi` (worley2d color + 3D object-space
+noise/fractal/cell/worley), `MatProcChecker` (checkerboard tiling/offset),
+`MatProcRamps` (ramplr/ramptb/splitlr/splittb/ramp4), `MatProcShapes`
+(circle/line/hexagon/cloverleaf) and `MatShapeGrid`, `MatShapeCross`,
+`MatShapeTiledCircles`, `MatShapeTiledClover`, `MatShapeTiledHex`.
 """
 
 import os
@@ -807,6 +809,99 @@ def build_proc_graph(path):
         .ConnectToSource(ramp4.ConnectableAPI(), "out")
     UsdShade.MaterialBindingAPI.Apply(
         stage.GetPrimAtPath("/ProcScene/ProcRampCard")).Bind(mat_r)
+
+    # --- Shape-pattern nodes (helper 0.27.0) -----------------------------
+    ms = "/ProcScene/Materials/MatProcShapes"
+    card("ProcShapesCard", 16.0)
+    mat_s, sh_s = surface(ms, 0.75)
+    st_s = texcoord(ms)
+    circ = node(ms, "Circle", "ND_circle_float", {
+        "texcoord": (Sdf.ValueTypeNames.Float2, (st_s, "out")),
+        "center": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(0.5, 0.5)),
+        "radius": (Sdf.ValueTypeNames.Float, 0.35),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    line = node(ms, "Line", "ND_line_float", {
+        "texcoord": (Sdf.ValueTypeNames.Float2, (st_s, "out")),
+        "center": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(0.0, 0.0)),
+        "point1": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(0.1, 0.2)),
+        "point2": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(0.9, 0.8)),
+        "radius": (Sdf.ValueTypeNames.Float, 0.05),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    hexa = node(ms, "Hexagon", "ND_hexagon_float", {
+        "texcoord": (Sdf.ValueTypeNames.Float2, (st_s, "out")),
+        "center": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(0.5, 0.5)),
+        "radius": (Sdf.ValueTypeNames.Float, 0.3),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    comb_s = node(ms, "Comb", "ND_combine3_color3", {
+        "in1": (Sdf.ValueTypeNames.Float, (circ, "out")),
+        "in2": (Sdf.ValueTypeNames.Float, (line, "out")),
+        "in3": (Sdf.ValueTypeNames.Float, (hexa, "out")),
+    }, {"out": Sdf.ValueTypeNames.Color3f})
+    sh_s.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f) \
+        .ConnectToSource(comb_s.ConnectableAPI(), "out")
+    clov = node(ms, "Clover", "ND_cloverleaf_float", {
+        "texcoord": (Sdf.ValueTypeNames.Float2, (st_s, "out")),
+        "center": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(0.5, 0.5)),
+        "radius": (Sdf.ValueTypeNames.Float, 0.4),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    sh_s.CreateInput("roughness", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(clov.ConnectableAPI(), "out")
+    UsdShade.MaterialBindingAPI.Apply(
+        stage.GetPrimAtPath("/ProcScene/ProcShapesCard")).Bind(mat_s)
+
+    def shape_color_mat(mat_name, card_name, cx, sh_name, node_id, inputs):
+        mp = "/ProcScene/Materials/" + mat_name
+        card(card_name, cx)
+        mat, sh = surface(mp, 0.5)
+        st = texcoord(mp)
+        node_inputs = {
+            "texcoord": (Sdf.ValueTypeNames.Float2, (st, "out")),
+        }
+        node_inputs.update(inputs)
+        shp = node(mp, sh_name, node_id, node_inputs,
+                   {"out": Sdf.ValueTypeNames.Color3f})
+        sh.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f) \
+            .ConnectToSource(shp.ConnectableAPI(), "out")
+        UsdShade.MaterialBindingAPI.Apply(
+            stage.GetPrimAtPath("/ProcScene/" + card_name)).Bind(mat)
+
+    shape_color_mat("MatShapeGrid", "ShapeGridCard", 18.0, "Grid",
+                    "ND_grid_color3", {
+                        "uvtiling": (Sdf.ValueTypeNames.Float2,
+                                     Gf.Vec2f(4.0, 4.0)),
+                        "uvoffset": (Sdf.ValueTypeNames.Float2,
+                                     Gf.Vec2f(0.1, 0.2)),
+                        "thickness": (Sdf.ValueTypeNames.Float, 0.06),
+                        "staggered": (Sdf.ValueTypeNames.Bool, False),
+                    })
+    shape_color_mat("MatShapeCross", "ShapeCrossCard", 20.0, "Cross",
+                    "ND_crosshatch_color3", {
+                        "uvtiling": (Sdf.ValueTypeNames.Float2,
+                                     Gf.Vec2f(3.0, 3.0)),
+                        "thickness": (Sdf.ValueTypeNames.Float, 0.08),
+                        "staggered": (Sdf.ValueTypeNames.Bool, True),
+                    })
+    shape_color_mat("MatShapeTiledCircles", "ShapeTiledCirclesCard",
+                    22.0, "Circles", "ND_tiledcircles_color3", {
+                        "uvtiling": (Sdf.ValueTypeNames.Float2,
+                                     Gf.Vec2f(2.0, 2.0)),
+                        "size": (Sdf.ValueTypeNames.Float, 0.8),
+                        "staggered": (Sdf.ValueTypeNames.Bool, False),
+                    })
+    shape_color_mat("MatShapeTiledClover", "ShapeTiledCloverCard",
+                    24.0, "Clovers", "ND_tiledcloverleafs_color3", {
+                        "uvtiling": (Sdf.ValueTypeNames.Float2,
+                                     Gf.Vec2f(3.0, 2.0)),
+                        "size": (Sdf.ValueTypeNames.Float, 0.7),
+                        "staggered": (Sdf.ValueTypeNames.Bool, True),
+                    })
+    shape_color_mat("MatShapeTiledHex", "ShapeTiledHexCard",
+                    26.0, "Hexes", "ND_tiledhexagons_color3", {
+                        "uvtiling": (Sdf.ValueTypeNames.Float2,
+                                     Gf.Vec2f(2.0, 2.0)),
+                        "size": (Sdf.ValueTypeNames.Float, 0.7),
+                        "staggered": (Sdf.ValueTypeNames.Bool, True),
+                    })
 
     stage.GetRootLayer().Save()
     print("wrote", path)

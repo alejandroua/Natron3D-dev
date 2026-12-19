@@ -282,9 +282,21 @@ The `--report` JSON records `curvePrims`, `curveControlPoints`,
    (cell), `VoronoiTextureNode` (worley) and `CheckerTextureNode`, with
    `Mix`/`Math`/`SeparateXYZ` nodes for ramps/splits; MaterialX Perlin noise
    and `amplitude`/`pivot` mapping are approximated by Cycles' normalized
-   noise plus a linear remap. Remaining: MaterialX shape-pattern nodes
-   (`line`/`circle`/`hexagon`/`grid`/`crosshatch`/`tiled*`), `unifiednoise*`,
-   `flake2d/3d`, and viewport/Scanline file-texture sampling.
+   noise plus a linear remap.
+   Helper 0.27.0 executes MaterialX shape-pattern nodes: `line`, `circle`,
+   `cloverleaf`, `hexagon`, `grid`, `crosshatch`, `tiledcircles`,
+   `tiledcloverleafs`, `tiledhexagons` (`center`/`point1`/`point2` vec2
+   params under `vparams`, scalar `radius`/`thickness`/`size`/`staggered`
+   under `params`). Their `texcoord` chains reuse the same UV affine; for
+   `grid`/`crosshatch`/`tiled*` the `uvtiling`/`uvoffset` inputs are folded
+   into the UV layer as `uv = texcoord * uvtiling - uvoffset` (MaterialX
+   convention; `checkerboard` now also subtracts `uvoffset`). Cycles builds
+   the shape formulas as math/vector math/mix graphs: line-segment SDF,
+   circle, four-circle cloverleaf, hexagon SDF, grid line mask, two diagonal
+   line crosshatch and the regular/staggered hexagonal-lattice tilings
+   (`1.73205`/`0.866025`/`0.5` periods). Remaining: MaterialX `unifiednoise*`
+   and `flake2d/3d`, exact MaterialX Perlin noise parity, and
+   viewport/Scanline file-texture sampling.
 - Authored normals (helper 0.12.0, animated/skinned 0.13.0, blend-shape
   offsets 0.14.0): `UsdGeomPointBased.normals` (`vertex`, `faceVarying`,
   `uniform`, `constant`) are emitted per face corner as `meshes[].normals`

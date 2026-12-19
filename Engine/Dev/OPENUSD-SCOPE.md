@@ -332,7 +332,7 @@ coverage and loading, cleanup last. Phase 1 shipped 2026-12-13 (Â§11.1).
 | 2 | GeomSubset multi-material splits | M (3â€“5 d) | **DONE 2026-12-13** (helper, native 0.5.0) |
 | 3 | Deeper UsdShade (UV sets/transforms, channel routing, primvars) | M (4â€“6 d) | **DONE 2026-12-16** (primvar base color + per-map UV layers + texture scale/bias/wrap + Separate/Combine routing; native 0.11.0) |
 | 4 | Subdivision surfaces + NURBS/curve fidelity | M/L (5â€“10 d, spike-gated) | **DONE 2026-12-13** (curve basis/NURBS evaluation + 12-sided tubes; native 0.7.0) |
-| 5 | Native-helper coverage + load perf | M (5â€“8 d) | 1â€“4 (so the native path is not behind) — **coverage DONE, zero-copy reader DONE 2026-12-13, streaming/async DONE 2026-12-14; single-mesh OOM guard DONE 2026-12-15; progressive stream conversion DONE 2026-12-18 (0.23.0); parallel mesh conversion DONE 2026-12-18 (0.24.0); general shader networks DONE 2026-12-19 (0.25.0); procedural nodes DONE 2026-12-19 (0.26.0)** |
+| 5 | Native-helper coverage + load perf | M (5â€“8 d) | 1â€“4 (so the native path is not behind) — **coverage DONE, zero-copy reader DONE 2026-12-13, streaming/async DONE 2026-12-14; single-mesh OOM guard DONE 2026-12-15; progressive stream conversion DONE 2026-12-18 (0.23.0); parallel mesh conversion DONE 2026-12-18 (0.24.0); general shader networks DONE 2026-12-19 (0.25.0); procedural nodes DONE 2026-12-19 (0.26.0); shape-pattern nodes DONE 2026-12-19 (0.27.0)** |
 | 6 | Remove the frozen tinyusdz USD fallback | S (1â€“2 d) | **DONE 2026-12-15** (reader + `NATRON_HAVE_USD` gate removed; native helper is the sole path; `07-verify` green without overrides) |
 
 ### 11.1 UsdSkel skinning + blend shapes
@@ -455,8 +455,8 @@ knobs for its texture inputs (§11.19).
   `UsdPrimvarReader_float`/`_float3` graph leaves (mesh `primvars[]` channels),
   `UsdShadeNodeGraph` output traversal and `ND_constant`/`ND_convert`/
   `ND_swizzle`/`ND_image_*` aliases. Procedural shader nodes are covered by
-  helper 0.26.0 (§11.22); Cycles remains the fidelity target and
-  viewport/Scanline still do not sample file textures. Texture arithmetic and
+  helper 0.26.0 (§11.22) and shape patterns by 0.27.0 (§11.23); Cycles remains
+  the fidelity target and viewport/Scanline still do not sample file textures. Texture arithmetic and
   multi-texture `Combine` were covered by helper 0.22.0 (§11.20).
 
 ### 11.4 Subdivision surfaces + NURBS/curve fidelity
@@ -1135,8 +1135,42 @@ DONE (helper `usdhelper_native 0.26.0` + engine/Cycles).
   includes the fixture (9/9 archive-identical across thread counts); all USD
   suites + `07-verify` green.
 - **Remaining**: MaterialX shape-pattern nodes (`line`/`circle`/`cloverleaf`/
-  `hexagon`/`grid`/`crosshatch`/`tiled*`), `unifiednoise*`, `flake2d/3d`, and
-  viewport/Scanline file-texture sampling.
+  `hexagon`/`grid`/`crosshatch`/`tiled*`) were completed in 0.27.0 (§11.23);
+  `unifiednoise*`, `flake2d/3d`, exact MaterialX Perlin noise parity and
+  viewport/Scanline file-texture sampling remain.
+
+### 11.23 MaterialX shape-pattern nodes (helper 0.27.0)
+
+DONE (helper `usdhelper_native 0.27.0` + engine/Cycles).
+
+- **Helper**: `proc` covers `line`, `circle`, `cloverleaf`, `hexagon`, `grid`,
+  `crosshatch`, `tiledcircles`, `tiledcloverleafs`, `tiledhexagons`. Vec2
+  parameters (`center`, `point1`, `point2`) are emitted in a new `vparams`
+  map; scalar `radius`/`thickness`/`size` and `staggered` (0/1) go to
+  `params`. `texcoord` uses the existing UV chain; `grid`/`crosshatch`/
+  `tiled*` fold `uvtiling`/`uvoffset` into the UV affine as
+  `uv = texcoord * uvtiling - uvoffset`. `checkerboard` was corrected to the
+  same subtract-offset convention (previously additive).
+- **Engine/Cycles**: `MaterialTextureGraphNode::vparams` parsed from archive
+  JSON. `CyclesRenderer` builds each shape as a Cycles shader subgraph:
+  `line` (segment distance + clamp), `circle` (distance), `cloverleaf`
+  (four-circle union per MaterialX nodegraph), `hexagon` (IQ signed-distance
+  formula with MaterialX's axis swap), `grid` (per-tile line mask with
+  optional staggered rows), `crosshatch` (two diagonal line SDFs on the
+  folded tile vector), and the three tiled patterns (regular recentered
+  circle/cloverleaf/hexagon + staggered `1.73205`/`0.866025`/`0.5` lattice).
+  All are grayscale (float shapes repeated into gray color3).
+- **Fixtures / tests**: `usd_proc_graph.usda` adds `MatProcShapes` (circle,
+  line, hexagon combined to emission; cloverleaf on roughness) plus
+  `MatShapeGrid`, `MatShapeCross`, `MatShapeTiledCircles`,
+  `MatShapeTiledClover`, `MatShapeTiledHex` cards (10 meshes total);
+  `usd_proc_graph_test.py` verifies proc kinds, params/vparams, UV affines and
+  layers. New `usd_shape_render_test.py` renders a 3x3 grid of quads and
+  checks white coverage fractions: circle 0.385, cloverleaf 0.412, hexagon
+  0.421, line 0.099, grid 0.206, crosshatch 0.312, tiledcircles 0.507,
+  tiledcloverleafs 0.853, tiledhexagons 0.674 — `SHP RESULT DONE_OK`.
+  `usd_helper_threads_test` includes the extended fixture (9/9 identical);
+  all USD suites + `07-verify` green.
 
 ### Verification harness
 

@@ -38,7 +38,7 @@ reads that manifest.
 | `usd_shade_cube.usda` | Four cubes for deeper UsdShade: `ColorCube` drives `diffuseColor` from a `Col` primvar, `UVCube` samples its texture through `UsdTransform2d(scale 2,3 / translate .1,.2)` reading UV set `st2`, `MultiUV` (material `MatMulti`) reads emissive from `st3` through its own `UsdTransform2d(0.5,0.5,0.05,0.15)` while diffuse stays on `st` - emitting the per-map `UVL0_emissive` channel; and `FxCube` (material `MatFx`) exercises `UsdUVTexture` `scale`/`bias`, `wrapS`/`wrapT` and `Separate`/`Combine` routing: `DiffTex` scale(0.5,0.5,0.5,1) bias(0.1,0.05,0.2,0) wrapS clamp wrapT black; `RoughTex` via `Separate(outg)` (channel r) scale(0.5,0.75,1,1) bias(0.1,0.2,0,0) wrapS clamp; `MetalTex` output `r` -> `Combine(in2)` -> `Separate(outg)` scale(1,0.5,1,0.25) bias(0,0.05,0,0.1) wrapS mirror wrapT clamp. Checks primvar base color, UV-set selection, baked UV transforms, per-map UV layers and the `diffuse/roughness/metallic` `Scale`/`Bias`/`WrapS`/`WrapT` fields (`make_usd_shade_sample.py`, `usd_shade_test.py`). |
 | `usd_pbr_polish.usda` | PBR/polish fixture (helper 0.18-0.20): `SpecCube` material `MatPolish` has `specularColor` from `UsdUVTexture` on `st_spec` through `UsdTransform2d` + scale/bias/wrapS, and `displacement` from `UsdUVTexture` on `st_disp` through `UsdTransform2d` + scale/bias/wrapT; `ConstantTintCube`/`MatTint` has constant `specularColor=(0.25,0.5,0.75)`; `MathCube`/`MatMath` feeds constant multiply/add networks into diffuseColor/roughness/metallic/specularColor/emissiveColor. Checks archive fields, both per-map UV layers and constant-network folding (`make_usd_shade_sample.py`, `usd_shade_test.py`). |
 | `usd_tex_graph.usda` | Texture/network expression graph fixture (helper 0.22.0; general networks 0.25.0): `MatGraphMul` multiplies two textures on different UV sets (for diffuse and emissive); `MatGraphCombine` builds `Combine(TexA.r, TexB.r, 0.0)`; `MatGraphMix` uses `Mix(..., 0.5)` plus scalar roughness/metallic graphs; `MatGraphFunc` adds clamp/power/abs/smoothstep/remap + `UsdPrimvarReader_float`/`_float3` leaves and mesh `primvars[]`; `MatGraphNodeGraph` routes a texture x `ND_constant_color3` network through a `UsdShadeNodeGraph` output; `MatGraphMath` folds constant-only new-function networks (invert_color/power/clamp/smoothstep/remap/max_color). Checks `<slot>Graph` JSON, per-leaf UV layers/FX, neutralized scalar fields, primvar values and folded fields (`make_usd_shade_sample.py`, `usd_tex_graph_test.py`). `usd_tex_graph_render_test.py` renders emission multiply/Combine/mix graphs with per-leaf UV binding and scalar roughness/metallic graphs; `usd_network_render_test.py` renders 6 emission cubes covering function nodes (clamp/step/round/power/smoothstep/remap/invert), vector ops (luminance/dot/cross/normalize/length/distance), trig/log/exp, primvar leaves and NodeGraph output traversal. |
-| `usd_proc_graph.usda` | Procedural shader-network fixture (helper 0.26.0): four UV cards for `MatProcNoise` (noise2d via place2d scale/offset, fractal2d, cellnoise2d), `MatProcVoronoi` (worley2d color + noise3d/worley3d/fractal3d/cellnoise3d object-space with vector3 scale), `MatProcChecker` (checkerboard uvtiling/uvoffset) and `MatProcRamps` (ramplr/ramptb/splitlr/splittb/ramp4 on emissive/roughness/metallic/opacity/displacement). Checks `proc` graph nodes, params, coordinate modes, UV transforms/layers and neutralized fields (`make_usd_shade_sample.py`, `usd_proc_graph_test.py`). `usd_proc_render_test.py` renders checker/gradient/2D-noise/3D-noise quads through Cycles. |
+| `usd_proc_graph.usda` | Procedural + shape-pattern shader-network fixture (helper 0.26.0; shape nodes 0.27.0): ten UV cards — `MatProcNoise` (noise2d via place2d scale/offset, fractal2d, cellnoise2d), `MatProcVoronoi` (worley2d color + noise3d/worley3d/fractal3d/cellnoise3d object-space with vector3 scale), `MatProcChecker` (checkerboard uvtiling/uvoffset, subtract convention), `MatProcRamps` (ramplr/ramptb/splitlr/splittb/ramp4), `MatProcShapes` (circle/line/hexagon on emission via Combine, cloverleaf on roughness), `MatShapeGrid`, `MatShapeCross`, `MatShapeTiledCircles`, `MatShapeTiledClover`, `MatShapeTiledHex`. Checks `proc` graph nodes, params/vparams, coordinate modes, UV transforms/layers and neutralized fields (`make_usd_shade_sample.py`, `usd_proc_graph_test.py`). `usd_proc_render_test.py` renders checker/gradient/2D-noise/3D-noise quads; `usd_shape_render_test.py` renders a 3x3 grid of all nine shape patterns and checks coverage fractions. |
 | `usd_normals_cube.usda` | Three meshes for authored normals (helper 0.12.0): `HardCube` (faceVarying flat face normals: 24 corner normals on 8 vertices), `SmoothQuad` (vertex-interpolated (0.6, 0, 0.8) normals) and `HardCubeLH` (leftHanded hard-edge cube). Checks the per-corner `normals` array, no topology split in the archive, and Cycles hard-edge shading (`make_usd_normals_sample.py`, `usd_normals_test.py`, `usd_normals_render_test.py`). |
 | `usd_curves.usda` | One curve per basis: linear, cubic Bezier, cubic B-spline, Catmull-Rom and quadratic NURBS (per-point widths), a ranges-narrowed quadratic NURBS (`[0.5,1.5]`), a rational quadratic NURBS unit circle (weights), a periodic quadratic NURBS diamond, a high-curvature cubic Bezier (adaptive probe), and a Bezier ribbon (authored normals). Checks basis evaluation, rational weights, periodic domain/seam closure, NURBS `ranges` domain/width interpolation, adaptive refinement, round-vs-ribbon profile, per-corner curve normals (analytic radial tubes, geometric ribbons) and sampling density (`make_usd_curve_sample.py`, `usd_curve_test.py`). |
 | `usd_skel_curves.usda` | UsdSkel fixture with a linear `Curve` and a normals-backed `Ribbon` skinned to a 2-joint skeleton (frame 1 rest, frame 11 Tip rotated 90° about X). Generated by `make_usd_curve_sample.py`; `usd_curve_test.py` checks per-frame curve `anim.points` and skinned ribbon normals (helper 0.15.0). |
@@ -330,17 +330,22 @@ distance/invert/cos/log/exp (cyan). Prints `NETR RESULT DONE_OK`.
 Natron-install\bin\usdhelper\python\python.exe Natron\tools\usd-samples\make_usd_shade_sample.py
 Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_proc_graph_test.py
 Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_proc_render_test.py
+Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_shape_render_test.py
 ```
 
 `usd_proc_graph_test.py` loads `usd_proc_graph.usda` and verifies the `proc`
-graph JSON (noise/fractal/cell/worley/checker/ramps), MaterialX params, 2D UV
-affines/layers (`place2d` scale/offset, checkerboard `uvtiling`/`uvoffset`),
-3D object coordinates (`coordScale` from `vector3` multiply) and neutralized
-scalar fields. `usd_proc_render_test.py` writes an inline 2x2 emission-quad
-scene under `%TEMP%`: checkerboard red/green cells, `ramplr` red->blue
-gradient, `noise2d`/`fractal2d`/`cellnoise2d` RGB and `worley2d`/`noise3d`/
-`fractal3d` RGB — varied non-flat/non-black output. Prints `PROC RESULT
-DONE_OK`.
+graph JSON (noise/fractal/cell/worley/checker/ramps + shape patterns),
+MaterialX params/vparams, 2D UV affines/layers (`place2d` scale/offset,
+checkerboard/grid `uvtiling`/`-uvoffset`), 3D object coordinates
+(`coordScale` from `vector3` multiply) and neutralized scalar fields.
+`usd_proc_render_test.py` writes an inline 2x2 emission-quad scene under
+`%TEMP%`: checkerboard red/green cells, `ramplr` red->blue gradient,
+`noise2d`/`fractal2d`/`cellnoise2d` RGB and `worley2d`/`noise3d`/`fractal3d`
+RGB — varied non-flat/non-black output. `usd_shape_render_test.py` writes a
+3x3 grid of emission quads (circle/cloverleaf/hexagon, line/grid/crosshatch,
+tiledcircles/tiledcloverleafs/tiledhexagons) over a dark base and checks the
+white coverage of each cell (e.g. circle ~0.385, line ~0.099, grid ~0.206,
+tiledcircles ~0.507). Prints `PROC RESULT DONE_OK` / `SHP RESULT DONE_OK`.
 
 ## Test
 

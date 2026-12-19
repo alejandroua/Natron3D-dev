@@ -203,8 +203,8 @@ def main():
     ver = subprocess.run([exe, "--version"], stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE).stdout.decode("ascii", "replace")
     emit("version %s" % ver.strip())
-    if "0.26" not in ver:
-        fail("helper version %r lacks the 0.26 conversion" % ver.strip())
+    if "0.27" not in ver:
+        fail("helper version %r lacks the 0.27 conversion" % ver.strip())
 
     tmp = tempfile.mkdtemp(prefix="natron_usd_threads_")
     try:

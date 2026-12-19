@@ -1,4 +1,4 @@
-# Procedural shader-network test (helper 0.26.0).
+# Procedural + shape-pattern shader-network test (helper 0.27.0).
 #
 # Run inside Natron's headless interpreter:
 #   Natron-install\Renderer\NatronRenderer.exe \
@@ -181,8 +181,8 @@ def main():
         fail("parse failed: %r" % info)
         emit("RESULT FAILED 1")
         sys.exit(1)
-    if "4 mesh" not in info:
-        fail("expected 4 mesh entries: %r" % info)
+    if "10 mesh" not in info:
+        fail("expected 10 mesh entries: %r" % info)
     found = None
     t0 = time.time()
     while time.time() - t0 < 5.0:
@@ -198,8 +198,8 @@ def main():
     archive, manifest, base, _ = found
     gen = manifest.get("generator") or {}
     version = str(gen.get("version", "")) if isinstance(gen, dict) else ""
-    if not version.startswith("0.26"):
-        fail("generator %r (expected helper 0.26.x)" % version)
+    if not version.startswith("0.27"):
+        fail("generator %r (expected helper 0.27.x)" % version)
     mats = manifest.get("materials") or []
     by_name = {str(m.get("name", "")): (i, m) for i, m in enumerate(mats)}
 
@@ -331,7 +331,8 @@ def main():
             if root.get("type") != "proc" or root.get("proc") != "checker" or \
                     root.get("kind") != "color":
                 fail("MatProcChecker root=%r" % root)
-            near(root.get("uvTransform") or [], [2.0, 0.0, 0.25, 0.0, 4.0, 0.5],
+            near(root.get("uvTransform") or [],
+                 [2.0, 0.0, -0.25, 0.0, 4.0, -0.5],
                  "MatProcChecker uvTransform")
             if str(root.get("uvLayer", "")) != "UVL%d_emissive_0" % mi:
                 fail("MatProcChecker uvLayer=%r" % root.get("uvLayer"))
@@ -356,7 +357,7 @@ def main():
             else:
                 got = floats(archive, base,
                              layers["UVL%d_emissive_0" % mi]["uvs"], 2)
-                want = [(0.25, 0.5), (2.25, 0.5), (2.25, 4.5), (0.25, 4.5)]
+                want = [(-0.25, -0.5), (1.75, -0.5), (1.75, 3.5), (-0.25, 3.5)]
                 for k in range(4):
                     near(got[k], want[k], "MatProcChecker uv[%d]" % k)
 
@@ -414,6 +415,99 @@ def main():
             if names != want_names:
                 fail("MatProcRamps uvLayers=%r != %r"
                      % (sorted(names), sorted(want_names)))
+
+    # --- Shape-pattern nodes (helper 0.27.0) ------------------------------
+    if "MatProcShapes" not in by_name:
+        fail("missing MatProcShapes, got %r" % sorted(by_name))
+    else:
+        mi, mm = by_name["MatProcShapes"]
+        nodes, root = graph_nodes(mm, "emissiveGraph")
+        if nodes is not None:
+            if root.get("type") != "combine" or root.get("kind") != "color":
+                fail("MatProcShapes emissive root=%r" % root)
+            circ = find_proc(nodes, "circle")
+            lin = find_proc(nodes, "line")
+            hx = find_proc(nodes, "hexagon")
+            if not circ or not lin or not hx:
+                fail("MatProcShapes procs=%r" % proc_nodes(nodes))
+            else:
+                near((circ.get("vparams") or {}).get("center") or [],
+                     [0.5, 0.5], "MatProcShapes circle center")
+                near([(circ.get("params") or {}).get("radius")], [0.35],
+                     "MatProcShapes circle radius")
+                if str(circ.get("uvLayer", "")) != "UVL%d_emissive_0" % mi:
+                    fail("MatProcShapes circle uvLayer=%r" % circ.get("uvLayer"))
+                near((lin.get("vparams") or {}).get("center") or [],
+                     [0.0, 0.0], "MatProcShapes line center")
+                near((lin.get("vparams") or {}).get("point1") or [],
+                     [0.1, 0.2], "MatProcShapes line point1")
+                near((lin.get("vparams") or {}).get("point2") or [],
+                     [0.9, 0.8], "MatProcShapes line point2")
+                near([(lin.get("params") or {}).get("radius")], [0.05],
+                     "MatProcShapes line radius")
+                near((hx.get("vparams") or {}).get("center") or [],
+                     [0.5, 0.5], "MatProcShapes hexagon center")
+                near([(hx.get("params") or {}).get("radius")], [0.3],
+                     "MatProcShapes hexagon radius")
+                if str(hx.get("uvLayer", "")) != "UVL%d_emissive_2" % mi:
+                    fail("MatProcShapes hexagon uvLayer=%r" % hx.get("uvLayer"))
+        nodes, root = graph_nodes(mm, "roughnessGraph")
+        if nodes is not None:
+            if root.get("type") != "proc" or root.get("proc") != "cloverleaf":
+                fail("MatProcShapes cloverleaf root=%r" % root)
+            else:
+                near((root.get("vparams") or {}).get("center") or [],
+                     [0.5, 0.5], "MatProcShapes cloverleaf center")
+                near([(root.get("params") or {}).get("radius")], [0.4],
+                     "MatProcShapes cloverleaf radius")
+                if str(root.get("uvLayer", "")) != "UVL%d_roughness_0" % mi:
+                    fail("MatProcShapes cloverleaf uvLayer=%r"
+                         % root.get("uvLayer"))
+        mesh = mesh_for(manifest, mi)
+        if mesh is not None:
+            names = {str(l.get("name", "")) for l in (mesh.get("uvLayers") or [])}
+            want_names = {"UVL%d_roughness_0" % mi, "UVL%d_emissive_0" % mi,
+                          "UVL%d_emissive_1" % mi, "UVL%d_emissive_2" % mi}
+            if names != want_names:
+                fail("MatProcShapes uvLayers=%r != %r"
+                     % (sorted(names), sorted(want_names)))
+
+    color_specs = [
+        ("MatShapeGrid", "grid", {"thickness": 0.06, "staggered": 0.0},
+         [4.0, 0.0, -0.1, 0.0, 4.0, -0.2]),
+        ("MatShapeCross", "crosshatch", {"thickness": 0.08, "staggered": 1.0},
+         [3.0, 0.0, 0.0, 0.0, 3.0, 0.0]),
+        ("MatShapeTiledCircles", "tiledcircles",
+         {"size": 0.8, "staggered": 0.0}, [2.0, 0.0, 0.0, 0.0, 2.0, 0.0]),
+        ("MatShapeTiledClover", "tiledcloverleafs",
+         {"size": 0.7, "staggered": 1.0}, [3.0, 0.0, 0.0, 0.0, 2.0, 0.0]),
+        ("MatShapeTiledHex", "tiledhexagons",
+         {"size": 0.7, "staggered": 1.0}, [2.0, 0.0, 0.0, 0.0, 2.0, 0.0]),
+    ]
+    for mat_name, kind, params, tf in color_specs:
+        if mat_name not in by_name:
+            fail("missing %s, got %r" % (mat_name, sorted(by_name)))
+            continue
+        mi, mm = by_name[mat_name]
+        nodes, root = graph_nodes(mm, "emissiveGraph")
+        if nodes is None:
+            continue
+        if root.get("type") != "proc" or root.get("proc") != kind or \
+                root.get("kind") != "color":
+            fail("%s root=%r" % (mat_name, root))
+            continue
+        gotp = root.get("params") or {}
+        for k, want in params.items():
+            if abs(float(gotp.get(k, -99.0)) - want) > 1e-3:
+                fail("%s param %s=%r != %r" % (mat_name, k, gotp.get(k), want))
+        near(root.get("uvTransform") or [], tf, "%s uvTransform" % mat_name)
+        if str(root.get("uvLayer", "")) != "UVL%d_emissive_0" % mi:
+            fail("%s uvLayer=%r" % (mat_name, root.get("uvLayer")))
+        mesh = mesh_for(manifest, mi)
+        if mesh is not None:
+            names = {str(l.get("name", "")) for l in (mesh.get("uvLayers") or [])}
+            if names != {"UVL%d_emissive_0" % mi}:
+                fail("%s uvLayers=%r" % (mat_name, sorted(names)))
 
     try:
         c = app.createNode("fr.inria.built-in.Constant")

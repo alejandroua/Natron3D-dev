@@ -19,6 +19,7 @@
 #ifndef NATRON_ENGINE_MATERIALPROVIDER_H
 #define NATRON_ENGINE_MATERIALPROVIDER_H
 
+#include <array>
 #include <map>
 #include <string>
 #include <vector>
@@ -161,6 +162,7 @@ public:
         float coordScale[3] = {1.f, 1.f, 1.f};
         float coordOffset[3] = {0.f, 0.f, 0.f};
         std::map<std::string, float> params;
+        std::map<std::string, std::array<float, 3>> vparams;  // vec2 params (x,y[,z=0])
         float scale[4] = {1.f, 1.f, 1.f, 1.f};
         float bias[4] = {0.f, 0.f, 0.f, 0.f};
         std::string wrapS;

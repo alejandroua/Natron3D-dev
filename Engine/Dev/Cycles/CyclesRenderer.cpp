@@ -1615,6 +1615,359 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
             return nullptr;
         };
 
+        // MaterialX shape-pattern nodes (helper 0.27.0): line / circle /
+        // cloverleaf / hexagon + grid / crosshatch / tiledcircles /
+        // tiledcloverleafs / tiledhexagons. The helper has already baked
+        // texcoord * uvtiling - uvoffset into the proc leaf's UV layer.
+        auto procVParam = [&](const MaterialProvider::MaterialTextureGraphNode& n,
+                              const char* key, float dx, float dy,
+                              float& ox, float& oy) {
+            const auto it = n.vparams.find(std::string(key));
+            if (it == n.vparams.end()) {
+                ox = dx;
+                oy = dy;
+            } else {
+                ox = it->second[0];
+                oy = it->second[1];
+            }
+        };
+        auto shapeVecConst = [&](float x, float y) -> ccl::ShaderOutput* {
+            ccl::ColorNode* c = graph->create_node<ccl::ColorNode>();
+            c->set_value(ccl::make_float3(x, y, 0.0f));
+            return c->output("Color");
+        };
+        auto shapeVecBin = [&](ccl::NodeVectorMathType t, ccl::ShaderOutput* a,
+                               ccl::ShaderOutput* b) -> ccl::ShaderOutput* {
+            ccl::VectorMathNode* vm = graph->create_node<ccl::VectorMathNode>();
+            vm->set_math_type(t);
+            graph->connect(a, vm->input("Vector1"));
+            graph->connect(b, vm->input("Vector2"));
+            return vm->output("Vector");
+        };
+        auto shapeVecScale = [&](ccl::ShaderOutput* v, ccl::ShaderOutput* s)
+            -> ccl::ShaderOutput* {
+            ccl::VectorMathNode* vm = graph->create_node<ccl::VectorMathNode>();
+            vm->set_math_type(ccl::NODE_VECTOR_MATH_SCALE);
+            graph->connect(v, vm->input("Vector1"));
+            graph->connect(s, vm->input("Scale"));
+            return vm->output("Vector");
+        };
+        auto shapeVecVal = [&](ccl::NodeVectorMathType t, ccl::ShaderOutput* a,
+                               ccl::ShaderOutput* b) -> ccl::ShaderOutput* {
+            ccl::VectorMathNode* vm = graph->create_node<ccl::VectorMathNode>();
+            vm->set_math_type(t);
+            graph->connect(a, vm->input("Vector1"));
+            graph->connect(b, vm->input("Vector2"));
+            return vm->output("Value");
+        };
+        auto shapeSplit2 = [&](ccl::ShaderOutput* v, ccl::ShaderOutput*& x,
+                               ccl::ShaderOutput*& y) {
+            ccl::SeparateXYZNode* sep =
+                graph->create_node<ccl::SeparateXYZNode>();
+            graph->connect(v, sep->input("Vector"));
+            x = sep->output("X");
+            y = sep->output("Y");
+        };
+        auto shapeVecFromXY = [&](ccl::ShaderOutput* x, ccl::ShaderOutput* y)
+            -> ccl::ShaderOutput* {
+            ccl::CombineColorNode* c = graph->create_node<ccl::CombineColorNode>();
+            graph->connect(x, c->input("Red"));
+            graph->connect(y, c->input("Green"));
+            graph->connect(makeConstValue(0.0f), c->input("Blue"));
+            return c->output("Color");
+        };
+        auto shapeGray = [&](ccl::ShaderOutput* s) -> ccl::ShaderOutput* {
+            ccl::CombineColorNode* c = graph->create_node<ccl::CombineColorNode>();
+            graph->connect(s, c->input("Red"));
+            graph->connect(s, c->input("Green"));
+            graph->connect(s, c->input("Blue"));
+            return c->output("Color");
+        };
+        auto shapeMod = [&](ccl::ShaderOutput* a, float m) -> ccl::ShaderOutput* {
+            ccl::MathNode* n = graph->create_node<ccl::MathNode>();
+            n->set_math_type(ccl::NODE_MATH_FLOORED_MODULO);
+            graph->connect(a, n->input("Value1"));
+            graph->connect(makeConstValue(m), n->input("Value2"));
+            return n->output("Value");
+        };
+        auto shapeClamp = [&](ccl::ShaderOutput* a, float lo, float hi)
+            -> ccl::ShaderOutput* {
+            ccl::ClampNode* c = graph->create_node<ccl::ClampNode>();
+            c->set_clamp_type(ccl::NODE_CLAMP_RANGE);
+            graph->connect(a, c->input("Value"));
+            graph->connect(makeConstValue(lo), c->input("Min"));
+            graph->connect(makeConstValue(hi), c->input("Max"));
+            return c->output("Result");
+        };
+        auto shapeIfGreater = [&](ccl::ShaderOutput* v1, ccl::ShaderOutput* v2,
+                                  ccl::ShaderOutput* in1,
+                                  ccl::ShaderOutput* in2)
+            -> ccl::ShaderOutput* {
+            ccl::ShaderOutput* gt =
+                mathNodeB(ccl::NODE_MATH_GREATER_THAN, v1, v2);
+            ccl::MixFloatNode* mx = graph->create_node<ccl::MixFloatNode>();
+            mx->set_use_clamp(false);
+            graph->connect(in2, mx->input("A"));
+            graph->connect(in1, mx->input("B"));
+            graph->connect(gt, mx->input("Factor"));
+            return mx->output("Result");
+        };
+        auto shapeCircleVal = [&](ccl::ShaderOutput* pt, ccl::ShaderOutput* center,
+                                  ccl::ShaderOutput* radius)
+            -> ccl::ShaderOutput* {
+            ccl::ShaderOutput* d =
+                shapeVecVal(ccl::NODE_VECTOR_MATH_DISTANCE, pt, center);
+            ccl::ShaderOutput* outside =
+                mathNodeB(ccl::NODE_MATH_GREATER_THAN, d, radius);
+            return mathNodeB(ccl::NODE_MATH_SUBTRACT, makeConstValue(1.0f),
+                             outside);
+        };
+        auto shapeLineVal = [&](ccl::ShaderOutput* pt, ccl::ShaderOutput* center,
+                                ccl::ShaderOutput* p1, ccl::ShaderOutput* p2,
+                                ccl::ShaderOutput* radius)
+            -> ccl::ShaderOutput* {
+            ccl::ShaderOutput* delta =
+                shapeVecBin(ccl::NODE_VECTOR_MATH_SUBTRACT, pt, center);
+            ccl::ShaderOutput* pa =
+                shapeVecBin(ccl::NODE_VECTOR_MATH_SUBTRACT, delta, p1);
+            ccl::ShaderOutput* ba =
+                shapeVecBin(ccl::NODE_VECTOR_MATH_SUBTRACT, p2, p1);
+            ccl::ShaderOutput* dot1 =
+                shapeVecVal(ccl::NODE_VECTOR_MATH_DOT_PRODUCT, pa, ba);
+            ccl::ShaderOutput* dot2 =
+                shapeVecVal(ccl::NODE_VECTOR_MATH_DOT_PRODUCT, ba, ba);
+            ccl::ShaderOutput* h =
+                mathNodeB(ccl::NODE_MATH_DIVIDE, dot1, dot2);
+            h = shapeClamp(h, 0.0f, 1.0f);
+            ccl::ShaderOutput* scaled = shapeVecScale(ba, h);
+            ccl::ShaderOutput* d =
+                shapeVecVal(ccl::NODE_VECTOR_MATH_DISTANCE, pa, scaled);
+            ccl::ShaderOutput* outside =
+                mathNodeB(ccl::NODE_MATH_GREATER_THAN, d, radius);
+            return mathNodeB(ccl::NODE_MATH_SUBTRACT, makeConstValue(1.0f),
+                             outside);
+        };
+        auto shapeCloverVal = [&](ccl::ShaderOutput* pt, ccl::ShaderOutput* center,
+                                  ccl::ShaderOutput* radius)
+            -> ccl::ShaderOutput* {
+            ccl::ShaderOutput* two = makeConstValue(2.0f);
+            ccl::ShaderOutput* cd = shapeVecScale(center, two);
+            ccl::ShaderOutput* sd = shapeVecScale(pt, two);
+            ccl::ShaderOutput* sx = nullptr;
+            ccl::ShaderOutput* sy = nullptr;
+            shapeSplit2(sd, sx, sy);
+            ccl::ShaderOutput* xs = mathNodeB(ccl::NODE_MATH_ADD, sx, radius);
+            ccl::ShaderOutput* xsub =
+                mathNodeB(ccl::NODE_MATH_SUBTRACT, sx, radius);
+            ccl::ShaderOutput* ys = mathNodeB(ccl::NODE_MATH_ADD, sy, radius);
+            ccl::ShaderOutput* ysub =
+                mathNodeB(ccl::NODE_MATH_SUBTRACT, sy, radius);
+            ccl::ShaderOutput* m1 = shapeCircleVal(
+                shapeVecFromXY(xs, sy), cd, radius);
+            ccl::ShaderOutput* m2 = shapeCircleVal(
+                shapeVecFromXY(xsub, sy), cd, radius);
+            ccl::ShaderOutput* m3 = shapeCircleVal(
+                shapeVecFromXY(sx, ysub), cd, radius);
+            ccl::ShaderOutput* m4 = shapeCircleVal(
+                shapeVecFromXY(sx, ys), cd, radius);
+            ccl::ShaderOutput* m12 =
+                mathNodeB(ccl::NODE_MATH_MAXIMUM, m1, m2);
+            ccl::ShaderOutput* m34 =
+                mathNodeB(ccl::NODE_MATH_MAXIMUM, m3, m4);
+            return mathNodeB(ccl::NODE_MATH_MAXIMUM, m12, m34);
+        };
+        auto shapeHexVal = [&](ccl::ShaderOutput* pt, ccl::ShaderOutput* center,
+                               ccl::ShaderOutput* radius)
+            -> ccl::ShaderOutput* {
+            // Inigo Quilez hexagon SDF (inscribed in radius), MaterialX swap.
+            ccl::ShaderOutput* delta =
+                shapeVecBin(ccl::NODE_VECTOR_MATH_SUBTRACT, pt, center);
+            ccl::ShaderOutput* dx = nullptr;
+            ccl::ShaderOutput* dy = nullptr;
+            shapeSplit2(delta, dx, dy);
+            ccl::ShaderOutput* ax = mathNodeU(ccl::NODE_MATH_ABSOLUTE, dx);
+            ccl::ShaderOutput* ay = mathNodeU(ccl::NODE_MATH_ABSOLUTE, dy);
+            ccl::ShaderOutput* p = shapeVecFromXY(ay, ax);
+            ccl::ShaderOutput* k = shapeVecConst(-0.866025f, 0.5f);
+            ccl::ShaderOutput* dot0 =
+                shapeVecVal(ccl::NODE_VECTOR_MATH_DOT_PRODUCT, k, p);
+            ccl::ShaderOutput* min0 =
+                mathNodeB(ccl::NODE_MATH_MINIMUM, dot0, makeConstValue(0.0f));
+            ccl::ShaderOutput* twoMin =
+                mathNodeB(ccl::NODE_MATH_MULTIPLY, min0, makeConstValue(2.0f));
+            ccl::ShaderOutput* off = shapeVecScale(k, twoMin);
+            ccl::ShaderOutput* p2 =
+                shapeVecBin(ccl::NODE_VECTOR_MATH_SUBTRACT, p, off);
+            ccl::ShaderOutput* p2x = nullptr;
+            ccl::ShaderOutput* p2y = nullptr;
+            shapeSplit2(p2, p2x, p2y);
+            ccl::ShaderOutput* lo = mathNodeB(
+                ccl::NODE_MATH_MULTIPLY, radius, makeConstValue(-0.57735f));
+            ccl::ShaderOutput* hi = mathNodeB(
+                ccl::NODE_MATH_MULTIPLY, radius, makeConstValue(0.57735f));
+            ccl::ClampNode* c = graph->create_node<ccl::ClampNode>();
+            c->set_clamp_type(ccl::NODE_CLAMP_RANGE);
+            graph->connect(p2x, c->input("Value"));
+            graph->connect(lo, c->input("Min"));
+            graph->connect(hi, c->input("Max"));
+            ccl::ShaderOutput* p3y =
+                mathNodeB(ccl::NODE_MATH_SUBTRACT, p2y, radius);
+            return mathNodeB(ccl::NODE_MATH_LESS_THAN, p3y,
+                             makeConstValue(0.0f));
+        };
+        auto shapeAt = [&](const std::string& kind, ccl::ShaderOutput* pt,
+                           ccl::ShaderOutput* center, ccl::ShaderOutput* radius)
+            -> ccl::ShaderOutput* {
+            if (kind == "circle") return shapeCircleVal(pt, center, radius);
+            if (kind == "cloverleaf")
+                return shapeCloverVal(pt, center, radius);
+            if (kind == "hexagon") return shapeHexVal(pt, center, radius);
+            if (kind == "line") {
+                return shapeLineVal(pt, center, shapeVecConst(0.25f, 0.25f),
+                                    shapeVecConst(0.75f, 0.75f), radius);
+            }
+            return nullptr;
+        };
+        auto shapeScalar = [&](const MaterialProvider::MaterialTextureGraphNode& n)
+            -> ccl::ShaderOutput* {
+            const std::string& p = n.proc;
+            ccl::ShaderOutput* uv = uvOutputFor(n.uvLayer);
+            auto v2 = [&](const char* key, float dx, float dy) {
+                float x = dx, y = dy;
+                procVParam(n, key, dx, dy, x, y);
+                return shapeVecConst(x, y);
+            };
+            if (p == "line") {
+                return shapeLineVal(uv, v2("center", 0, 0),
+                                    v2("point1", 0.25f, 0.25f),
+                                    v2("point2", 0.75f, 0.75f),
+                                    makeConstValue(procParam(n, "radius", 0.1f)));
+            }
+            if (p == "circle" || p == "cloverleaf" || p == "hexagon") {
+                ccl::ShaderOutput* center = v2("center", 0, 0);
+                ccl::ShaderOutput* rad =
+                    makeConstValue(procParam(n, "radius", 0.5f));
+                if (p == "circle") return shapeCircleVal(uv, center, rad);
+                if (p == "cloverleaf")
+                    return shapeCloverVal(uv, center, rad);
+                return shapeHexVal(uv, center, rad);
+            }
+            if (p == "grid" || p == "crosshatch") {
+                ccl::ShaderOutput* x = nullptr;
+                ccl::ShaderOutput* y = nullptr;
+                shapeSplit2(uv, x, y);
+                ccl::ShaderOutput* one = makeConstValue(1.0f);
+                ccl::ShaderOutput* zero = makeConstValue(0.0f);
+                const float thick = procParam(n, "thickness", 0.05f);
+                ccl::ShaderOutput* tts =
+                    mathNodeB(ccl::NODE_MATH_SUBTRACT, one,
+                              makeConstValue(thick));
+                ccl::ShaderOutput* modY = shapeMod(y, 1.0f);
+                ccl::ShaderOutput* modYrow = shapeMod(y, 2.0f);
+                ccl::ShaderOutput* modY2 =
+                    mathNodeB(ccl::NODE_MATH_MULTIPLY, modY,
+                              makeConstValue(2.0f));
+                ccl::ShaderOutput* alt = shapeIfGreater(
+                    modYrow, one, makeConstValue(0.5f), zero);
+                ccl::ShaderOutput* shiftX =
+                    mathNodeB(ccl::NODE_MATH_ADD, x, alt);
+                ccl::ShaderOutput* xsel =
+                    procParam(n, "staggered", 0.0f) >= 0.5f ? shiftX : x;
+                ccl::ShaderOutput* modX = shapeMod(xsel, 1.0f);
+                ccl::ShaderOutput* modX2 =
+                    mathNodeB(ccl::NODE_MATH_MULTIPLY, modX,
+                              makeConstValue(2.0f));
+                ccl::ShaderOutput* subX1 =
+                    mathNodeB(ccl::NODE_MATH_SUBTRACT, modX2, one);
+                ccl::ShaderOutput* subY1 =
+                    mathNodeB(ccl::NODE_MATH_SUBTRACT, modY2, one);
+                ccl::ShaderOutput* absX =
+                    mathNodeU(ccl::NODE_MATH_ABSOLUTE, subX1);
+                ccl::ShaderOutput* absY =
+                    mathNodeU(ccl::NODE_MATH_ABSOLUTE, subY1);
+                ccl::ShaderOutput* xdet =
+                    shapeIfGreater(absX, tts, zero, one);
+                ccl::ShaderOutput* ydet =
+                    shapeIfGreater(absY, tts, zero, one);
+                if (p == "grid") {
+                    ccl::ShaderOutput* mn =
+                        mathNodeB(ccl::NODE_MATH_MINIMUM, xdet, ydet);
+                    return mathNodeB(ccl::NODE_MATH_SUBTRACT, one, mn);
+                }
+                ccl::ShaderOutput* sample = shapeVecFromXY(subX1, subY1);
+                ccl::ShaderOutput* zv = shapeVecConst(0.0f, 0.0f);
+                ccl::ShaderOutput* th = makeConstValue(thick);
+                ccl::ShaderOutput* l1 = shapeLineVal(
+                    sample, zv, shapeVecConst(1.0f, 1.0f),
+                    shapeVecConst(-1.0f, -1.0f), th);
+                ccl::ShaderOutput* l2 = shapeLineVal(
+                    sample, zv, shapeVecConst(-1.0f, 1.0f),
+                    shapeVecConst(1.0f, -1.0f), th);
+                return mathNodeB(ccl::NODE_MATH_MAXIMUM, l1, l2);
+            }
+            const bool tiled = p == "tiledcircles" ||
+                               p == "tiledcloverleafs" ||
+                               p == "tiledhexagons";
+            if (!tiled) return nullptr;
+            const std::string kind =
+                p == "tiledcircles" ? "circle"
+                : p == "tiledcloverleafs" ? "cloverleaf" : "hexagon";
+            const bool isClover = kind == "cloverleaf";
+            ccl::ShaderOutput* x = nullptr;
+            ccl::ShaderOutput* y = nullptr;
+            shapeSplit2(uv, x, y);
+            ccl::ShaderOutput* one = makeConstValue(1.0f);
+            ccl::ShaderOutput* zero = makeConstValue(0.0f);
+            ccl::ShaderOutput* zv = shapeVecConst(0.0f, 0.0f);
+            ccl::ShaderOutput* size = makeConstValue(procParam(n, "size", 0.5f));
+            const bool staggered = procParam(n, "staggered", 0.0f) >= 0.5f;
+            if (!staggered) {
+                ccl::ShaderOutput* mx =
+                    mathNodeB(ccl::NODE_MATH_MULTIPLY, shapeMod(x, 1.0f),
+                              makeConstValue(2.0f));
+                ccl::ShaderOutput* my =
+                    mathNodeB(ccl::NODE_MATH_MULTIPLY, shapeMod(y, 1.0f),
+                              makeConstValue(2.0f));
+                ccl::ShaderOutput* rc = shapeVecFromXY(
+                    mathNodeB(ccl::NODE_MATH_SUBTRACT, mx, one),
+                    mathNodeB(ccl::NODE_MATH_SUBTRACT, my, one));
+                return shapeAt(kind, rc, zv, size);
+            }
+            const float yPeriod = isClover ? 1.0f : 1.73205f;
+            const float yThresh = isClover ? 0.5f : 0.866025f;
+            const float yMod = isClover ? 0.5f : 0.866025f;
+            ccl::ShaderOutput* staggY = shapeMod(y, yPeriod);
+            ccl::ShaderOutput* deltaX = shapeIfGreater(
+                staggY, makeConstValue(yThresh), makeConstValue(0.5f), zero);
+            ccl::ShaderOutput* shiftX =
+                mathNodeB(ccl::NODE_MATH_ADD, x, deltaX);
+            ccl::ShaderOutput* modX1 = shapeMod(shiftX, 1.0f);
+            ccl::ShaderOutput* modY1 = shapeMod(y, yMod);
+            ccl::ShaderOutput* adj1 =
+                mathNodeB(ccl::NODE_MATH_SUBTRACT, one, modX1);
+            ccl::ShaderOutput* adj2 =
+                mathNodeB(ccl::NODE_MATH_SUBTRACT, modX1,
+                          makeConstValue(0.5f));
+            ccl::ShaderOutput* adj3 =
+                mathNodeB(ccl::NODE_MATH_SUBTRACT, makeConstValue(yMod),
+                          modY1);
+            ccl::ShaderOutput* c1 = shapeVecFromXY(modX1, modY1);
+            ccl::ShaderOutput* c2 = shapeVecFromXY(adj1, modY1);
+            ccl::ShaderOutput* c3 = shapeVecFromXY(adj2, adj3);
+            ccl::ShaderOutput* rad =
+                mathNodeB(ccl::NODE_MATH_MULTIPLY, size, makeConstValue(0.5f));
+            ccl::ShaderOutput* m1 = shapeAt(kind, c1, zv, rad);
+            ccl::ShaderOutput* m2 = shapeAt(kind, c2, zv, rad);
+            ccl::ShaderOutput* m3 = shapeAt(kind, c3, zv, rad);
+            ccl::ShaderOutput* m12 =
+                mathNodeB(ccl::NODE_MATH_MAXIMUM, m1, m2);
+            return mathNodeB(ccl::NODE_MATH_MAXIMUM, m12, m3);
+        };
+        auto procShapeScalar = [&](const MaterialProvider::MaterialTextureGraphNode& n)
+            -> ccl::ShaderOutput* {
+            return shapeScalar(n);
+        };
+
         compileColor = [&](int idx) -> ccl::ShaderOutput* {
             if (idx < 0 || idx >= (int)g.nodes.size()) return nullptr;
             if (colorMemo[idx]) return colorMemo[idx];
@@ -1671,6 +2024,15 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
                                p == "ramp_4" || p == "split_lr" ||
                                p == "split_tb") {
                         out = procRampOutput(n, true);
+                    } else if (p == "line" || p == "circle" ||
+                               p == "cloverleaf" || p == "hexagon" ||
+                               p == "grid" || p == "crosshatch" ||
+                               p == "tiledcircles" ||
+                               p == "tiledcloverleafs" ||
+                               p == "tiledhexagons") {
+                        ccl::ShaderOutput* s = procShapeScalar(n);
+                        if (!s) return nullptr;
+                        out = shapeGray(s);
                     } else {
                         return nullptr;
                     }
@@ -1832,6 +2194,14 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
                                p == "ramp_4" || p == "split_lr" ||
                                p == "split_tb") {
                         out = procRampOutput(n, false);
+                    } else if (p == "line" || p == "circle" ||
+                               p == "cloverleaf" || p == "hexagon" ||
+                               p == "grid" || p == "crosshatch" ||
+                               p == "tiledcircles" ||
+                               p == "tiledcloverleafs" ||
+                               p == "tiledhexagons") {
+                        out = procShapeScalar(n);
+                        if (!out) return nullptr;
                     } else {
                         return nullptr;
                     }

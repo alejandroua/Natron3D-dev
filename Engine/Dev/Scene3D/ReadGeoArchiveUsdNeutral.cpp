@@ -1094,6 +1094,18 @@ parseUsdNeutralArchiveParts(const unsigned char* jsonData,
                                         n.params[it.key()] = it.value().get<float>();
                                 }
                             }
+                            if (jn.contains("vparams") && jn["vparams"].is_object()) {
+                                for (auto it = jn["vparams"].begin();
+                                     it != jn["vparams"].end(); ++it) {
+                                    if (!it.value().is_array()) continue;
+                                    std::array<float, 3> v = {0.f, 0.f, 0.f};
+                                    for (std::size_t i = 0;
+                                         i < it.value().size() && i < 3; ++i)
+                                        if (it.value()[i].is_number())
+                                            v[i] = it.value()[i].get<float>();
+                                    n.vparams[it.key()] = v;
+                                }
+                            }
                             if (jn.contains("inputs") && jn["inputs"].is_array()) {
                                 for (const json& ji : jn["inputs"])
                                     if (ji.is_number())

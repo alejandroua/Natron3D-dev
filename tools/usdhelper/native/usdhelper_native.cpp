@@ -212,6 +212,24 @@ std::string shaderProcKindFromId(const std::string& id, int* dimsOut) {
     if (has("ramp4") || pair("ramp", "4")) { setD(2); return "ramp_4"; }
     if (has("splitlr") || pair("split", "lr")) { setD(2); return "split_lr"; }
     if (has("splittb") || pair("split", "tb")) { setD(2); return "split_tb"; }
+    if (has("tiledcircles") || pair("tiled", "circles")) {
+        setD(2);
+        return "tiledcircles";
+    }
+    if (has("tiledcloverleafs") || pair("tiled", "cloverleafs")) {
+        setD(2);
+        return "tiledcloverleafs";
+    }
+    if (has("tiledhexagons") || pair("tiled", "hexagons")) {
+        setD(2);
+        return "tiledhexagons";
+    }
+    if (has("crosshatch")) { setD(2); return "crosshatch"; }
+    if (has("grid")) { setD(2); return "grid"; }
+    if (has("cloverleaf")) { setD(2); return "cloverleaf"; }
+    if (has("hexagon")) { setD(2); return "hexagon"; }
+    if (has("circle")) { setD(2); return "circle"; }
+    if (has("line")) { setD(2); return "line"; }
     return "";
 }
 
@@ -1790,6 +1808,14 @@ struct Emitter {
                     dst[3] = dflt[3];
                     return true;
                 }
+                if (vv.IsHolding<GfVec2f>()) {
+                    const GfVec2f& c = vv.UncheckedGet<GfVec2f>();
+                    dst[0] = c[0];
+                    dst[1] = c[1];
+                    dst[2] = dflt[2];
+                    dst[3] = dflt[3];
+                    return true;
+                }
                 double d = 0.0;
                 if (numFromValue(vv, d)) {
                     for (int i = 0; i < 4; ++i) dst[i] = (float)d;
@@ -2009,6 +2035,7 @@ struct Emitter {
                 float coordScale[3] = {1.f, 1.f, 1.f};
                 float coordOffset[3] = {0.f, 0.f, 0.f};
                 std::map<std::string, float> params;
+                std::map<std::string, std::array<float, 4>> vparams;
             };
             struct ExprGraph {
                 std::vector<ExprNode> nodes;
@@ -2084,6 +2111,13 @@ struct Emitter {
                             for (const auto& kv : n.params)
                                 po[kv.first] = kv.second;
                             o["params"] = po;
+                        }
+                        if (!n.vparams.empty()) {
+                            json vo = json::object();
+                            for (const auto& kv : n.vparams)
+                                vo[kv.first] = json::array(
+                                    {kv.second[0], kv.second[1]});
+                            o["vparams"] = vo;
                         }
                         if (!n.inputs.empty()) o["inputs"] = n.inputs;
                     } else if (n.type == "tex") {
@@ -2661,7 +2695,16 @@ struct Emitter {
                         procKind == "ramp_lr" || procKind == "ramp_tb" ||
                         procKind == "ramp_4" || procKind == "split_lr" ||
                         procKind == "split_tb";
+                    const bool shapeSimple =
+                        procKind == "line" || procKind == "circle" ||
+                        procKind == "cloverleaf" || procKind == "hexagon";
+                    const bool shapeTiled =
+                        procKind == "grid" || procKind == "crosshatch" ||
+                        procKind == "tiledcircles" ||
+                        procKind == "tiledcloverleafs" ||
+                        procKind == "tiledhexagons";
                     const bool uvBased = procKind == "checker" || rampLike ||
+                                         shapeSimple || shapeTiled ||
                                          procKind == "noise" ||
                                          procKind == "fractal" ||
                                          procKind == "cell" ||
@@ -2669,7 +2712,7 @@ struct Emitter {
                     float uvXf[6] = {1, 0, 0, 0, 1, 0};
                     if (uvBased && procDims == 2) {
                         UsdShadeInput ti = src.GetInput(TfToken("texcoord"));
-                        if (!ti && rampLike)
+                        if (!ti && (rampLike || shapeSimple || shapeTiled))
                             ti = src.GetInput(TfToken("st"));
                         std::string set;
                         if (!traceUvCoord(ti, set, uvXf)) return -1;
@@ -2721,8 +2764,9 @@ struct Emitter {
                                       offs, dO);
                         const Aff2 base = {uvXf[0], uvXf[1], uvXf[2],
                                            uvXf[3], uvXf[4], uvXf[5]};
+                        // MaterialX checkerboard: uv = texcoord * uvtiling - uvoffset
                         const Aff2 chk = affCompose(
-                            affTranslate(offs[0], offs[1]),
+                            affTranslate(-offs[0], -offs[1]),
                             affScale(tiling[0], tiling[1]));
                         const Aff2 res = affCompose(chk, base);
                         const float rf[6] = {res[0], res[1], res[2],
@@ -2739,6 +2783,74 @@ struct Emitter {
                                     : -1;
                         if (i2 < 0) i2 = g.addConst(black, kExprColor);
                         pn.inputs = {i1, i2};
+                        return g.add(pn);
+                    }
+                    if (shapeSimple || shapeTiled) {
+                        auto readBp = [&](const char* nm, float dflt) -> float {
+                            UsdShadeInput vi = src.GetInput(TfToken(nm));
+                            if (!vi) return dflt;
+                            VtValue vv;
+                            if (vi.Get(&vv, tc)) {
+                                if (vv.IsHolding<bool>())
+                                    return vv.UncheckedGet<bool>() ? 1.f : 0.f;
+                                double d = 0.0;
+                                if (numFromValue(vv, d))
+                                    return d != 0.0 ? 1.f : 0.f;
+                            }
+                            float v[4] = {dflt, dflt, dflt, dflt};
+                            if (evalConst(vi, v, 0))
+                                return v[0] != 0.f ? 1.f : 0.f;
+                            return dflt;
+                        };
+                        auto readV2p = [&](const char* nm, float dx,
+                                           float dy, const char* key) {
+                            float out[2] = {dx, dy};
+                            const float dflt[2] = {dx, dy};
+                            UsdShadeInput vi = src.GetInput(TfToken(nm));
+                            if (vi) evalConstVec2(vi, out, dflt);
+                            pn.vparams[key] = {out[0], out[1], 0.f, 0.f};
+                        };
+                        if (shapeTiled) {
+                            float tiling[2] = {1, 1}, offs[2] = {0, 0};
+                            const float dT[2] = {1, 1}, dO[2] = {0, 0};
+                            evalConstVec2(src.GetInput(TfToken("uvtiling")),
+                                          tiling, dT);
+                            evalConstVec2(src.GetInput(TfToken("uvoffset")),
+                                          offs, dO);
+                            const Aff2 base = {uvXf[0], uvXf[1], uvXf[2],
+                                               uvXf[3], uvXf[4], uvXf[5]};
+                            // MaterialX shape nodes: uv = texcoord * uvtiling - uvoffset
+                            const Aff2 tf = affCompose(
+                                affTranslate(-offs[0], -offs[1]),
+                                affScale(tiling[0], tiling[1]));
+                            const Aff2 res = affCompose(tf, base);
+                            const float rf[6] = {res[0], res[1], res[2],
+                                                 res[3], res[4], res[5]};
+                            storeXf(rf);
+                        } else {
+                            storeXf(uvXf);
+                        }
+                        if (procKind == "line") {
+                            readV2p("center", 0.f, 0.f, "center");
+                            readV2p("point1", 0.25f, 0.25f, "point1");
+                            readV2p("point2", 0.75f, 0.75f, "point2");
+                            pn.params["radius"] = readP("radius", 0.1f);
+                        } else if (procKind == "circle" ||
+                                   procKind == "cloverleaf" ||
+                                   procKind == "hexagon") {
+                            readV2p("center", 0.f, 0.f, "center");
+                            pn.params["radius"] = readP("radius", 0.5f);
+                        } else if (procKind == "grid" ||
+                                   procKind == "crosshatch") {
+                            pn.params["thickness"] =
+                                readP("thickness", 0.05f);
+                            pn.params["staggered"] =
+                                readBp("staggered", 0.f);
+                        } else {
+                            pn.params["size"] = readP("size", 0.5f);
+                            pn.params["staggered"] =
+                                readBp("staggered", 0.f);
+                        }
                         return g.add(pn);
                     }
                     if (rampLike) {
@@ -7073,7 +7185,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.26.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.27.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
@@ -7281,7 +7393,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.26.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.27.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;
