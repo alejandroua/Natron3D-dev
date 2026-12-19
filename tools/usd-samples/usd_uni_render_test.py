@@ -1,4 +1,4 @@
-# Cycles render test for unifiednoise2d/3d + flake2d (helper 0.28.0).
+# Cycles render test for unifiednoise2d/3d + flake2d (helper 0.29.0).
 #
 # Run inside Natron's headless interpreter:
 #   Natron-install\Renderer\NatronRenderer.exe \
@@ -9,7 +9,9 @@
 #   middle: unifiednoise2d type 3 (Fractal) | unifiednoise3d type 0 | unifiednoise3d type 2
 #   bottom: flake2d presence | flake2d rand | flake2d flakenormal
 # Unified noise quads use a dark 0.03 base so the quad is distinguishable from
-# the black background; checks non-flat grayscale variation per cell.
+# the black background; checks non-flat grayscale variation per cell, then
+# compares 120 interior samples of every cell against the MaterialX reference
+# port (matx_noise_ref.py): PARITY median/p90/within12 per cell.
 # Prints "UNI PASS/FAIL" lines and "UNI RESULT DONE_OK" on success.
 
 import os
@@ -17,6 +19,12 @@ import struct
 import sys
 import time
 import zlib
+
+for _a in sys.argv[1:]:
+    if os.path.isfile(_a):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(_a)))
+        break
+import matx_noise_ref as mx
 
 TMP = os.environ.get("TEMP") or os.environ.get("TMP") or r"C:\Windows\Temp"
 OUTD = os.path.join(TMP, "natron_usd_uni_render")
@@ -318,6 +326,81 @@ def cell_stats(path):
     return out
 
 
+def _parity_expected(cell, uu, vv, wx, wy):
+    if cell == 0:
+        v = mx.perlin2(uu * 4.0 + 0.13, vv * 4.0 + 0.27) * 0.5 + 0.5
+        return (v, v, v)
+    if cell == 1:
+        v = mx.cell_float2(uu * 6.0, vv * 6.0)
+        return (v, v, v)
+    if cell == 2:
+        v = mx.worley2((uu * 5.0, vv * 5.0), 0.7, 0, 0)
+        v = max(0.0, min(1.0, v))
+        return (v, v, v)
+    if cell == 3:
+        v = mx.fractal3(uu * 3.0 + 0.2, vv * 3.0 + 0.1, 0.0,
+                        4, 2.2, 0.55)
+        v = max(0.0, min(1.0, v))
+        return (v, v, v)
+    if cell == 4:
+        v = mx.perlin3(wx * 2.0 * 2.5 + 0.3, wy * 2.0 * 2.5 + 0.2,
+                       0.1) * 0.5 + 0.5
+        v = max(0.0, min(1.0, v))
+        return (v, v, v)
+    if cell == 5:
+        v = mx.worley3((wx * 2.0 * 3.5, wy * 2.0 * 3.5, 0.0),
+                       0.6, 1, 0)
+        v = max(0.0, min(1.0, v))
+        return (v, v, v)
+    fid, rnd, pres, nrm = mx.flake(
+        0.12, 0.6, 0.9, (uu, vv, 0.0),
+        (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+    if cell == 6:
+        return (pres, pres, pres)
+    if cell == 7:
+        return (rnd, rnd, rnd)
+    return tuple(nrm[k] * 0.5 + 0.5 for k in range(3))
+
+
+def parity_check(path):
+    w, h, bpp, rows = read_png(path)
+    half_w = 7.2
+    half_h = 4.8
+    cells = [(-4.8, 2.5), (0.0, 2.5), (4.8, 2.5),
+             (-4.8, 0.0), (0.0, 0.0), (4.8, 0.0),
+             (-4.8, -2.5), (0.0, -2.5), (4.8, -2.5)]
+    names = ["U2Perlin", "U2Cell", "U2Worley",
+             "U2Fractal", "U3Perlin", "U3Worley",
+             "FlakePresence", "FlakeRand", "FlakeNormal"]
+    for cell, nm in enumerate(names):
+        cx, cy = cells[cell]
+        px0 = int(round(((cx - 0.6) / half_w + 1.0) / 2.0 * w))
+        px1 = int(round(((cx + 0.6) / half_w + 1.0) / 2.0 * w))
+        py0 = int(round((1.0 - (cy + 0.6) / half_h) / 2.0 * h))
+        py1 = int(round((1.0 - (cy - 0.6) / half_h) / 2.0 * h))
+        errs = []
+        for py in range(py0 + 10, py1 - 10, 12):
+            for px in range(px0 + 10, px1 - 10, 12):
+                wx = ((px + 0.5) / w - 0.5) * 2.0 * half_w
+                wy = (0.5 - (py + 0.5) / h) * 2.0 * half_h
+                uu = (wx - (cx - 0.6)) / 1.2
+                vv = (wy - (cy - 0.6)) / 1.2
+                exp = _parity_expected(cell, uu, vv, wx, wy)
+                got = rows[py][px * bpp:px * bpp + 3]
+                e = max(abs(got[k] - mx.srgb8(0.03 + 0.92 * exp[k]))
+                        for k in range(3))
+                errs.append(e)
+        errs.sort()
+        med = errs[len(errs) // 2]
+        p90 = errs[int(len(errs) * 0.9)]
+        within = sum(1 for e in errs if e <= 12.0)
+        emit("PARITY %s median=%.1f p90=%.1f within12=%d/%d"
+             % (nm, med, p90, within, len(errs)))
+        if med > 4.0 or within < int(len(errs) * 0.78):
+            fail("%s parity mismatch: median=%.1f p90=%.1f "
+                 "within12=%d/%d" % (nm, med, p90, within, len(errs)))
+
+
 def main():
     emit("RESULT_BEGIN")
     try:
@@ -407,6 +490,8 @@ def main():
                 else:
                     emit("PASS FlakeNormal colour variation (std %.1f, %d colors)"
                          % (fn["std"], fn["ncolors"]))
+                parity_check(png)
+
     except Exception:
         import traceback
         fail("exception: %s" % traceback.format_exc().replace("\n", " "))

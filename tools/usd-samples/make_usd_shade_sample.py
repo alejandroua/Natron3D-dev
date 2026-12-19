@@ -37,7 +37,7 @@ leaves), `MatGraphNodeGraph` (NodeGraph output) and `MatGraphMath` (constant
 function folding), using `textures/graph_tex.png`.
 
 Also writes `usd_proc_graph.usda` (procedural networks, helper 0.26.0;
-shape-pattern nodes 0.27.0; unifiednoise/flake 0.28.0): `MatProcNoise`
+shape-pattern nodes 0.27.0; unifiednoise/flake 0.28.0/0.29.0): `MatProcNoise`
 (noise2d with place2d, fractal2d, cellnoise2d), `MatProcVoronoi` (worley2d
 color + 3D object-space noise/fractal/cell/worley), `MatProcChecker`
 (checkerboard tiling/offset), `MatProcRamps` (ramplr/ramptb/splitlr/splittb/

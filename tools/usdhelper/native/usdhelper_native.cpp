@@ -2816,6 +2816,15 @@ struct Emitter {
                         if (procKind == "noise" || procKind == "fractal") {
                             pn.params["amplitude"] = readP("amplitude", 1.f);
                             pn.params["pivot"] = readP("pivot", 0.f);
+                            float av[3] = {pn.params["amplitude"],
+                                           pn.params["amplitude"],
+                                           pn.params["amplitude"]};
+                            UsdShadeInput ai = src.GetInput(TfToken("amplitude"));
+                            if (ai) {
+                                const float d3[3] = {1.f, 1.f, 1.f};
+                                evalConstVec3(ai, av, d3);
+                            }
+                            pn.vparams["amplitude"] = {av[0], av[1], av[2], 0.f};
                         }
                         if (procKind == "fractal") {
                             pn.params["octaves"] = readP("octaves", 3.f);
@@ -7258,7 +7267,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.28.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.29.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
@@ -7466,7 +7475,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.28.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.29.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;

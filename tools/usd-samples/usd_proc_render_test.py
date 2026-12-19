@@ -1,4 +1,4 @@
-# Cycles render test for procedural shader-network nodes (helper 0.26.0).
+# Cycles render test for procedural shader-network nodes (helper 0.29.0).
 #
 # Run inside Natron's headless interpreter:
 #   Natron-install\Renderer\NatronRenderer.exe \
@@ -9,6 +9,8 @@
 #   top-right   MatProcRamp     ramplr red -> blue along U
 #   bottom-left MatProcNoise    Combine(noise2d, fractal2d, cellnoise2d) -> RGB noise
 #   bottom-right MatProcNoise3D Combine(worley2d distance, noise3d, fractal3d) -> RGB
+# Also compares the two noise quads against the MaterialX reference port
+# (matx_noise_ref.py): PARITY median/p90/within12 per quad.
 # Prints "PROC PASS/FAIL" lines and "PROC RESULT DONE_OK" on success.
 
 import os
@@ -16,6 +18,12 @@ import struct
 import sys
 import time
 import zlib
+
+for _a in sys.argv[1:]:
+    if os.path.isfile(_a):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(_a)))
+        break
+import matx_noise_ref as mx
 
 TMP = os.environ.get("TEMP") or os.environ.get("TMP") or r"C:\Windows\Temp"
 OUTD = os.path.join(TMP, "natron_usd_proc_render")
@@ -322,6 +330,49 @@ def Xform "root"
         f.write(usda)
 
 
+def proc_parity_check(path):
+    w, h, bpp, rows = read_png(path)
+    half_w = 7.2
+    half_h = 4.8
+    quads = [("QNoise", -2.4, -1.4), ("QNoise3D", 2.4, -1.4)]
+    for nm, cx, cy in quads:
+        px0 = int(round(((cx - 1.0) / half_w + 1.0) / 2.0 * w))
+        px1 = int(round(((cx + 1.0) / half_w + 1.0) / 2.0 * w))
+        py0 = int(round((1.0 - (cy + 1.0) / half_h) / 2.0 * h))
+        py1 = int(round((1.0 - (cy - 1.0) / half_h) / 2.0 * h))
+        errs = []
+        for py in range(py0 + 24, py1 - 24, 20):
+            for px in range(px0 + 24, px1 - 24, 20):
+                wx = ((px + 0.5) / w - 0.5) * 2.0 * half_w
+                wy = (0.5 - (py + 0.5) / h) * 2.0 * half_h
+                uu = (wx - (cx - 1.0)) / 2.0
+                vv = (wy - (cy - 1.0)) / 2.0
+                if nm == "QNoise":
+                    r = mx.perlin2(uu * 6.0 + 0.13,
+                                   vv * 6.0 + 0.27) * 0.5 + 0.5
+                    g = mx.fractal2(uu * 7.0, vv * 7.0, 3, 2.0, 0.5) * 0.5
+                    b = mx.cell_float2(uu * 7.0, vv * 7.0)
+                else:
+                    r = mx.worley2((uu * 6.0, vv * 6.0), 0.8, 0, 0)
+                    g = mx.perlin3(wx * 2.5, wy * 2.5, 0.0) * 0.5 + 0.5
+                    b = mx.fractal3(wx * 2.5, wy * 2.5, 0.0,
+                                    3, 2.0, 0.5) * 0.5
+                exp = (r, g, b)
+                got = rows[py][px * bpp:px * bpp + 3]
+                e = max(abs(got[k] - mx.srgb8(exp[k]))
+                        for k in range(3))
+                errs.append(e)
+        errs.sort()
+        med = errs[len(errs) // 2]
+        p90 = errs[int(len(errs) * 0.9)]
+        within = sum(1 for e in errs if e <= 12.0)
+        emit("PARITY %s median=%.1f p90=%.1f within12=%d/%d"
+             % (nm, med, p90, within, len(errs)))
+        if med > 4.0 or within < int(len(errs) * 0.75):
+            fail("%s parity mismatch: median=%.1f p90=%.1f "
+                 "within12=%d/%d" % (nm, med, p90, within, len(errs)))
+
+
 def main():
     emit("RESULT_BEGIN")
     try:
@@ -407,6 +458,8 @@ def main():
                     fail("3D noise quad is flat/empty: %r" % br)
                 else:
                     emit("PASS worley2d/noise3d/fractal3d rendered varied RGB")
+                proc_parity_check(png)
+
     except Exception:
         import traceback
         fail("exception: %s" % traceback.format_exc().replace("\n", " "))

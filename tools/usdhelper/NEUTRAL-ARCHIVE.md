@@ -270,7 +270,7 @@ Deeper-UsdShade fields (native helper 0.6.0, optional):
     leaf. The mesh entry carries the per-corner values in `primvars[]`
     (`name`, `comps` 1 or 3, `values` buffer ref); Cycles binds them as
     `AttributeNode("usd_<name>")`.
-- `proc` (helper 0.26.0, shape nodes 0.27.0): procedural source node. Fields:
+- `proc` (helper 0.26.0, shape nodes 0.27.0, unifiednoise/flake 0.28.0, exact noise/flake 0.29.0): procedural source node. Fields:
   `proc` (`noise`, `fractal`, `cell`, `worley`, `checker`, `ramp_lr`,
   `ramp_tb`,   `ramp_4`, `split_lr`, `split_tb`; shape nodes `line`, `circle`,
   `cloverleaf`, `hexagon`, `grid`, `crosshatch`, `tiledcircles`,
@@ -283,8 +283,8 @@ Deeper-UsdShade fields (native helper 0.6.0, optional):
   `staggered` as 0/1; `unifiednoise`: `type`, `style`, `jitter`, `octaves`,
   `lacunarity`, `diminish`, `outmin`, `outmax`, `clampoutput`; `flake`:
   `size`, `roughness`, `coverage`), optional `vparams` (3-element `[x,y,z]`
-  arrays: shape `center`/`point1`/`point2` and `unifiednoise`
-  `freq`/`offset`),
+  arrays: shape `center`/`point1`/`point2`, `unifiednoise` `freq`/`offset`,
+  and `noise`/`fractal` `amplitude` (vector amplitude, scalar replicated)),
   optional `inputs` (node indices: checker `[color1, color2]`; ramps
   `[valuel, valuer]`, `[valueb, valuet]` or
   `[valuetl, valuetr, valuebl, valuebr]`). UV-based proc nodes carry the

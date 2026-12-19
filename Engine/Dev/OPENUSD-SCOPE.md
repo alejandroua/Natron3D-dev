@@ -332,7 +332,7 @@ coverage and loading, cleanup last. Phase 1 shipped 2026-12-13 (Â§11.1).
 | 2 | GeomSubset multi-material splits | M (3â€“5 d) | **DONE 2026-12-13** (helper, native 0.5.0) |
 | 3 | Deeper UsdShade (UV sets/transforms, channel routing, primvars) | M (4â€“6 d) | **DONE 2026-12-16** (primvar base color + per-map UV layers + texture scale/bias/wrap + Separate/Combine routing; native 0.11.0) |
 | 4 | Subdivision surfaces + NURBS/curve fidelity | M/L (5â€“10 d, spike-gated) | **DONE 2026-12-13** (curve basis/NURBS evaluation + 12-sided tubes; native 0.7.0) |
-| 5 | Native-helper coverage + load perf | M (5â€“8 d) | 1â€“4 (so the native path is not behind) — **coverage DONE, zero-copy reader DONE 2026-12-13, streaming/async DONE 2026-12-14; single-mesh OOM guard DONE 2026-12-15; progressive stream conversion DONE 2026-12-18 (0.23.0); parallel mesh conversion DONE 2026-12-18 (0.24.0); general shader networks DONE 2026-12-19 (0.25.0); procedural nodes DONE 2026-12-19 (0.26.0); shape-pattern nodes DONE 2026-12-19 (0.27.0); unifiednoise/flake DONE 2026-12-19 (0.28.0)** |
+| 5 | Native-helper coverage + load perf | M (5â€“8 d) | 1â€“4 (so the native path is not behind) — **coverage DONE, zero-copy reader DONE 2026-12-13, streaming/async DONE 2026-12-14; single-mesh OOM guard DONE 2026-12-15; progressive stream conversion DONE 2026-12-18 (0.23.0); parallel mesh conversion DONE 2026-12-18 (0.24.0); general shader networks DONE 2026-12-19 (0.25.0); procedural nodes DONE 2026-12-19 (0.26.0); shape-pattern nodes DONE 2026-12-19 (0.27.0); unifiednoise/flake DONE 2026-12-19 (0.28.0); exact MaterialX noise/flake parity DONE 2026-12-19 (0.29.0)** |
 | 6 | Remove the frozen tinyusdz USD fallback | S (1â€“2 d) | **DONE 2026-12-15** (reader + `NATRON_HAVE_USD` gate removed; native helper is the sole path; `07-verify` green without overrides) |
 
 ### 11.1 UsdSkel skinning + blend shapes
@@ -1135,9 +1135,10 @@ DONE (helper `usdhelper_native 0.26.0` + engine/Cycles).
   includes the fixture (9/9 archive-identical across thread counts); all USD
   suites + `07-verify` green.
 - **Remaining**: MaterialX shape-pattern nodes (`line`/`circle`/`cloverleaf`/
-  `hexagon`/`grid`/`crosshatch`/`tiled*`) were completed in 0.27.0 (§11.23)
-  and `unifiednoise*`/`flake2d/3d` in 0.28.0 (§11.24); exact MaterialX Perlin
-  noise/flake parity and viewport/Scanline file-texture sampling remain.
+  `hexagon`/`grid`/`crosshatch`/`tiled*`) were completed in 0.27.0 (§11.23),
+  `unifiednoise*`/`flake2d/3d` in 0.28.0 (§11.24), and exact MaterialX
+  Perlin/fractal/cell/Worley/flake parity in 0.29.0 (§11.25); viewport/
+  Scanline file-texture sampling remains.
 
 ### 11.23 MaterialX shape-pattern nodes (helper 0.27.0)
 
@@ -1174,8 +1175,8 @@ DONE (helper `usdhelper_native 0.27.0` + engine/Cycles).
 
 ### 11.24 unifiednoise2d/3d + flake2d/3d (helper 0.28.0)
 
-DONE (helper `usdhelper_native 0.28.0` + engine/Cycles; flake values are a
-Cycles-native approximation).
+DONE (helper `usdhelper_native 0.28.0` + engine/Cycles; the 0.28 flake/noise
+approximation is superseded by the exact kernel in §11.25, helper 0.29.0).
 
 - **Helper**: `unifiednoise2d`/`3d` resolve to `proc:"unifiednoise"` with
   `params` (`type`, `style`, `jitter`, `octaves`, `lacunarity`, `diminish`,
@@ -1212,6 +1213,50 @@ Cycles-native approximation).
   presence/rand/flakenormal): non-flat std/range per cell, 36 colors on the
   flake-normal cell — `UNI RESULT DONE_OK`. Helper threads identity 9/9; all
   USD suites + `07-verify` green.
+
+### 11.25 Exact MaterialX Perlin/fractal/cell/Worley/flake parity (helper 0.29.0)
+
+DONE (helper `usdhelper_native 0.29.0` + Cycles `MatXProcNode` + engine).
+
+- **Cycles kernel**: new `cycles/src/kernel/svm/matx_proc.h` ports
+  `libraries/stdlib/genglsl/lib/mx_noise.glsl` and `mx_flake.glsl` verbatim:
+  Bob Jenkins 32-bit hash (`bjmix`/`bjfinal`), Perlin 2D/3D float and vec3
+  gradients, cell noise 2D/3D/4D, fractal 2D/3D, Worley float/vec3 2D/3D
+  with jitter/style/metric, and the flake cell-hash gate, fitted coverage
+  probability, 3x3x3 priority search, Arvo rotation and GGX flake normal.
+  `MatXProcNode` (`NODE_MATX_PROC` in `node_types_template.h`, `svm.h`,
+  `shader_nodes.{h,cpp}`) packs kind (Perlin/Fractal/Cell/Worley/Flake),
+  dims, style, metric, amplitude/pivot/amplitude3, octaves, lacunarity,
+  diminish, jitter, size, roughness and coverage into SVM node data and
+  exposes `Fac`, `Color`, `Rand`, `ID`.
+- **Engine**: `CyclesRenderer` `ensureProc` routes direct noise/fractal/cell/
+  worley and flake to `MatXProcNode`; `compileColor`/`compileFloat` read
+  `Color`/`Fac`/`Rand`/`ID` (flake `procOut`); `procUnifiedNoise` dispatches
+  unified types 0-3 to the same node (kind 0/2/3/1, amplitude 0.5/pivot 0.5
+  for Perlin, amplitude 1 for fractal3d; 2D fractal z =
+  `(jitter-1)*90000`; 3D uses the rotated coordinates; range remap/clamp
+  stays in the engine). Flake normal uses the world `GeometryNode` normal
+  and a Cycles `TangentNode` in UV_MAP mode for `Tworld`, with
+  `Bworld = N x T`; this matches MaterialX's `Nworld`/`Tworld`/`Bworld`
+  defaults (a plain `GeometryNode.Tangent` is the generated-space fallback,
+  not the UV tangent, and rotates flake azimuth by ~58 degrees).
+- **Helper**: `noise`/`fractal` proc nodes now also emit
+  `vparams.amplitude` (3-element vector amplitude; scalar amplitude
+  replicated) so the kernel's vec3 `amplitude3` matches MaterialX color/vec3
+  noise; scalar `params.amplitude`/`pivot` remain. Version bumped to 0.29.0.
+- **Parity tests**: new `tools/usd-samples/matx_noise_ref.py` is a pure-Python
+  port of `mx_noise.glsl`/`mx_flake.glsl` (same hash, gradients, cell,
+  Worley, fractal, Arvo-rotation and GGX flake); `usd_uni_render_test.py`
+  compares 120 interior samples of all 9 rendered cells against it
+  (sRGB-decoded PNG vs `srgb8(0.03+0.92*value)`): e.g. U2Perlin
+  median 1.3 / p90 2.8, U2Cell 0.3 / 7.1, U2Worley 2.8 / 5.4, U2Fractal
+  0.6 / 9.3, U3Perlin 1.1 / 2.8, U3Worley 0.4 / 10.4, FlakePresence 0.5 /
+  21.6, FlakeRand 0.4 / 25.4, FlakeNormal 0.7 / 9.7 (outliers are 8-spp AA
+  samples crossing cell/flake edges); `usd_proc_render_test.py` compares the
+  2D noise/fractal/cell and 3D Worley/Perlin/fractal channels of its bottom
+  quads (QNoise median 2.0 / p90 14.9, QNoise3D 2.7 / 7.4). Both pass
+  `UNI RESULT DONE_OK` / `PROC RESULT DONE_OK`. Helper threads identity 9/9;
+  all USD suites + `07-verify` green.
 
 ### Verification harness
 

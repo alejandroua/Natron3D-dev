@@ -1,4 +1,4 @@
-# Procedural + shape-pattern shader-network test (helper 0.28.0).
+# Procedural + shape-pattern shader-network test (helper 0.29.0).
 #
 # Run inside Natron's headless interpreter:
 #   Natron-install\Renderer\NatronRenderer.exe \
@@ -198,8 +198,8 @@ def main():
     archive, manifest, base, _ = found
     gen = manifest.get("generator") or {}
     version = str(gen.get("version", "")) if isinstance(gen, dict) else ""
-    if not version.startswith("0.28"):
-        fail("generator %r (expected helper 0.28.x)" % version)
+    if not version.startswith("0.29"):
+        fail("generator %r (expected helper 0.29.x)" % version)
     mats = manifest.get("materials") or []
     by_name = {str(m.get("name", "")): (i, m) for i, m in enumerate(mats)}
 

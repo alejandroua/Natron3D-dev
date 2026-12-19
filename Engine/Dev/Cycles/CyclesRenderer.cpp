@@ -1461,60 +1461,61 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
             if (procNodes[idx]) return procNodes[idx];
             const MaterialProvider::MaterialTextureGraphNode& n = g.nodes[idx];
             const std::string& p = n.proc;
-            if (p == "noise" || p == "fractal") {
-                ccl::NoiseTextureNode* nt =
-                    graph->create_node<ccl::NoiseTextureNode>();
-                nt->set_dimensions(n.dims == 3 ? 3 : 2);
-                nt->set_type(ccl::NODE_NOISE_FBM);
-                nt->set_use_normalize(true);
-                nt->set_scale(1.0f);
-                nt->set_distortion(0.0f);
-                nt->set_lacunarity(procParam(n, "lacunarity", 2.0f));
-                if (p == "fractal") {
-                    nt->set_detail(procParam(n, "octaves", 3.0f));
-                    nt->set_roughness(procParam(n, "diminish", 0.5f));
-                } else {
-                    nt->set_detail(0.0f);
-                    nt->set_roughness(0.5f);
-                }
-                graph->connect(procCoordOut(n), nt->input("Vector"));
-                procNodes[idx] = nt;
-                return nt;
-            }
-            if (p == "cell") {
-                ccl::WhiteNoiseTextureNode* wn =
-                    graph->create_node<ccl::WhiteNoiseTextureNode>();
-                wn->set_dimensions(n.dims == 3 ? 3 : 2);
-                graph->connect(procCoordOut(n), wn->input("Vector"));
-                procNodes[idx] = wn;
-                return wn;
-            }
-            if (p == "worley") {
-                ccl::VoronoiTextureNode* vn =
-                    graph->create_node<ccl::VoronoiTextureNode>();
-                vn->set_dimensions(n.dims == 3 ? 3 : 2);
-                vn->set_feature(ccl::NODE_VORONOI_F1);
-                vn->set_metric(ccl::NODE_VORONOI_EUCLIDEAN);
-                vn->set_use_normalize(false);
-                vn->set_scale(1.0f);
-                vn->set_randomness(procParam(n, "jitter", 1.0f));
-                graph->connect(procCoordOut(n), vn->input("Vector"));
-                procNodes[idx] = vn;
-                return vn;
+            if (p == "noise" || p == "fractal" || p == "cell" ||
+                p == "worley") {
+                ccl::MatXProcNode* mn =
+                    graph->create_node<ccl::MatXProcNode>();
+                const int kind = p == "noise" ? 0
+                                 : p == "fractal" ? 1
+                                 : p == "cell" ? 2 : 3;
+                mn->set_kind(kind);
+                mn->set_dimensions(n.dims == 3 ? 3 : 2);
+                const float amp = procParam(n, "amplitude", 1.0f);
+                mn->set_amplitude(amp);
+                mn->set_pivot(procParam(n, "pivot", 0.0f));
+                ccl::float3 av = ccl::make_float3(amp, amp, amp);
+                const auto a3it = n.vparams.find("amplitude");
+                if (a3it != n.vparams.end())
+                    av = ccl::make_float3(a3it->second[0], a3it->second[1],
+                                          a3it->second[2]);
+                mn->set_amplitude3(av);
+                mn->set_lacunarity(procParam(n, "lacunarity", 2.0f));
+                mn->set_diminish(procParam(n, "diminish", 0.5f));
+                mn->set_octaves(
+                    (int)std::lround(procParam(n, "octaves", 3.0f)));
+                mn->set_jitter(procParam(n, "jitter", 1.0f));
+                mn->set_style(
+                    (int)std::lround(procParam(n, "style", 0.0f)));
+                mn->set_metric(0);
+                graph->connect(procCoordOut(n), mn->input("Vector"));
+                procNodes[idx] = mn;
+                return mn;
             }
             if (p == "flake") {
-                ccl::VoronoiTextureNode* vn =
-                    graph->create_node<ccl::VoronoiTextureNode>();
-                vn->set_dimensions(n.dims == 3 ? 3 : 2);
-                vn->set_feature(ccl::NODE_VORONOI_F1);
-                vn->set_metric(ccl::NODE_VORONOI_EUCLIDEAN);
-                vn->set_use_normalize(false);
-                const float sz = procParam(n, "size", 0.01f);
-                vn->set_scale(1.0f / std::max(1e-4f, sz));
-                vn->set_randomness(1.0f);
-                graph->connect(procCoordOut(n), vn->input("Vector"));
-                procNodes[idx] = vn;
-                return vn;
+                ccl::MatXProcNode* mn =
+                    graph->create_node<ccl::MatXProcNode>();
+                mn->set_kind(4);
+                mn->set_dimensions(n.dims == 3 ? 3 : 2);
+                mn->set_size(procParam(n, "size", 0.01f));
+                mn->set_roughness(procParam(n, "roughness", 0.1f));
+                mn->set_coverage(procParam(n, "coverage", 0.5f));
+                graph->connect(procCoordOut(n), mn->input("Vector"));
+                ccl::GeometryNode* gn =
+                    graph->create_node<ccl::GeometryNode>();
+                graph->connect(gn->output("Normal"), mn->input("Normal"));
+                ccl::TangentNode* tn =
+                    graph->create_node<ccl::TangentNode>();
+                tn->set_direction_type(ccl::NODE_TANGENT_UVMAP);
+                graph->connect(tn->output("Tangent"), mn->input("Tangent"));
+                ccl::VectorMathNode* cross =
+                    graph->create_node<ccl::VectorMathNode>();
+                cross->set_math_type(ccl::NODE_VECTOR_MATH_CROSS_PRODUCT);
+                graph->connect(gn->output("Normal"), cross->input("Vector1"));
+                graph->connect(tn->output("Tangent"), cross->input("Vector2"));
+                graph->connect(cross->output("Vector"),
+                               mn->input("Bitangent"));
+                procNodes[idx] = mn;
+                return mn;
             }
             if (p == "checker") {
                 ccl::CheckerTextureNode* ch =
@@ -1531,30 +1532,6 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
                 return ch;
             }
             return nullptr;
-        };
-        auto remapNoiseFloat = [&](const MaterialProvider::MaterialTextureGraphNode& n,
-                                   ccl::ShaderOutput* fac) -> ccl::ShaderOutput* {
-            const float amp = procParam(n, "amplitude", 1.0f);
-            const float pivot = procParam(n, "pivot", 0.0f);
-            ccl::ShaderOutput* m = mathNodeB(
-                ccl::NODE_MATH_MULTIPLY, fac, makeConstValue(2.0f * amp));
-            return mathNodeB(ccl::NODE_MATH_ADD, m,
-                             makeConstValue(pivot - amp));
-        };
-        auto remapNoiseColor = [&](const MaterialProvider::MaterialTextureGraphNode& n,
-                                   ccl::ShaderOutput* col) -> ccl::ShaderOutput* {
-            const float amp = procParam(n, "amplitude", 1.0f);
-            const float pivot = procParam(n, "pivot", 0.0f);
-            ccl::VectorMathNode* mul = graph->create_node<ccl::VectorMathNode>();
-            mul->set_math_type(ccl::NODE_VECTOR_MATH_MULTIPLY);
-            mul->set_vector2(ccl::make_float3(2.0f * amp, 2.0f * amp, 2.0f * amp));
-            graph->connect(col, mul->input("Vector1"));
-            ccl::VectorMathNode* add = graph->create_node<ccl::VectorMathNode>();
-            add->set_math_type(ccl::NODE_VECTOR_MATH_ADD);
-            add->set_vector2(ccl::make_float3(pivot - amp, pivot - amp,
-                                              pivot - amp));
-            graph->connect(mul->output("Vector"), add->input("Vector1"));
-            return add->output("Vector");
         };
         auto rampCoord = [&](const MaterialProvider::MaterialTextureGraphNode& n,
                              int comp) -> ccl::ShaderOutput* {
@@ -2053,45 +2030,24 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
             ccl::ShaderOutput* value = nullptr;
             if (type == 0 || type == 1) {
                 ccl::ShaderOutput* coord = rotateVector(base, angleDeg, dims);
-                if (type == 0) {
-                    ccl::NoiseTextureNode* nt =
-                        graph->create_node<ccl::NoiseTextureNode>();
-                    nt->set_dimensions(dims);
-                    nt->set_type(ccl::NODE_NOISE_FBM);
-                    nt->set_use_normalize(true);
-                    nt->set_scale(1.0f);
-                    nt->set_distortion(0.0f);
-                    nt->set_detail(0.0f);
-                    nt->set_roughness(0.5f);
-                    nt->set_lacunarity(2.0f);
-                    graph->connect(coord, nt->input("Vector"));
-                    // amplitude .5 / pivot .5 -> normalized fac passthrough
-                    value = nt->output("Fac");
-                } else {
-                    ccl::WhiteNoiseTextureNode* wn =
-                        graph->create_node<ccl::WhiteNoiseTextureNode>();
-                    wn->set_dimensions(dims);
-                    graph->connect(coord, wn->input("Vector"));
-                    value = wn->output("Value");
-                }
+                ccl::MatXProcNode* mn =
+                    graph->create_node<ccl::MatXProcNode>();
+                mn->set_kind(type == 0 ? 0 : 2);
+                mn->set_dimensions(dims);
+                mn->set_amplitude(0.5f);
+                mn->set_pivot(0.5f);
+                graph->connect(coord, mn->input("Vector"));
+                value = mn->output("Fac");
             } else if (type == 2) {
-                ccl::VoronoiTextureNode* vn =
-                    graph->create_node<ccl::VoronoiTextureNode>();
-                vn->set_dimensions(dims);
-                vn->set_feature(ccl::NODE_VORONOI_F1);
-                vn->set_metric(ccl::NODE_VORONOI_EUCLIDEAN);
-                vn->set_use_normalize(false);
-                vn->set_scale(1.0f);
-                vn->set_randomness(jitter);
-                graph->connect(base, vn->input("Vector"));
-                if (style >= 1) {
-                    ccl::SeparateColorNode* sep =
-                        graph->create_node<ccl::SeparateColorNode>();
-                    graph->connect(vn->output("Color"), sep->input("Color"));
-                    value = sep->output("Red");
-                } else {
-                    value = vn->output("Distance");
-                }
+                ccl::MatXProcNode* mn =
+                    graph->create_node<ccl::MatXProcNode>();
+                mn->set_kind(3);
+                mn->set_dimensions(dims);
+                mn->set_jitter(jitter);
+                mn->set_style(style);
+                mn->set_metric(0);
+                graph->connect(base, mn->input("Vector"));
+                value = mn->output("Fac");
             } else if (type == 3) {
                 ccl::ShaderOutput* coord = nullptr;
                 if (dims == 2) {
@@ -2103,22 +2059,17 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
                 } else {
                     coord = rotateVector(base, angleDeg, 3);
                 }
-                ccl::NoiseTextureNode* nt =
-                    graph->create_node<ccl::NoiseTextureNode>();
-                nt->set_dimensions(3);
-                nt->set_type(ccl::NODE_NOISE_FBM);
-                nt->set_use_normalize(true);
-                nt->set_scale(1.0f);
-                nt->set_distortion(0.0f);
-                nt->set_detail(procParam(n, "octaves", 3.0f));
-                nt->set_lacunarity(procParam(n, "lacunarity", 2.0f));
-                nt->set_roughness(procParam(n, "diminish", 0.5f));
-                graph->connect(coord, nt->input("Vector"));
-                // MaterialX fractal3d amplitude=1 pivot=0 -> fac*2 - 1
-                value = mathNodeB(ccl::NODE_MATH_MULTIPLY, nt->output("Fac"),
-                                  makeConstValue(2.0f));
-                value = mathNodeB(ccl::NODE_MATH_SUBTRACT, value,
-                                  makeConstValue(1.0f));
+                ccl::MatXProcNode* mn =
+                    graph->create_node<ccl::MatXProcNode>();
+                mn->set_kind(1);
+                mn->set_dimensions(3);
+                mn->set_amplitude(1.0f);
+                mn->set_octaves(
+                    (int)std::lround(procParam(n, "octaves", 3.0f)));
+                mn->set_lacunarity(procParam(n, "lacunarity", 2.0f));
+                mn->set_diminish(procParam(n, "diminish", 0.5f));
+                graph->connect(coord, mn->input("Vector"));
+                value = mn->output("Fac");
             } else {
                 return nullptr;
             }
@@ -2140,72 +2091,6 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
                 res = c->output("Result");
             }
             return res;
-        };
-
-        // --- flake2d/3d (helper 0.28.0): approximate flakes on Cycles
-        // Voronoi F1; coverage gating uses MaterialX's fitted probability
-        // curve; presence/rand/id/flakenormal approximated from Voronoi cell
-        // color and distance. ------------------------------------------------
-        auto flakeProbability = [](float cov) -> float {
-            const float x = std::min(1.0f, std::max(0.0f, cov));
-            const float xx = x * x;
-            const float num = -26.19771808f * xx + 26.39663835f * x;
-            const float den = 85.53857017f * xx * x - 102.35069432f * xx -
-                              101.42634862f * x + 118.45082288f;
-            return (std::abs(den) > 1e-9f) ? num / den : 0.0f;
-        };
-        auto flakeOutput = [&](const MaterialProvider::MaterialTextureGraphNode& n,
-                               ccl::VoronoiTextureNode* vn, bool wantColor)
-            -> ccl::ShaderOutput* {
-            if (!vn) return nullptr;
-            ccl::ShaderOutput* col = vn->output("Color");
-            ccl::ShaderOutput* dist = vn->output("Distance");
-            ccl::SeparateColorNode* sep =
-                graph->create_node<ccl::SeparateColorNode>();
-            graph->connect(col, sep->input("Color"));
-            ccl::ShaderOutput* r = sep->output("Red");
-            ccl::ShaderOutput* g = sep->output("Green");
-            ccl::ShaderOutput* b = sep->output("Blue");
-            const float prob = flakeProbability(procParam(n, "coverage", 0.5f));
-            ccl::ShaderOutput* cellGate = mathNodeB(
-                ccl::NODE_MATH_LESS_THAN, r, makeConstValue(prob));
-            ccl::ShaderOutput* distGate = mathNodeB(
-                ccl::NODE_MATH_LESS_THAN, dist, makeConstValue(0.866025f));
-            ccl::ShaderOutput* mask =
-                mathNodeB(ccl::NODE_MATH_MULTIPLY, cellGate, distGate);
-            if (wantColor) {
-                ccl::GeometryNode* gn = graph->create_node<ccl::GeometryNode>();
-                ccl::ShaderOutput* baseN = gn->output("Normal");
-                ccl::ShaderOutput* rv = shapeVecBin(
-                    ccl::NODE_VECTOR_MATH_MULTIPLY, col,
-                    shapeVecConst3(2.0f, 2.0f, 2.0f));
-                rv = shapeVecBin(ccl::NODE_VECTOR_MATH_ADD, rv,
-                                 shapeVecConst3(-1.0f, -1.0f, -1.0f));
-                const float rough = procParam(n, "roughness", 0.1f);
-                ccl::ShaderOutput* sc =
-                    mathNodeB(ccl::NODE_MATH_MULTIPLY, mask,
-                              makeConstValue(rough));
-                ccl::ShaderOutput* pert = shapeVecScale(rv, sc);
-                ccl::ShaderOutput* sum =
-                    shapeVecBin(ccl::NODE_VECTOR_MATH_ADD, baseN, pert);
-                ccl::VectorMathNode* norm =
-                    graph->create_node<ccl::VectorMathNode>();
-                norm->set_math_type(ccl::NODE_VECTOR_MATH_NORMALIZE);
-                graph->connect(sum, norm->input("Vector1"));
-                return norm->output("Vector");
-            }
-            if (n.procOut == "rand")
-                return mathNodeB(ccl::NODE_MATH_MULTIPLY, mask, b);
-            if (n.procOut == "id") {
-                ccl::ShaderOutput* sv = mathNodeB(
-                    ccl::NODE_MATH_MULTIPLY, b, makeConstValue(16777215.0f));
-                ccl::ShaderOutput* fl = mathNodeU(ccl::NODE_MATH_FLOOR, sv);
-                return mathNodeB(ccl::NODE_MATH_MULTIPLY, mask, fl);
-            }
-            ccl::ShaderOutput* pr = mathNodeB(
-                ccl::NODE_MATH_MULTIPLY, g, makeConstValue(0.9f));
-            pr = mathNodeB(ccl::NODE_MATH_ADD, pr, makeConstValue(0.1f));
-            return mathNodeB(ccl::NODE_MATH_MULTIPLY, mask, pr);
         };
 
         compileColor = [&](int idx) -> ccl::ShaderOutput* {
@@ -2239,21 +2124,11 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
                 }
                 case MaterialProvider::MaterialTextureGraphNode::eNodeProc: {
                     const std::string& p = n.proc;
-                    if (p == "noise" || p == "fractal") {
+                    if (p == "noise" || p == "fractal" ||
+                        p == "cell" || p == "worley" || p == "flake") {
                         ccl::ShaderNode* pn = ensureProc(idx);
                         if (!pn) return nullptr;
-                        ccl::NoiseTextureNode* nt =
-                            static_cast<ccl::NoiseTextureNode*>(pn);
-                        out = remapNoiseColor(n, nt->output("Color"));
-                    } else if (p == "cell") {
-                        ccl::ShaderNode* pn = ensureProc(idx);
-                        if (!pn) return nullptr;
-                        out = static_cast<ccl::WhiteNoiseTextureNode*>(pn)
-                                  ->output("Color");
-                    } else if (p == "worley") {
-                        ccl::ShaderNode* pn = ensureProc(idx);
-                        if (!pn) return nullptr;
-                        out = static_cast<ccl::VoronoiTextureNode*>(pn)
+                        out = static_cast<ccl::MatXProcNode*>(pn)
                                   ->output("Color");
                     } else if (p == "checker") {
                         ccl::ShaderNode* pn = ensureProc(idx);
@@ -2268,11 +2143,6 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
                         ccl::ShaderOutput* s = procUnifiedNoise(n);
                         if (!s) return nullptr;
                         out = shapeGray(s);
-                    } else if (p == "flake") {
-                        ccl::ShaderNode* pn = ensureProc(idx);
-                        if (!pn) return nullptr;
-                        out = flakeOutput(
-                            n, static_cast<ccl::VoronoiTextureNode*>(pn), true);
                     } else if (p == "line" || p == "circle" ||
                                p == "cloverleaf" || p == "hexagon" ||
                                p == "grid" || p == "crosshatch" ||
@@ -2410,30 +2280,12 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
                 }
                 case MaterialProvider::MaterialTextureGraphNode::eNodeProc: {
                     const std::string& p = n.proc;
-                    if (p == "noise" || p == "fractal") {
+                    if (p == "noise" || p == "fractal" ||
+                        p == "cell" || p == "worley") {
                         ccl::ShaderNode* pn = ensureProc(idx);
                         if (!pn) return nullptr;
-                        ccl::NoiseTextureNode* nt =
-                            static_cast<ccl::NoiseTextureNode*>(pn);
-                        out = remapNoiseFloat(n, nt->output("Fac"));
-                    } else if (p == "cell") {
-                        ccl::ShaderNode* pn = ensureProc(idx);
-                        if (!pn) return nullptr;
-                        out = static_cast<ccl::WhiteNoiseTextureNode*>(pn)
-                                  ->output("Value");
-                    } else if (p == "worley") {
-                        ccl::ShaderNode* pn = ensureProc(idx);
-                        if (!pn) return nullptr;
-                        ccl::VoronoiTextureNode* vn =
-                            static_cast<ccl::VoronoiTextureNode*>(pn);
-                        if (procParam(n, "style", 0.0f) >= 1.0f) {
-                            ccl::SeparateColorNode* sep =
-                                graph->create_node<ccl::SeparateColorNode>();
-                            graph->connect(vn->output("Color"), sep->input("Color"));
-                            out = sep->output("Red");
-                        } else {
-                            out = vn->output("Distance");
-                        }
+                        out = static_cast<ccl::MatXProcNode*>(pn)
+                                  ->output("Fac");
                     } else if (p == "checker") {
                         ccl::ShaderNode* pn = ensureProc(idx);
                         if (!pn) return nullptr;
@@ -2449,8 +2301,14 @@ createMaterialShader(ccl::Scene* scene, MaterialProvider* matProvider, double ti
                     } else if (p == "flake") {
                         ccl::ShaderNode* pn = ensureProc(idx);
                         if (!pn) return nullptr;
-                        out = flakeOutput(
-                            n, static_cast<ccl::VoronoiTextureNode*>(pn), false);
+                        ccl::MatXProcNode* mn =
+                            static_cast<ccl::MatXProcNode*>(pn);
+                        if (n.procOut == "rand")
+                            out = mn->output("Rand");
+                        else if (n.procOut == "id")
+                            out = mn->output("ID");
+                        else
+                            out = mn->output("Fac");
                         if (!out) return nullptr;
                     } else if (p == "line" || p == "circle" ||
                                p == "cloverleaf" || p == "hexagon" ||

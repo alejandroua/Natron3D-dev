@@ -303,15 +303,21 @@ The `--report` JSON records `curvePrims`, `curveControlPoints`,
    (`outmin`/`outmax`, optional `clampoutput`); 2D coordinates use the UV
    layer, 3D coordinates use object space (or a `position` chain). Flakes
    return `presence`, `rand`, `id` (float) or `flakenormal` (color) via
-   `procOut`; Cycles approximates them on Voronoi F1 (scale `1/size`,
-   MaterialX's fitted coverage→probability curve, cell-color random gate)
-   with `presence = mask*(0.1 + 0.9*G)`, `rand = mask*B`, `id =
-   mask*floor(B*16777215)` and `flakenormal = normalize(baseNormal +
-   roughness*mask*(2*color-1))`. This is a visual approximation of the
-   MaterialX cell-hash + Arvo-rotation flake algorithm; connected
-   `normal`/`tangent`/`bitangent` inputs are not consumed (geometric normal
-   is used). Remaining: exact MaterialX Perlin/flake parity and
-   viewport/Scanline file-texture sampling.
+   `procOut`.
+   Helper 0.29.0 replaces the Cycles noise approximations with exact
+   MaterialX algorithms. `noise`/`fractal` proc nodes additionally emit
+   `vparams.amplitude` (vec3 amplitude, scalar inputs replicated); the engine
+   routes `noise`/`fractal`/`cell`/`worley`, `unifiednoise` and `flake` to a
+   Cycles `MatXProcNode` whose SVM kernel executes the `mx_noise.glsl`
+   routines verbatim (Perlin 2D/3D float/vec3 with Bob Jenkins hash, cell
+   noise 2D/3D/4D, fractal 2D/3D, Worley 2D/3D float/vec3 with metric/style)
+   and `mx_flake.glsl` (cell-hash gate, fitted coverage probability,
+   3x3x3 priority search, Arvo rotation, GGX flake normal). Flake normal gets
+   the MaterialX world normal and UV-mapped tangent (Cycles `TangentNode`
+   UV_MAP) with `bitangent = normal x tangent`. Unified-noise jitter
+   rotation, type dispatch and range remap stay in the engine graph; exact
+   parity is checked against `tools/usd-samples/matx_noise_ref.py` by the
+   render parity tests. Remaining: viewport/Scanline file-texture sampling.
 - Authored normals (helper 0.12.0, animated/skinned 0.13.0, blend-shape
   offsets 0.14.0): `UsdGeomPointBased.normals` (`vertex`, `faceVarying`,
   `uniform`, `constant`) are emitted per face corner as `meshes[].normals`
