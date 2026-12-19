@@ -37,12 +37,15 @@ leaves), `MatGraphNodeGraph` (NodeGraph output) and `MatGraphMath` (constant
 function folding), using `textures/graph_tex.png`.
 
 Also writes `usd_proc_graph.usda` (procedural networks, helper 0.26.0;
-shape-pattern nodes 0.27.0): `MatProcNoise` (noise2d with place2d, fractal2d,
-cellnoise2d), `MatProcVoronoi` (worley2d color + 3D object-space
-noise/fractal/cell/worley), `MatProcChecker` (checkerboard tiling/offset),
-`MatProcRamps` (ramplr/ramptb/splitlr/splittb/ramp4), `MatProcShapes`
-(circle/line/hexagon/cloverleaf) and `MatShapeGrid`, `MatShapeCross`,
-`MatShapeTiledCircles`, `MatShapeTiledClover`, `MatShapeTiledHex`.
+shape-pattern nodes 0.27.0; unifiednoise/flake 0.28.0): `MatProcNoise`
+(noise2d with place2d, fractal2d, cellnoise2d), `MatProcVoronoi` (worley2d
+color + 3D object-space noise/fractal/cell/worley), `MatProcChecker`
+(checkerboard tiling/offset), `MatProcRamps` (ramplr/ramptb/splitlr/splittb/
+ramp4), `MatProcShapes` (circle/line/hexagon/cloverleaf), `MatShapeGrid`,
+`MatShapeCross`, `MatShapeTiledCircles`, `MatShapeTiledClover`,
+`MatShapeTiledHex`, `MatProcUnified` (unifiednoise2d types 0–3, unifiednoise3d
+types 0–2) and `MatProcFlake` (flake2d presence/rand/id/flakenormal +
+flake3d presence).
 """
 
 import os
@@ -902,6 +905,150 @@ def build_proc_graph(path):
                         "size": (Sdf.ValueTypeNames.Float, 0.7),
                         "staggered": (Sdf.ValueTypeNames.Bool, True),
                     })
+
+    # --- unifiednoise2d/3d + flake2d/3d (helper 0.28.0) ------------------
+    mu = "/ProcScene/Materials/MatProcUnified"
+    card("ProcUnifiedCard", 30.0)
+    mat_u, sh_u = surface(mu, 0.55)
+    st_u = texcoord(mu)
+    place_u = node(mu, "PlaceU", "ND_place2d_vector2", {
+        "texcoord": (Sdf.ValueTypeNames.Float2, (st_u, "out")),
+        "scale": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(2.0, 2.0)),
+        "offset": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(0.05, 0.1)),
+    }, {"out": Sdf.ValueTypeNames.Float2})
+
+    def unified2(name, texcoord_src, extra):
+        inputs = {
+            "texcoord": (Sdf.ValueTypeNames.Float2, (texcoord_src, "out")),
+        }
+        inputs.update(extra)
+        return node(mu, name, "ND_unifiednoise2d_float", inputs,
+                    {"out": Sdf.ValueTypeNames.Float})
+
+    u2_perlin = unified2("U2Perlin", place_u, {
+        "freq": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(2.0, 2.0)),
+        "offset": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(0.1, 0.2)),
+        "jitter": (Sdf.ValueTypeNames.Float, 1.0),
+        "type": (Sdf.ValueTypeNames.Int, 0),
+        "outmin": (Sdf.ValueTypeNames.Float, 0.0),
+        "outmax": (Sdf.ValueTypeNames.Float, 1.0),
+        "clampoutput": (Sdf.ValueTypeNames.Bool, True),
+    })
+    sh_u.CreateInput("roughness", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(u2_perlin.ConnectableAPI(), "out")
+    u2_cell = unified2("U2Cell", st_u, {
+        "freq": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(3.0, 3.0)),
+        "type": (Sdf.ValueTypeNames.Int, 1),
+        "jitter": (Sdf.ValueTypeNames.Float, 1.0),
+    })
+    sh_u.CreateInput("metallic", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(u2_cell.ConnectableAPI(), "out")
+    u2_worley = unified2("U2Worley", st_u, {
+        "freq": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(4.0, 4.0)),
+        "offset": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(-0.1, -0.2)),
+        "jitter": (Sdf.ValueTypeNames.Float, 0.8),
+        "type": (Sdf.ValueTypeNames.Int, 2),
+        "style": (Sdf.ValueTypeNames.Int, 1),
+    })
+    sh_u.CreateInput("opacity", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(u2_worley.ConnectableAPI(), "out")
+    u2_fractal = unified2("U2Fractal", st_u, {
+        "freq": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(2.0, 3.0)),
+        "offset": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(0.3, 0.1)),
+        "type": (Sdf.ValueTypeNames.Int, 3),
+        "octaves": (Sdf.ValueTypeNames.Int, 4),
+        "lacunarity": (Sdf.ValueTypeNames.Float, 2.5),
+        "diminish": (Sdf.ValueTypeNames.Float, 0.6),
+        "outmin": (Sdf.ValueTypeNames.Float, 0.1),
+        "outmax": (Sdf.ValueTypeNames.Float, 0.9),
+        "clampoutput": (Sdf.ValueTypeNames.Bool, False),
+    })
+    sh_u.CreateInput("displacement", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(u2_fractal.ConnectableAPI(), "out")
+    pos_u = node(mu, "PosU", "ND_position_vector3", {},
+                 {"out": Sdf.ValueTypeNames.Vector3f})
+    pos_us = node(mu, "PosUScale", "ND_multiply_vector3", {
+        "in1": (Sdf.ValueTypeNames.Vector3f, (pos_u, "out")),
+        "in2": (Sdf.ValueTypeNames.Vector3f, Gf.Vec3f(2.0, 2.0, 2.0)),
+    }, {"out": Sdf.ValueTypeNames.Vector3f})
+
+    def unified3(name, extra):
+        inputs = {
+            "position": (Sdf.ValueTypeNames.Vector3f, (pos_us, "out")),
+        }
+        inputs.update(extra)
+        return node(mu, name, "ND_unifiednoise3d_float", inputs,
+                    {"out": Sdf.ValueTypeNames.Float})
+
+    u3_a = unified3("U3A", {
+        "freq": (Sdf.ValueTypeNames.Vector3f, Gf.Vec3f(1.5, 1.5, 1.5)),
+        "offset": (Sdf.ValueTypeNames.Vector3f, Gf.Vec3f(0.2, 0.3, 0.4)),
+        "type": (Sdf.ValueTypeNames.Int, 0),
+        "outmin": (Sdf.ValueTypeNames.Float, 0.2),
+        "outmax": (Sdf.ValueTypeNames.Float, 0.8),
+    })
+    u3_b = unified3("U3B", {
+        "freq": (Sdf.ValueTypeNames.Vector3f, Gf.Vec3f(2.0, 2.0, 2.0)),
+        "type": (Sdf.ValueTypeNames.Int, 1),
+        "jitter": (Sdf.ValueTypeNames.Float, 1.0),
+    })
+    u3_c = unified3("U3C", {
+        "freq": (Sdf.ValueTypeNames.Vector3f, Gf.Vec3f(1.5, 2.0, 1.0)),
+        "jitter": (Sdf.ValueTypeNames.Float, 0.7),
+        "type": (Sdf.ValueTypeNames.Int, 2),
+        "style": (Sdf.ValueTypeNames.Int, 0),
+    })
+    u3_comb = node(mu, "U3Comb", "ND_combine3_color3", {
+        "in1": (Sdf.ValueTypeNames.Float, (u3_a, "out")),
+        "in2": (Sdf.ValueTypeNames.Float, (u3_b, "out")),
+        "in3": (Sdf.ValueTypeNames.Float, (u3_c, "out")),
+    }, {"out": Sdf.ValueTypeNames.Color3f})
+    sh_u.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f) \
+        .ConnectToSource(u3_comb.ConnectableAPI(), "out")
+    UsdShade.MaterialBindingAPI.Apply(
+        stage.GetPrimAtPath("/ProcScene/ProcUnifiedCard")).Bind(mat_u)
+
+    mf = "/ProcScene/Materials/MatProcFlake"
+    card("ProcFlakeCard", 34.0)
+    mat_f, sh_f = surface(mf, 0.65)
+    st_f = texcoord(mf)
+    flake2 = node(mf, "Flake2", "ND_flake2d", {
+        "texcoord": (Sdf.ValueTypeNames.Float2, (st_f, "out")),
+        "size": (Sdf.ValueTypeNames.Float, 0.02),
+        "roughness": (Sdf.ValueTypeNames.Float, 0.25),
+        "coverage": (Sdf.ValueTypeNames.Float, 0.6),
+    }, {
+        "id": Sdf.ValueTypeNames.Int,
+        "rand": Sdf.ValueTypeNames.Float,
+        "presence": Sdf.ValueTypeNames.Float,
+        "flakenormal": Sdf.ValueTypeNames.Vector3f,
+    })
+    flake3 = node(mf, "Flake3", "ND_flake3d", {
+        "size": (Sdf.ValueTypeNames.Float, 0.04),
+        "roughness": (Sdf.ValueTypeNames.Float, 0.2),
+        "coverage": (Sdf.ValueTypeNames.Float, 0.7),
+    }, {
+        "id": Sdf.ValueTypeNames.Int,
+        "rand": Sdf.ValueTypeNames.Float,
+        "presence": Sdf.ValueTypeNames.Float,
+        "flakenormal": Sdf.ValueTypeNames.Vector3f,
+    })
+    fscale = node(mf, "FlakeScale", "ND_multiply_color3", {
+        "in1": (Sdf.ValueTypeNames.Color3f, (flake2, "flakenormal")),
+        "in2": (Sdf.ValueTypeNames.Color3f, Gf.Vec3f(0.5, 0.5, 0.5)),
+    }, {"out": Sdf.ValueTypeNames.Color3f})
+    sh_f.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f) \
+        .ConnectToSource(fscale.ConnectableAPI(), "out")
+    sh_f.CreateInput("roughness", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(flake2.ConnectableAPI(), "presence")
+    sh_f.CreateInput("metallic", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(flake2.ConnectableAPI(), "rand")
+    sh_f.CreateInput("opacity", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(flake2.ConnectableAPI(), "id")
+    sh_f.CreateInput("displacement", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(flake3.ConnectableAPI(), "presence")
+    UsdShade.MaterialBindingAPI.Apply(
+        stage.GetPrimAtPath("/ProcScene/ProcFlakeCard")).Bind(mat_f)
 
     stage.GetRootLayer().Save()
     print("wrote", path)

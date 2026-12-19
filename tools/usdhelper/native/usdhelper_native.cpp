@@ -190,6 +190,10 @@ std::string shaderProcKindFromId(const std::string& id, int* dimsOut) {
     auto setD = [&](int d) {
         if (dimsOut) *dimsOut = d;
     };
+    if (has("unifiednoise2d")) { setD(2); return "unifiednoise"; }
+    if (has("unifiednoise3d")) { setD(3); return "unifiednoise"; }
+    if (has("flake2d")) { setD(2); return "flake"; }
+    if (has("flake3d")) { setD(3); return "flake"; }
     if (has("fractal2d")) { setD(2); return "fractal"; }
     if (has("fractal3d")) { setD(3); return "fractal"; }
     if (has("cellnoise2d") || has("cell2d")) { setD(2); return "cell"; }
@@ -2029,7 +2033,8 @@ struct Emitter {
                 int channel = 0;
                 std::string op;
                 // Procedural source node (type == "proc").
-                std::string proc;  // noise|fractal|cell|worley|checker|ramp_lr|ramp_tb|ramp_4|split_lr|split_tb
+                std::string proc;  // noise|fractal|cell|worley|checker|ramp_*|shape...|unifiednoise|flake
+                std::string procOut;  // flake output: id|rand|presence|flakenormal
                 int dims = 2;
                 std::string coord;  // "uv" | "object"
                 float coordScale[3] = {1.f, 1.f, 1.f};
@@ -2090,6 +2095,7 @@ struct Emitter {
                         o["name"] = n.name;
                     } else if (n.type == "proc") {
                         o["proc"] = n.proc;
+                        if (!n.procOut.empty()) o["procOut"] = n.procOut;
                         o["dims"] = n.dims;
                         if (!n.coord.empty()) o["coord"] = n.coord;
                         if (n.coordScale[0] != 1.f || n.coordScale[1] != 1.f ||
@@ -2116,7 +2122,7 @@ struct Emitter {
                             json vo = json::object();
                             for (const auto& kv : n.vparams)
                                 vo[kv.first] = json::array(
-                                    {kv.second[0], kv.second[1]});
+                                    {kv.second[0], kv.second[1], kv.second[2]});
                             o["vparams"] = vo;
                         }
                         if (!n.inputs.empty()) o["inputs"] = n.inputs;
@@ -2708,7 +2714,9 @@ struct Emitter {
                                          procKind == "noise" ||
                                          procKind == "fractal" ||
                                          procKind == "cell" ||
-                                         procKind == "worley";
+                                         procKind == "worley" ||
+                                         procKind == "unifiednoise" ||
+                                         procKind == "flake";
                     float uvXf[6] = {1, 0, 0, 0, 1, 0};
                     if (uvBased && procDims == 2) {
                         UsdShadeInput ti = src.GetInput(TfToken("texcoord"));
@@ -2737,6 +2745,71 @@ struct Emitter {
                         for (int i = 0; i < 6; ++i)
                             pn.uvXf[i] = xf[i];
                     };
+                    if (procKind == "unifiednoise") {
+                        storeXf(uvXf);
+                        pn.kind = kExprFloat;
+                        auto readV = [&](const char* nm, float dx, float dy,
+                                         float dz) {
+                            float out[3] = {dx, dy, dz};
+                            UsdShadeInput vi = src.GetInput(TfToken(nm));
+                            if (vi) {
+                                if (procDims == 3) {
+                                    const float d[3] = {dx, dy, dz};
+                                    evalConstVec3(vi, out, d);
+                                } else {
+                                    const float d2[2] = {dx, dy};
+                                    float o2[2] = {dx, dy};
+                                    evalConstVec2(vi, o2, d2);
+                                    out[0] = o2[0];
+                                    out[1] = o2[1];
+                                    out[2] = 0.f;
+                                }
+                            }
+                            pn.vparams[nm] = {out[0], out[1], out[2], 0.f};
+                        };
+                        const float fd = 1.f;
+                        readV("freq", fd, fd, procDims == 3 ? fd : 0.f);
+                        readV("offset", 0.f, 0.f, 0.f);
+                        pn.params["type"] = readP("type", 0.f);
+                        pn.params["style"] = readP("style", 0.f);
+                        pn.params["jitter"] = readP("jitter", 1.f);
+                        pn.params["octaves"] = readP("octaves", 3.f);
+                        pn.params["lacunarity"] = readP("lacunarity", 2.f);
+                        pn.params["diminish"] = readP("diminish", 0.5f);
+                        pn.params["outmin"] = readP("outmin", 0.f);
+                        pn.params["outmax"] = readP("outmax", 1.f);
+                        UsdShadeInput ci =
+                            src.GetInput(TfToken("clampoutput"));
+                        float cl = 1.f;
+                        if (ci) {
+                            VtValue vv;
+                            if (ci.Get(&vv, tc) && vv.IsHolding<bool>())
+                                cl = vv.UncheckedGet<bool>() ? 1.f : 0.f;
+                            else {
+                                float cv[4] = {1, 1, 1, 1};
+                                if (evalConst(ci, cv, 0))
+                                    cl = cv[0] != 0.f ? 1.f : 0.f;
+                            }
+                        }
+                        pn.params["clampoutput"] = cl;
+                        return g.add(pn);
+                    }
+                    if (procKind == "flake") {
+                        storeXf(uvXf);
+                        const std::string po = lowerCopy(outName.GetString());
+                        pn.procOut = po.empty()
+                                         ? (shaderIdLooksColor(rawId)
+                                                ? "flakenormal" : "presence")
+                                         : po;
+                        const bool normalOut =
+                            pn.procOut == "flakenormal" ||
+                            pn.procOut.find("normal") != std::string::npos;
+                        pn.kind = normalOut ? kExprColor : kExprFloat;
+                        pn.params["size"] = readP("size", 0.01f);
+                        pn.params["roughness"] = readP("roughness", 0.1f);
+                        pn.params["coverage"] = readP("coverage", 0.5f);
+                        return g.add(pn);
+                    }
                     if (procKind == "noise" || procKind == "fractal" ||
                         procKind == "cell" || procKind == "worley") {
                         storeXf(uvXf);
@@ -7185,7 +7258,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.27.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.28.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
@@ -7393,7 +7466,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.27.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.28.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;

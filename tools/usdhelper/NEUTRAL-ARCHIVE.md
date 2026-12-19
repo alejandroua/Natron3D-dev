@@ -272,14 +272,19 @@ Deeper-UsdShade fields (native helper 0.6.0, optional):
     `AttributeNode("usd_<name>")`.
 - `proc` (helper 0.26.0, shape nodes 0.27.0): procedural source node. Fields:
   `proc` (`noise`, `fractal`, `cell`, `worley`, `checker`, `ramp_lr`,
-  `ramp_tb`, `ramp_4`, `split_lr`, `split_tb`; shape nodes `line`, `circle`,
+  `ramp_tb`,   `ramp_4`, `split_lr`, `split_tb`; shape nodes `line`, `circle`,
   `cloverleaf`, `hexagon`, `grid`, `crosshatch`, `tiledcircles`,
-  `tiledcloverleafs`, `tiledhexagons`), `dims` (2 or 3), `coord` (`uv` or
-  `object`), optional `coordScale[3]` / `coordOffset[3]` for object-space
-  coordinate transforms, optional `params` (numeric `amplitude`, `pivot`,
-  `octaves`, `lacunarity`, `diminish`, `jitter`, `style`, `radius`,
-  `thickness`, `size`, `center`, `staggered` as 0/1), optional `vparams`
-  (`{"center":[x,y],"point1":[x,y],"point2":[x,y]}` vec2 shape parameters),
+  `tiledcloverleafs`, `tiledhexagons`; `unifiednoise` (2D/3D); `flake`
+  (2D/3D)), `dims` (2 or 3), `coord` (`uv` or `object`), optional `procOut`
+  (`flakenormal`, `presence`, `rand`, `id` for `flake`), optional
+  `coordScale[3]` / `coordOffset[3]` for object-space coordinate transforms,
+  optional `params` (numeric `amplitude`, `pivot`, `octaves`, `lacunarity`,
+  `diminish`, `jitter`, `style`, `radius`, `thickness`, `size`, `center`,
+  `staggered` as 0/1; `unifiednoise`: `type`, `style`, `jitter`, `octaves`,
+  `lacunarity`, `diminish`, `outmin`, `outmax`, `clampoutput`; `flake`:
+  `size`, `roughness`, `coverage`), optional `vparams` (3-element `[x,y,z]`
+  arrays: shape `center`/`point1`/`point2` and `unifiednoise`
+  `freq`/`offset`),
   optional `inputs` (node indices: checker `[color1, color2]`; ramps
   `[valuel, valuer]`, `[valueb, valuet]` or
   `[valuetl, valuetr, valuebl, valuebr]`). UV-based proc nodes carry the
@@ -287,8 +292,11 @@ Deeper-UsdShade fields (native helper 0.6.0, optional):
   their own `UVL...` layer; their `uvTransform` already includes
   `place2d`/`texcoord`/vector2 math and the tiled/pattern inputs
   (`checkerboard`, `grid`, `crosshatch`, `tiled*` fold `uvtiling` and
-  `-uvoffset`, i.e. `uv = texcoord * uvtiling - uvoffset`). 3D proc nodes use
-  object coordinates and have no UV fields.
+  `-uvoffset`, i.e. `uv = texcoord * uvtiling - uvoffset`). 3D proc nodes
+  (including `unifiednoise3d`, `flake3d`) use object coordinates and have no
+  UV fields; 2D `unifiednoise2d`/`flake2d` use UV layers. `unifiednoise`
+  `freq`/`offset` are applied in Cycles after the layer's base affine;
+  `flake` outputs share `procOut` while color `flakenormal` is kind `color`.
   - `const`: `value` (number for `float`, 4-element array for `color`).
   - `channel`: `input` (node index) and `channel` (0..3).
   - `combine`: `inputs` = `[r, g, b]` node indices (color output).

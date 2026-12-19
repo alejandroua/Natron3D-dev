@@ -294,8 +294,23 @@ The `--report` JSON records `curvePrims`, `curveControlPoints`,
    the shape formulas as math/vector math/mix graphs: line-segment SDF,
    circle, four-circle cloverleaf, hexagon SDF, grid line mask, two diagonal
    line crosshatch and the regular/staggered hexagonal-lattice tilings
-   (`1.73205`/`0.866025`/`0.5` periods). Remaining: MaterialX `unifiednoise*`
-   and `flake2d/3d`, exact MaterialX Perlin noise parity, and
+   (`1.73205`/`0.866025`/`0.5` periods).
+   Helper 0.28.0 adds `unifiednoise2d`/`unifiednoise3d` and
+   `flake2d`/`flake3d`. Unified noise follows the MaterialX node graph:
+   `coord * freq + offset`, jitter-driven `rotate2d`/`rotate3d` (degrees),
+   `type` 0 Perlin / 1 Cell / 2 Worley (`style`, `jitter`) / 3 Fractal
+   (`octaves`, `lacunarity`, `diminish`), then the output range remap
+   (`outmin`/`outmax`, optional `clampoutput`); 2D coordinates use the UV
+   layer, 3D coordinates use object space (or a `position` chain). Flakes
+   return `presence`, `rand`, `id` (float) or `flakenormal` (color) via
+   `procOut`; Cycles approximates them on Voronoi F1 (scale `1/size`,
+   MaterialX's fitted coverage→probability curve, cell-color random gate)
+   with `presence = mask*(0.1 + 0.9*G)`, `rand = mask*B`, `id =
+   mask*floor(B*16777215)` and `flakenormal = normalize(baseNormal +
+   roughness*mask*(2*color-1))`. This is a visual approximation of the
+   MaterialX cell-hash + Arvo-rotation flake algorithm; connected
+   `normal`/`tangent`/`bitangent` inputs are not consumed (geometric normal
+   is used). Remaining: exact MaterialX Perlin/flake parity and
    viewport/Scanline file-texture sampling.
 - Authored normals (helper 0.12.0, animated/skinned 0.13.0, blend-shape
   offsets 0.14.0): `UsdGeomPointBased.normals` (`vertex`, `faceVarying`,

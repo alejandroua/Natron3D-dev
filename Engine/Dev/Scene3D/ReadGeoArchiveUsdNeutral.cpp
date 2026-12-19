@@ -1068,6 +1068,7 @@ parseUsdNeutralArchiveParts(const unsigned char* jsonData,
                         } else if (type == "proc") {
                             n.type = MaterialTextureGraphNode::eNodeProc;
                             n.proc = jstr(jn, "proc");
+                            n.procOut = jstr(jn, "procOut");
                             n.dims = (int)jnum(jn, "dims", 2);
                             n.coord = jstr(jn, "coord");
                             n.uvLayer = jstr(jn, "uvLayer");

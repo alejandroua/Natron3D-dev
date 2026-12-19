@@ -157,6 +157,7 @@ public:
         // "uv" (uses uvLayer) or "object" (with optional coordScale/Offset);
         // numeric parameters in `params`; value/color inputs in `inputs`.
         std::string proc;
+        std::string procOut;  // flake: id | rand | presence | flakenormal
         int dims = 2;
         std::string coord;
         float coordScale[3] = {1.f, 1.f, 1.f};

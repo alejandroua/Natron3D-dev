@@ -332,7 +332,7 @@ coverage and loading, cleanup last. Phase 1 shipped 2026-12-13 (Â§11.1).
 | 2 | GeomSubset multi-material splits | M (3â€“5 d) | **DONE 2026-12-13** (helper, native 0.5.0) |
 | 3 | Deeper UsdShade (UV sets/transforms, channel routing, primvars) | M (4â€“6 d) | **DONE 2026-12-16** (primvar base color + per-map UV layers + texture scale/bias/wrap + Separate/Combine routing; native 0.11.0) |
 | 4 | Subdivision surfaces + NURBS/curve fidelity | M/L (5â€“10 d, spike-gated) | **DONE 2026-12-13** (curve basis/NURBS evaluation + 12-sided tubes; native 0.7.0) |
-| 5 | Native-helper coverage + load perf | M (5â€“8 d) | 1â€“4 (so the native path is not behind) — **coverage DONE, zero-copy reader DONE 2026-12-13, streaming/async DONE 2026-12-14; single-mesh OOM guard DONE 2026-12-15; progressive stream conversion DONE 2026-12-18 (0.23.0); parallel mesh conversion DONE 2026-12-18 (0.24.0); general shader networks DONE 2026-12-19 (0.25.0); procedural nodes DONE 2026-12-19 (0.26.0); shape-pattern nodes DONE 2026-12-19 (0.27.0)** |
+| 5 | Native-helper coverage + load perf | M (5â€“8 d) | 1â€“4 (so the native path is not behind) — **coverage DONE, zero-copy reader DONE 2026-12-13, streaming/async DONE 2026-12-14; single-mesh OOM guard DONE 2026-12-15; progressive stream conversion DONE 2026-12-18 (0.23.0); parallel mesh conversion DONE 2026-12-18 (0.24.0); general shader networks DONE 2026-12-19 (0.25.0); procedural nodes DONE 2026-12-19 (0.26.0); shape-pattern nodes DONE 2026-12-19 (0.27.0); unifiednoise/flake DONE 2026-12-19 (0.28.0)** |
 | 6 | Remove the frozen tinyusdz USD fallback | S (1â€“2 d) | **DONE 2026-12-15** (reader + `NATRON_HAVE_USD` gate removed; native helper is the sole path; `07-verify` green without overrides) |
 
 ### 11.1 UsdSkel skinning + blend shapes
@@ -1135,9 +1135,9 @@ DONE (helper `usdhelper_native 0.26.0` + engine/Cycles).
   includes the fixture (9/9 archive-identical across thread counts); all USD
   suites + `07-verify` green.
 - **Remaining**: MaterialX shape-pattern nodes (`line`/`circle`/`cloverleaf`/
-  `hexagon`/`grid`/`crosshatch`/`tiled*`) were completed in 0.27.0 (§11.23);
-  `unifiednoise*`, `flake2d/3d`, exact MaterialX Perlin noise parity and
-  viewport/Scanline file-texture sampling remain.
+  `hexagon`/`grid`/`crosshatch`/`tiled*`) were completed in 0.27.0 (§11.23)
+  and `unifiednoise*`/`flake2d/3d` in 0.28.0 (§11.24); exact MaterialX Perlin
+  noise/flake parity and viewport/Scanline file-texture sampling remain.
 
 ### 11.23 MaterialX shape-pattern nodes (helper 0.27.0)
 
@@ -1171,6 +1171,47 @@ DONE (helper `usdhelper_native 0.27.0` + engine/Cycles).
   tiledcloverleafs 0.853, tiledhexagons 0.674 — `SHP RESULT DONE_OK`.
   `usd_helper_threads_test` includes the extended fixture (9/9 identical);
   all USD suites + `07-verify` green.
+
+### 11.24 unifiednoise2d/3d + flake2d/3d (helper 0.28.0)
+
+DONE (helper `usdhelper_native 0.28.0` + engine/Cycles; flake values are a
+Cycles-native approximation).
+
+- **Helper**: `unifiednoise2d`/`3d` resolve to `proc:"unifiednoise"` with
+  `params` (`type`, `style`, `jitter`, `octaves`, `lacunarity`, `diminish`,
+  `outmin`, `outmax`, `clampoutput`) and `vparams` `freq`/`offset` (3-element
+  arrays). `flake2d`/`3d` resolve to `proc:"flake"` with `procOut` from the
+  connected output token (`flakenormal` kind color; `presence`/`rand`/`id`
+  kind float) and `params` `size`, `roughness`, `coverage`. `vparams` now
+  serializes 3 elements (`[x,y,z]`, z=0 for 2D shape params).
+- **Unified noise (Cycles)**: coordinate = UV layer (2D) or object/position
+  chain (3D); multiply `freq`, add `offset`; jitter angle
+  `(jitter-1)*90000` degrees drives `rotate2d` (sin/cos math) or `rotate3d`
+  (`VectorRotateNode`, axis `(0.1,1,0)` normalized); `type` dispatches to
+  Perlin (`NoiseTextureNode` dims, detail 0), Cell (`WhiteNoiseTextureNode`),
+  Worley (`VoronoiTextureNode`, `style 1` uses cell Color.Red, else
+  Distance), or Fractal (`NoiseTextureNode` dims 3, detail/lacunarity/
+  roughness; 2D uses `(x,y,jitterMult)` position, 3D rotated coordinates);
+  then remap `outmin + value*(outmax-outmin)` with optional clamp to
+  `[min(outmin,outmax), max(...)]`.
+- **Flake (Cycles approximation)**: `VoronoiTextureNode` F1/euclidean, scale
+  `1/size`, coordinates from UV layer (2D) or object space (3D). Coverage
+  uses MaterialX's fitted density→probability curve; cell gate `R < prob`,
+  distance gate `< 0.866`; `presence = mask*(0.1+0.9G)`, `rand = mask*B`,
+  `id = mask*floor(B*16777215)`, `flakenormal = normalize(baseNormal +
+  roughness*mask*(2*color-1))` (Geometry Normal base). Connected
+  `normal`/`tangent`/`bitangent` inputs and the exact cell-hash/Arvo-rotation
+  flake algorithm are not replicated.
+- **Fixtures / tests**: `usd_proc_graph.usda` now has 12 cards adding
+  `MatProcUnified` (2D unified noise types 0/1/2/3 on roughness/metallic/
+  opacity/displacement with place2d; 3D types 0/1/2 in emission via scaled
+  position) and `MatProcFlake` (flake2d `presence`/`rand`/`id`/
+  `flakenormal`, flake3d presence on displacement); `usd_proc_graph_test.py`
+  checks proc params/vparams/layers. New `usd_uni_render_test.py` renders a
+  3×3 quad grid (unified2 types 0–3, unified3 Perlin/Worley, flake
+  presence/rand/flakenormal): non-flat std/range per cell, 36 colors on the
+  flake-normal cell — `UNI RESULT DONE_OK`. Helper threads identity 9/9; all
+  USD suites + `07-verify` green.
 
 ### Verification harness
 
