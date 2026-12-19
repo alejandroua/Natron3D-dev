@@ -234,6 +234,21 @@ The `--report` JSON records `curvePrims`, `curveControlPoints`,
   Helper 0.23.0 streams buffer chunks over the `--stdout` pipe as they are
   converted (manifest at the end; engine splits body/manifest and writes the
   cache as standard `USDARC1` in the background).
+  Helper 0.24.0 converts top-level prim subtrees in parallel: independent
+  `Emitter` chunks run on a `std::thread` pool and the parent merges them back
+  in DFS order (materials deduped by bound-material path, `<map>UVLayer` names
+  remapped, buffer refs rebased, instancers/meshes re-indexed, curves
+  deduplicated by a prescan), so the bytes are identical at every thread count.
+  `NATRON_USD_HELPER_THREADS` sets the worker count (`1` = sequential
+  reference; `0`/unset = hardware concurrency capped at 32). Large transient
+  buffers and output chunks come from a shared size-class pool (32 KiB -
+  128 MiB) so workers reuse hot pages instead of page-faulting fresh
+  megabytes. Measured on synthetic fixtures: 83 MB / 120 meshes x 57.6k verts
+  conversion 0.25 s sequential -> 0.084 s at 8 threads (~3.0x); 700-mesh
+  fixture 0.39 s -> 0.12 s. `usd_helper_threads_test.py` verifies
+  byte-identity across thread counts (archive + streaming);
+  `NATRON_USD_HELPER_TRACE=1` prints a `[perf]` line with per-phase times,
+  CPU utilization, summed task/merge wall and task count.
   Helper 0.22.0 emits normalized `<slot>Graph` texture-expression DAGs for
   arithmetic over textures (`UsdUVTexture` leaves + math/`Separate`/`Combine`
   nodes with per-leaf FX and UV layers) on diffuse, roughness, metallic,

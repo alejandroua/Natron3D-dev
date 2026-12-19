@@ -32,6 +32,11 @@ instead of emitting the complete `USDARC1` only after conversion:
 [8]  uint64 manifestLength (LE)       trailer length
 ```
 
+Helper 0.24.0 converts mesh chunks in parallel (`NATRON_USD_HELPER_THREADS`)
+but emits buffers in the same deterministic traversal order and merges chunk
+records identically, so the stream and `USDARC1` bytes do not depend on the
+thread count.
+
 The engine reads the stream into memory while the helper converts, splits the
 trailing manifest from the leading buffer body, parses the same manifest and
 body arrays directly, and only then persists a standard `USDARC1` cache in the

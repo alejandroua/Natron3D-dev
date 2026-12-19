@@ -41,20 +41,27 @@
 #include "nlohmann/json.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
+#include <new>
+#include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -70,8 +77,122 @@ namespace {
 
 using json = nlohmann::json;
 
+// ---- pooled allocator for large transient buffers --------------------------
+// Worker threads convert meshes concurrently. Handing megabyte-sized scratch
+// buffers back to the OS on every mesh and re-allocating them on the next one
+// serialises the workers: malloc/free of large blocks contends on the process
+// heap + address-space locks, and the zero-page faults for the fresh pages
+// turn into a cross-thread bottleneck (measured ~3x inflation of the summed
+// per-task conversion time at 8 threads). Keeping freed blocks in a shared
+// size-class pool keeps the pages mapped, faulted in and warm so workers
+// reuse them without touching the kernel. Blocks travel freely between
+// threads (chunk output buffers are produced by workers and released by the
+// merge/main thread), hence a single process-wide pool; a lock per block is
+// negligible next to the multi-megabyte buffers it guards. Blocks below
+// 32 KiB are not pooled (the CRT low-fragmentation heap already handles them).
+namespace usdpool {
+constexpr std::size_t kMinBytes = 32 * 1024;
+constexpr int kMaxClasses = 23;  // 32 KiB << 22 = 128 MiB
+constexpr std::size_t kMaxPoolBytes = kMinBytes << (kMaxClasses - 1);
+constexpr std::size_t kMaxCachedBytes = 384ull * 1024 * 1024;
+constexpr int kMaxPerClass = 16;
+constexpr std::size_t kDirect = ~std::size_t(0);
+
+struct Header {
+    std::size_t cls;    // size class, or kDirect for plain malloc blocks
+    std::size_t bytes;  // block capacity (size class upper bound)
+};
+static_assert(sizeof(Header) == 16, "pool header must keep 16-byte alignment");
+
+struct Pool {
+    std::mutex m;
+    void* list[kMaxClasses][kMaxPerClass] = {};
+    int count[kMaxClasses] = {};
+    std::size_t cachedBytes = 0;
+};
+
+inline Pool& pool() {
+    // Intentionally leaked: blocks may be released from static destructors
+    // after a function-local static Pool would already be destroyed.
+    static Pool* p = new Pool();
+    return *p;
+}
+
+inline void* allocate(std::size_t bytes) {
+    if (bytes > (std::numeric_limits<std::size_t>::max)() - sizeof(Header))
+        throw std::bad_alloc();
+    int cls = -1;
+    std::size_t cap = bytes;
+    if (bytes >= kMinBytes && bytes <= kMaxPoolBytes) {
+        cap = kMinBytes;
+        cls = 0;
+        while (cap < bytes) {
+            cap <<= 1;
+            ++cls;
+        }
+        Pool& pl = pool();
+        std::lock_guard<std::mutex> lk(pl.m);
+        if (pl.count[cls] > 0) {
+            void* raw = pl.list[cls][--pl.count[cls]];
+            pl.cachedBytes -= cap;
+            return reinterpret_cast<char*>(raw) + sizeof(Header);
+        }
+    }
+    void* raw = std::malloc(cap + sizeof(Header));
+    if (!raw) throw std::bad_alloc();
+    Header* h = reinterpret_cast<Header*>(raw);
+    h->cls = (cls >= 0) ? static_cast<std::size_t>(cls) : kDirect;
+    h->bytes = cap;
+    return reinterpret_cast<char*>(raw) + sizeof(Header);
+}
+
+inline void release(void* p) noexcept {
+    if (!p) return;
+    char* raw = reinterpret_cast<char*>(p) - sizeof(Header);
+    Header* h = reinterpret_cast<Header*>(raw);
+    if (h->cls != kDirect) {
+        const int cls = static_cast<int>(h->cls);
+        const std::size_t cap = h->bytes;
+        Pool& pl = pool();
+        std::lock_guard<std::mutex> lk(pl.m);
+        if (pl.count[cls] < kMaxPerClass &&
+            pl.cachedBytes + cap <= kMaxCachedBytes) {
+            pl.list[cls][pl.count[cls]++] = raw;
+            pl.cachedBytes += cap;
+            return;
+        }
+    }
+    std::free(raw);
+}
+}  // namespace usdpool
+
+template <class T>
+struct PoolAlloc {
+    using value_type = T;
+    PoolAlloc() noexcept = default;
+    template <class U>
+    PoolAlloc(const PoolAlloc<U>&) noexcept {}
+    T* allocate(std::size_t n) {
+        if (n > (std::numeric_limits<std::size_t>::max)() / sizeof(T))
+            throw std::bad_alloc();
+        return reinterpret_cast<T*>(usdpool::allocate(n * sizeof(T)));
+    }
+    void deallocate(T* p, std::size_t) noexcept { usdpool::release(p); }
+    template <class U>
+    struct rebind {
+        using other = PoolAlloc<U>;
+    };
+    bool operator==(const PoolAlloc&) const noexcept { return true; }
+    bool operator!=(const PoolAlloc&) const noexcept { return false; }
+};
+
+template <class T>
+using PVec = std::vector<T, PoolAlloc<T>>;
+using PoolString =
+    std::basic_string<char, std::char_traits<char>, PoolAlloc<char>>;
+
 struct Buffers {
-    std::vector<std::string> chunks;
+    std::vector<PoolString> chunks;
     std::uint64_t size = 0;
     // When set (helper --stdout), buffer chunks are written as soon as they
     // are produced instead of being accumulated for the post-conversion file
@@ -106,7 +227,7 @@ struct Buffers {
 
     void writeTo(std::ostream& out) const {
         if (sink) return;
-        for (const std::string& c : chunks) out.write(c.data(), (std::streamsize)c.size());
+        for (const PoolString& c : chunks) out.write(c.data(), (std::streamsize)c.size());
     }
 };
 
@@ -163,7 +284,8 @@ std::string lowerStr(std::string s) {
 
 std::vector<std::string> g_texRoots;
 std::unordered_map<std::string, std::string> g_texIndex;
-bool g_texBuilt = false;
+std::atomic<bool> g_texBuilt{false};
+std::mutex g_texMutex;
 
 void texAddDir(const std::string& dir) {
     std::error_code ec;
@@ -194,8 +316,9 @@ void texScanDirs(const std::string& root, int depth, std::set<std::string>& seen
 }
 
 void buildTextureIndex() {
-    if (g_texBuilt) return;
-    g_texBuilt = true;
+    if (g_texBuilt.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> lk(g_texMutex);
+    if (g_texBuilt.load(std::memory_order_relaxed)) return;
     std::set<std::string> seen;
     for (const std::string& r : g_texRoots) {
         if (r.empty()) continue;
@@ -203,6 +326,7 @@ void buildTextureIndex() {
         texAddDir((std::filesystem::path(r) / "textures").string());
         texScanDirs(r, 0, seen);
     }
+    g_texBuilt.store(true, std::memory_order_release);
 }
 
 std::string lookupTexture(const std::string& basename) {
@@ -215,7 +339,7 @@ std::string lookupTexture(const std::string& basename) {
 void configureTextureSearch(const std::string& inputPath) {
     g_texRoots.clear();
     g_texIndex.clear();
-    g_texBuilt = false;
+    g_texBuilt.store(false, std::memory_order_relaxed);
     std::error_code ec;
     std::filesystem::path abs = std::filesystem::absolute(std::filesystem::path(inputPath), ec);
     std::filesystem::path base = abs.parent_path();
@@ -345,16 +469,16 @@ static void normalizeNormal3(float n[3]) {
 }
 
 struct SubdivMesh {
-    std::vector<double> verts;
-    std::vector<int> cv;
-    std::vector<int> fsize;
-    std::vector<double> cuv;
-    std::vector<double> ccol;
+    PVec<double> verts;
+    PVec<int> cv;
+    PVec<int> fsize;
+    PVec<double> cuv;
+    PVec<double> ccol;
     // Optional dense per-vertex skin weights (N * wdim). Refined through the
     // same Catmull-Clark topology rules as the positions so a subdivision
     // surface can be skinned on its REFINED vertices (subdivide -> skin),
     // which is the correct deformer order for UsdSkel + subdivision.
-    std::vector<double> w;
+    PVec<double> w;
     int wdim = 0;
 };
 
@@ -473,7 +597,7 @@ void subdivOnce(SubdivMesh& m, const std::unordered_set<std::uint64_t>* sharp) {
         ep[(std::size_t)ed * 3 + 2] = z;
     }
 
-    std::vector<double> newV = m.verts;
+    PVec<double> newV = m.verts;
     std::vector<double> sumFp((std::size_t)N * 3, 0.0);
     std::vector<double> sumMid((std::size_t)N * 3, 0.0);
     std::vector<double> bsum((std::size_t)N * 3, 0.0);
@@ -558,13 +682,13 @@ void subdivOnce(SubdivMesh& m, const std::unordered_set<std::uint64_t>* sharp) {
         }
     }
 
-    std::vector<double> allv;
+    PVec<double> allv;
     allv.reserve(((std::size_t)N + (std::size_t)E + (std::size_t)F) * 3);
     allv.insert(allv.end(), newV.begin(), newV.end());
     allv.insert(allv.end(), ep.begin(), ep.end());
     allv.insert(allv.end(), fp.begin(), fp.end());
 
-    std::vector<int> ncv((std::size_t)C * 4, 0);
+    PVec<int> ncv((std::size_t)C * 4, 0);
     for (int i = 0; i < C; ++i) {
         const int f = fofc[i];
         const int c = m.fsize[f];
@@ -575,9 +699,9 @@ void subdivOnce(SubdivMesh& m, const std::unordered_set<std::uint64_t>* sharp) {
         ncv[(std::size_t)i * 4 + 2] = N + E + f;
         ncv[(std::size_t)i * 4 + 3] = N + edgeOf[prv];
     }
-    std::vector<int> nfsize((std::size_t)C, 4);
+    PVec<int> nfsize((std::size_t)C, 4);
 
-    std::vector<double> nuv;
+    PVec<double> nuv;
     if (!m.cuv.empty()) {
         std::vector<double> fuv((std::size_t)F * 2, 0.0);
         for (int i = 0; i < C; ++i) {
@@ -612,7 +736,7 @@ void subdivOnce(SubdivMesh& m, const std::unordered_set<std::uint64_t>* sharp) {
         }
     }
 
-    std::vector<double> ncol;
+    PVec<double> ncol;
     if (!m.ccol.empty()) {
         std::vector<double> fcl((std::size_t)F * 3, 0.0);
         for (int i = 0; i < C; ++i) {
@@ -648,7 +772,7 @@ void subdivOnce(SubdivMesh& m, const std::unordered_set<std::uint64_t>* sharp) {
     }
 
     // Dense skin weights: refine with the SAME topology/order as positions.
-    std::vector<double> newW;
+    PVec<double> newW;
     const int WD = m.wdim;
     if (WD > 0 && m.w.size() == (std::size_t)N * (std::size_t)WD) {
         std::vector<double> fw((std::size_t)F * (std::size_t)WD, 0.0);
@@ -758,8 +882,8 @@ void subdivOnce(SubdivMesh& m, const std::unordered_set<std::uint64_t>* sharp) {
 // Track the parent cage face of every output face through Catmull-Clark
 // levels. subdivOnce emits one quad per input corner, in corner order, so the
 // mapping composes as newFace[i] = oldFace[cornerFace[i]].
-void advanceFaceParent(const std::vector<int>& oldFsize,
-                       std::vector<int>& faceParent) {
+template <class FSizeVec, class ParentVec>
+void advanceFaceParent(const FSizeVec& oldFsize, ParentVec& faceParent) {
     std::vector<int> fofc;
     fofc.reserve(faceParent.size());
     for (std::size_t f = 0; f < oldFsize.size(); ++f) {
@@ -769,14 +893,15 @@ void advanceFaceParent(const std::vector<int>& oldFsize,
         faceParent.assign(fofc.size(), 0);
         return;
     }
-    std::vector<int> np(fofc.size(), 0);
+    ParentVec np(fofc.size(), 0);
     for (std::size_t i = 0; i < fofc.size(); ++i) np[i] = faceParent[fofc[i]];
     faceParent.swap(np);
 }
 
 // Reduce a dense per-vertex weight matrix (n * J) to the top-4 influences,
 // normalized. Deterministic tie-break by joint index.
-void denseTop4(const std::vector<double>& W, int n, int J,
+template <class WVec>
+void denseTop4(const WVec& W, int n, int J,
                std::vector<int>& idx4, std::vector<float>& wt4) {
     idx4.assign((std::size_t)std::max(0, n) * 4, 0);
     wt4.assign((std::size_t)std::max(0, n) * 4, 0.0f);
@@ -811,7 +936,8 @@ void denseTop4(const std::vector<double>& W, int n, int J,
 // Linear blend skinning of refined points: p' = sum_k w_k * X[j_k] * (G * p),
 // then convert skeleton space -> mesh local. xord is in binding-joint order,
 // matching the indices from ComputeVaryingJointInfluences.
-void skinRefinedVerts(std::vector<double>& P, int n,
+template <class PVecT>
+void skinRefinedVerts(PVecT& P, int n,
                       const std::vector<int>& idx4, const std::vector<float>& wt4,
                       const std::vector<GfMatrix4d>& xord, const GfMatrix4d& G,
                       const GfMatrix4d& conv) {
@@ -839,6 +965,105 @@ void skinRefinedVerts(std::vector<double>& P, int n,
     }
 }
 
+// Minimal work-stealing-free task pool: waiting threads run queued tasks
+// themselves so nested waits (a chunk waiting for its own sub-chunks) can
+// never deadlock even when every worker is waiting on a nested job.
+class TaskPool {
+public:
+    explicit TaskPool(int threads) : nThreads_(std::max(1, threads)) {
+        for (int i = 1; i < nThreads_; ++i)
+            workers_.emplace_back([this] { workerLoop(); });
+    }
+    ~TaskPool() {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            stop_ = true;
+        }
+        cv_.notify_all();
+        for (std::thread& t : workers_) {
+            if (t.joinable()) t.join();
+        }
+    }
+    TaskPool(const TaskPool&) = delete;
+    TaskPool& operator=(const TaskPool&) = delete;
+
+    int threads() const { return nThreads_; }
+
+    void submit(std::function<void()> fn) {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            queue_.push_back(std::move(fn));
+        }
+        cv_.notify_one();
+    }
+
+    void wake() { cv_.notify_all(); }
+
+    template <class Pred>
+    void waitUntil(Pred pred) {
+        for (;;) {
+            if (pred()) return;
+            std::function<void()> fn;
+            {
+                std::unique_lock<std::mutex> lk(mu_);
+                if (!queue_.empty()) {
+                    fn = std::move(queue_.front());
+                    queue_.pop_front();
+                } else {
+                    cv_.wait_for(lk, std::chrono::milliseconds(5),
+                                 [&] { return pred() || !queue_.empty() || stop_; });
+                }
+            }
+            if (fn) runTask(std::move(fn));
+            else if (pred()) return;
+        }
+    }
+
+private:
+    void workerLoop() {
+        for (;;) {
+            std::function<void()> fn;
+            {
+                std::unique_lock<std::mutex> lk(mu_);
+                cv_.wait(lk, [this] { return stop_ || !queue_.empty(); });
+                if (queue_.empty()) {
+                    if (stop_) return;
+                    continue;
+                }
+                fn = std::move(queue_.front());
+                queue_.pop_front();
+            }
+            runTask(std::move(fn));
+        }
+    }
+    static void runTask(std::function<void()> fn) {
+        try {
+            fn();
+        } catch (...) {
+        }
+    }
+    int nThreads_ = 1;
+    std::vector<std::thread> workers_;
+    std::deque<std::function<void()>> queue_;
+    std::mutex mu_;
+    std::condition_variable cv_;
+    bool stop_ = false;
+};
+
+// State shared between the root emitter and the per-chunk child emitters.
+struct SharedCtx {
+    std::mutex mu;
+    std::map<std::string, std::shared_ptr<UsdSkelCache>> skelCaches;
+    // Parallel mode: curve prim path -> skip (duplicate of an earlier curve in
+    // walk order), precomputed on the root emitter before the walk.
+    std::unordered_set<std::string> curveSkip;
+    // Diagnostics (NATRON_USD_HELPER_TRACE): total wall time spent inside
+    // chunk tasks / merges, summed across threads.
+    std::atomic<long long> taskWallNs{0};
+    std::atomic<long long> mergeWallNs{0};
+    std::atomic<long long> taskCount{0};
+};
+
 struct Emitter {
     UsdStageRefPtr stage;
     UsdTimeCode tc;
@@ -855,6 +1080,10 @@ struct Emitter {
     json lights = json::array();
     json sceneObjects = json::array();
     std::unordered_map<std::string, int> matByPath;
+    // Bound-material path per appended `materials` entry (parallel merge).
+    std::vector<std::string> matPaths;
+    TaskPool* pool = nullptr;
+    std::shared_ptr<SharedCtx> shared;
 
     json instancers = json::array();
 
@@ -2278,6 +2507,7 @@ struct Emitter {
         const int idx = (int)materials.size();
         materials.push_back(m);
         matByPath[key] = idx;
+        matPaths.push_back(key);
         return idx;
     }
 
@@ -2337,11 +2567,12 @@ struct Emitter {
         }
     }
 
+    template <class FaceCounts, class Indices, class Out>
     bool emplaceCornerPrimvar(const UsdPrim& prim, const char* name, int comps,
                               bool leftHanded, std::size_t numVerts,
-                              const std::vector<int>& faceCounts,
-                              const std::vector<int>& indices,
-                              std::vector<double>& out, double dflt) {
+                              const FaceCounts& faceCounts,
+                              const Indices& indices,
+                              Out& out, double dflt) {
         VtValue v;
         if (!getPrimvar(prim, name, v)) return false;
         out.assign((std::size_t)indices.size() * (std::size_t)comps, dflt);
@@ -2397,7 +2628,8 @@ struct Emitter {
         return false;
     }
 
-    void pushJsonVerts(const std::vector<double>& v, std::vector<float>& out) {
+    template <class In, class Out>
+    void pushJsonVerts(const In& v, Out& out) {
         out.resize(v.size());
         for (std::size_t i = 0; i < v.size(); ++i) out[i] = (float)v[i];
     }
@@ -2426,6 +2658,27 @@ struct Emitter {
             }
         }
         const std::string rootPath = rootPrim.GetPath().GetString();
+        if (shared) {
+            // Workers share one UsdSkelCache per skel root (Populate fills
+            // internal caches that are then read concurrently; the cache is
+            // documented thread-safe, but Populate is serialized here so only
+            // one copy is built per root).
+            std::shared_ptr<UsdSkelCache> c;
+            {
+                std::lock_guard<std::mutex> lk(shared->mu);
+                auto it = shared->skelCaches.find(rootPath);
+                if (it != shared->skelCaches.end()) c = it->second;
+            }
+            if (!c) {
+                auto nc = std::make_shared<UsdSkelCache>();
+                nc->Populate(UsdSkelRoot(rootPrim), UsdPrimAllPrimsPredicate);
+                std::lock_guard<std::mutex> lk(shared->mu);
+                auto ins = shared->skelCaches.emplace(rootPath, nc);
+                c = ins.first->second;
+            }
+            *outCache = c.get();
+            return true;
+        }
         auto it = skelCaches.find(rootPath);
         if (it == skelCaches.end()) {
             auto c = std::make_shared<UsdSkelCache>();
@@ -2606,7 +2859,7 @@ struct Emitter {
         if (points.empty() || counts.empty() || indices.empty()) return -1;
         const std::size_t numVerts = points.size();
         const std::size_t cornerTotal = indices.size();
-        const std::vector<int> origIdx(indices.begin(), indices.end());
+        const PVec<int> origIdx(indices.begin(), indices.end());
         // Primary material: selects the base-color primvar and the UV set /
         // texture transform that get baked into this entry's UVs.
         const int matIdx = materialFor(prim);
@@ -2678,7 +2931,7 @@ struct Emitter {
             return bsQuery.ComputeSubShapeWeights(mapped, &subW, &bsIdx,
                                                   &subIdx);
         };
-        auto blendDeform = [&](std::vector<double>& xyz, int n, UsdTimeCode t) {
+        auto blendDeform = [&](auto& xyz, int n, UsdTimeCode t) {
             if (!hasBlend || n <= 0) return;
             VtFloatArray subW;
             VtUIntArray bsIdx, subIdx;
@@ -2706,8 +2959,7 @@ struct Emitter {
                 }
             }
         };
-        auto blendDeformNormals = [&](std::vector<double>& nxyz, int n,
-                                      UsdTimeCode t) {
+        auto blendDeformNormals = [&](auto& nxyz, int n, UsdTimeCode t) {
             if (!hasBlend || !hasBlendN || n <= 0) return;
             VtFloatArray subW;
             VtUIntArray bsIdx, subIdx;
@@ -2854,6 +3106,20 @@ struct Emitter {
         // (positions + dense skin weights) and skin the REFINED vertices with
         // subdivided weights. Skinning the cage then subdividing instead makes
         // each part's limit surface drift and z-fight.
+        // Output face -> cage face mapping, for materialBind GeomSubset splits.
+        // Computed before the cage is moved into `sm` below.
+        PVec<int> faceParent;
+        if (subsets && !subsets->empty()) {
+            faceParent.resize(cage.fsize.size());
+            for (std::size_t i = 0; i < faceParent.size(); ++i)
+                faceParent[i] = (int)i;
+            PVec<int> curF = cage.fsize;
+            for (int lv = 0; lv < level; ++lv) {
+                advanceFaceParent(curF, faceParent);
+                curF.assign(faceParent.size(), 4);
+            }
+        }
+
         SubdivMesh sm;
         if (skinned && bakeMatrix == nullptr &&
             skinMatricesAt(tc, xordTc, gTc, convTc)) {
@@ -2869,7 +3135,7 @@ struct Emitter {
                 haveInf = (numInf > 0);
             }
             if (haveInf) {
-                std::vector<double> W0((std::size_t)numVerts * (std::size_t)J, 0.0);
+                PVec<double> W0((std::size_t)numVerts * (std::size_t)J, 0.0);
                 for (std::size_t v = 0; v < numVerts; ++v) {
                     for (int k = 0; k < numInf; ++k) {
                         const std::size_t src = v * (std::size_t)numInf + (std::size_t)k;
@@ -2895,15 +3161,22 @@ struct Emitter {
                 }
             }
         }
+        const bool cageMoved = (level == 0 && !refinedSkin);
         if (!refinedSkin) {
-            sm = cage;
-            for (int lv = 0; lv < level; ++lv) {
-                subdivOnce(sm, (lv == 0 && !sharp.empty()) ? &sharp : nullptr);
+            if (level == 0) {
+                sm = std::move(cage);
+            } else {
+                sm = cage;
+                for (int lv = 0; lv < level; ++lv) {
+                    subdivOnce(sm, (lv == 0 && !sharp.empty()) ? &sharp : nullptr);
+                }
             }
         }
+        // Cage-level topology (always identical to `sm` when level == 0).
+        const SubdivMesh& topo = cageMoved ? sm : cage;
         const int skinIdx = -1;  // UsdSkel is baked into the per-frame points
         if (bakeMatrix) {
-            std::vector<double> b(sm.verts.size());
+            PVec<double> b(sm.verts.size());
             for (std::size_t v = 0; v + 2 < sm.verts.size(); v += 3) {
                 const double x = sm.verts[v], y = sm.verts[v + 1], z = sm.verts[v + 2];
                 b[v]     = bakeMatrix[0] * x + bakeMatrix[4] * y + bakeMatrix[8]  * z + bakeMatrix[12];
@@ -2916,19 +3189,6 @@ struct Emitter {
         // ---- shared flags (a GeomSubset split reuses these verbatim) ----
         const bool hasUVs = !sm.cuv.empty();
         const bool hasVC = !sm.ccol.empty();
-
-        // Output face -> cage face mapping, for materialBind GeomSubset splits.
-        std::vector<int> faceParent;
-        if (subsets && !subsets->empty()) {
-            faceParent.resize(cage.fsize.size());
-            for (std::size_t i = 0; i < faceParent.size(); ++i)
-                faceParent[i] = (int)i;
-            std::vector<int> curF = cage.fsize;
-            for (int lv = 0; lv < level; ++lv) {
-                advanceFaceParent(curF, faceParent);
-                curF.assign(faceParent.size(), 4);
-            }
-        }
 
         // Per-frame points are identical for every face group: compute once.
         json animJson;
@@ -2947,7 +3207,7 @@ struct Emitter {
             if (ts.size() >= 2) {
                 const int outVerts = (int)(sm.verts.size() / 3);
                 std::vector<double> times;
-                std::vector<float> flat;
+                PVec<float> flat;
                 bool ok = outVerts > 0;
                 const double tps_ = (tps > 1e-9) ? tps : 24.0;
                 for (double t : ts) {
@@ -2955,8 +3215,8 @@ struct Emitter {
                     if (!mesh.GetPointsAttr().Get(&pv, UsdTimeCode(t)) ||
                         pv.size() != numVerts) { ok = false; break; }
                     SubdivMesh fm;
-                    fm.fsize = cage.fsize;
-                    fm.cv = cage.cv;
+                    fm.fsize = topo.fsize;
+                    fm.cv = topo.cv;
                     fm.verts.resize(numVerts * 3);
                     for (std::size_t i = 0; i < numVerts; ++i) {
                         fm.verts[i * 3 + 0] = (double)pv[i][0];
@@ -3058,7 +3318,7 @@ struct Emitter {
 
         auto expandAuthoredNormals = [&](UsdTimeCode t,
                                          const std::vector<double>* skinNMat,
-                                         std::vector<float>& out) -> bool {
+                                         auto& out) -> bool {
             VtArray<GfVec3f> authored;
             if (!mesh.GetNormalsAttr().Get(&authored, t) || authored.empty())
                 return false;
@@ -3090,7 +3350,7 @@ struct Emitter {
             // vertex/varying normals (same limitation as OpenUSD's own
             // BakeSkinning). Add the weighted offsets to the rest normals and
             // normalize before skinning, matching ComputeDeformedNormals().
-            std::vector<double> blendN;
+            PVec<double> blendN;
             if (mode == 0 && hasBlend && hasBlendN) {
                 blendN.assign((std::size_t)numVerts * 3, 0.0);
                 blendDeformNormals(blendN, (int)numVerts, t);
@@ -3145,7 +3405,7 @@ struct Emitter {
             return true;
         };
 
-        std::vector<float> cornerNormals;
+        PVec<float> cornerNormals;
         if (level == 0) {
             std::vector<double> skinNMat;
             if (refinedSkin) skinNormalMatrices(xordTc, gTc, convTc, skinNMat);
@@ -3154,7 +3414,7 @@ struct Emitter {
         }
 
         // ---- shared buffers (a GeomSubset split reuses these verbatim) ----
-        std::vector<float> vf;
+        PVec<float> vf;
         pushJsonVerts(sm.verts, vf);
         json vertsRef = buffers.addF32(vf.data(), vf.size());
         const bool hasNormals = cornerNormals.size() == sm.cv.size() * 3 &&
@@ -3166,7 +3426,7 @@ struct Emitter {
         // evaluateUsdNeutralArchiveFrame and renormalises, so Cycles sees the
         // same per-corner authored normals as the static path.
         if (!animJson.is_null() && hasNormals && !animTimeCodes.empty()) {
-            std::vector<float> flatNormals;
+            PVec<float> flatNormals;
             flatNormals.reserve(animTimeCodes.size() *
                                 (std::size_t)cornerTotal * 3);
             bool okN = true;
@@ -3182,7 +3442,7 @@ struct Emitter {
                     }
                     skinNormalMatrices(xo, g, cv, skinNMat);
                 }
-                std::vector<float> cn;
+                PVec<float> cn;
                 if (!expandAuthoredNormals(UsdTimeCode(animTimeCodes[i]),
                                            refinedSkin ? &skinNMat : nullptr,
                                            cn) ||
@@ -3200,7 +3460,7 @@ struct Emitter {
             }
         }
 
-        auto buildMeshJson = [&](const std::vector<char>* faceKeep,
+        auto buildMeshJson = [&](const PVec<char>* faceKeep,
                                  int material) -> json {
             json md;
             md["material"] = material;
@@ -3208,9 +3468,9 @@ struct Emitter {
             md["numVertices"] = (int)(sm.verts.size() / 3);
             md["vertices"] = vertsRef;
 
-            std::vector<int> fcounts, fcv;
-            std::vector<double> fuv, fcol;
-            std::vector<float> fnorm;
+            PVec<int> fcounts, fcv;
+            PVec<double> fuv, fcol;
+            PVec<float> fnorm;
             if (faceKeep) {
                 std::size_t corner = 0;
                 for (std::size_t f = 0; f < sm.fsize.size(); ++f) {
@@ -3238,22 +3498,26 @@ struct Emitter {
                     corner += (std::size_t)std::max(0, c);
                 }
             } else {
-                fcounts = sm.fsize;
-                fcv = sm.cv;
-                fuv = sm.cuv;
-                fcol = sm.ccol;
-                fnorm = cornerNormals;
+                // Direct buffer emission below; only attributes that are
+                // transformed further (UVs) or converted need local storage.
+                if (hasUVs) fuv.assign(sm.cuv.begin(), sm.cuv.end());
+                if (hasVC) fcol.assign(sm.ccol.begin(), sm.ccol.end());
+                if (hasNormals) fnorm.assign(cornerNormals.begin(), cornerNormals.end());
             }
 
-            md["numFaces"] = (int)fcounts.size();
-            md["faceIndices"] = buffers.addI32(fcv.data(), fcv.size());
-            md["faceCounts"] = buffers.addI32(fcounts.data(), fcounts.size());
+            const std::size_t faceCountN = faceKeep ? fcounts.size() : sm.fsize.size();
+            const int* faceIdxPtr = faceKeep ? fcv.data() : sm.cv.data();
+            const std::size_t faceIdxN = faceKeep ? fcv.size() : sm.cv.size();
+            const int* faceCntPtr = faceKeep ? fcounts.data() : sm.fsize.data();
+            md["numFaces"] = (int)faceCountN;
+            md["faceIndices"] = buffers.addI32(faceIdxPtr, faceIdxN);
+            md["faceCounts"] = buffers.addI32(faceCntPtr, faceCountN);
             md["hasUVs"] = false;
             md["texCoordComponents"] = 0;
             md["hasVertexColors"] = false;
             md["vertexColorsAreMaterial"] = false;
             const bool entryNormals = hasNormals &&
-                                      fnorm.size() == fcv.size() * 3 &&
+                                      fnorm.size() == faceIdxN * 3 &&
                                       !fnorm.empty();
             md["hasNormals"] = entryNormals;
             if (entryNormals) md["normals"] = buffers.addF32(fnorm.data(), fnorm.size());
@@ -3284,7 +3548,7 @@ struct Emitter {
                         }
                     }
                 }
-                std::vector<float> u;
+                PVec<float> u;
                 pushJsonVerts(fuv, u);
                 md["uvs"] = buffers.addF32(u.data(), u.size());
                 md["hasUVs"] = true;
@@ -3304,13 +3568,13 @@ struct Emitter {
                 auto addUvLayer = [&](const std::string& layerName,
                                       const std::string& set,
                                       const json& xf) -> bool {
-                    std::vector<double> full;
+                    PVec<double> full;
                     bool got = emplaceCornerPrimvar(prim, set.c_str(), 2,
                                                     leftHanded, numVerts,
-                                                    cage.fsize, origIdx, full, 0.0);
+                                                    topo.fsize, origIdx, full, 0.0);
                     if (!got && set != "st")
                         got = emplaceCornerPrimvar(prim, "st", 2, leftHanded,
-                                                   numVerts, cage.fsize, origIdx,
+                                                   numVerts, topo.fsize, origIdx,
                                                    full, 0.0);
                     if (!got || full.size() != sm.cv.size() * 2) return false;
                     if (xf.is_array() && xf.size() == 6) {
@@ -3330,7 +3594,7 @@ struct Emitter {
                             }
                         }
                     }
-                    std::vector<double> kept;
+                    PVec<double> kept;
                     if (faceKeep) {
                         std::size_t corner = 0;
                         for (std::size_t f = 0; f < sm.fsize.size(); ++f) {
@@ -3346,7 +3610,7 @@ struct Emitter {
                         kept = full;
                     }
                     if (kept.empty()) return false;
-                    std::vector<float> lf;
+                    PVec<float> lf;
                     pushJsonVerts(kept, lf);
                     if (!md.contains("uvLayers")) md["uvLayers"] = json::array();
                     json le;
@@ -3413,7 +3677,7 @@ struct Emitter {
                 }
             }
             if (hasVC) {
-                std::vector<float> cf;
+                PVec<float> cf;
                 pushJsonVerts(fcol, cf);
                 md["vertexColors"] = buffers.addF32(cf.data(), cf.size());
                 md["hasVertexColors"] = true;
@@ -3430,9 +3694,9 @@ struct Emitter {
 
         // GeomSubset materialBind split: one mesh entry per subset, sharing the
         // full point buffer. Any faces not covered keep the parent material.
-        const std::size_t cageFaces = cage.fsize.size();
-        std::vector<char> covered(faceParent.size(), 0);
-        std::vector<char> keep(faceParent.size(), 0);
+        const std::size_t cageFaces = topo.fsize.size();
+        PVec<char> covered(faceParent.size(), 0);
+        PVec<char> keep(faceParent.size(), 0);
         for (const UsdPrim& sp : *subsets) {
             UsdGeomSubset sub(sp);
             VtIntArray idx;
@@ -3455,7 +3719,7 @@ struct Emitter {
             }
             if (any) meshes.push_back(buildMeshJson(&keep, materialFor(sp)));
         }
-        std::vector<char> rest(faceParent.size(), 0);
+        PVec<char> rest(faceParent.size(), 0);
         bool hasRest = false;
         for (std::size_t f = 0; f < rest.size(); ++f) {
             if (!covered[f]) { rest[f] = 1; hasRest = true; }
@@ -4843,7 +5107,7 @@ struct Emitter {
         const int mi = emitRawMesh(prim, V, FI, FC, UV);
         if (mi < 0) return false;
         const int ni = addNode(prim, parent, true, mi);
-        for (const UsdPrim& c : prim.GetChildren()) walk(c, ni);
+        walkChildrenOf(prim, ni, false);
         return true;
     }
 
@@ -4888,7 +5152,7 @@ struct Emitter {
         const int mi = emitRawMesh(prim, V, FI, FC, std::vector<float>());
         if (mi < 0) return false;
         const int ni = addNode(prim, parent, true, mi);
-        for (const UsdPrim& c : prim.GetChildren()) walk(c, ni);
+        walkChildrenOf(prim, ni, false);
         return true;
     }
 
@@ -5029,6 +5293,293 @@ struct Emitter {
         return ni;
     }
 
+    void initChildFrom(const Emitter& parent) {
+        stage = parent.stage;
+        tc = parent.tc;
+        baseDir = parent.baseDir;
+        upAxis = parent.upAxis;
+        metersPerUnit = parent.metersPerUnit;
+        tps = parent.tps;
+        buffers.sink = nullptr;
+        std::memcpy(localMatrix, parent.localMatrix, sizeof(localMatrix));
+        localMatrixValid = parent.localMatrixValid;
+        subdivEnabled = parent.subdivEnabled;
+        keepGuides = parent.keepGuides;
+        protoRoots = parent.protoRoots;
+        curveSides = parent.curveSides;
+        curveSegSamples = parent.curveSegSamples;
+        curveAdaptiveDepth = parent.curveAdaptiveDepth;
+        curveAdaptiveTol = parent.curveAdaptiveTol;
+        curveRibbons = parent.curveRibbons;
+        curveProfile = parent.curveProfile;
+        pool = parent.pool;
+        shared = parent.shared;
+    }
+
+    // Mirror of the walk's traversal order for curves: decide up front which
+    // curves are duplicates of an earlier one so parallel chunks (which do not
+    // know about each other's curves) skip exactly the same prims.
+    void prescanCurves(const UsdPrim& prim) {
+        if (!shared) return;
+        if (protoRoots.count(prim.GetPath().GetString())) return;
+        if (skipGuideSubtree(prim)) return;
+        if (!subtreeHasGeo(prim)) return;
+        if (prim.IsA<UsdGeomPointInstancer>() || prim.IsA<UsdGeomPoints>() ||
+            isPrimitiveGprim(prim)) {
+            return;
+        }
+        if (prim.IsA<UsdGeomMesh>()) {
+            for (const UsdPrim& c : prim.GetChildren()) prescanCurves(c);
+            return;
+        }
+        if (prim.IsA<UsdGeomBasisCurves>() || prim.IsA<UsdGeomNurbsCurves>()) {
+            if (curveDuplicate(prim)) {
+                shared->curveSkip.insert(prim.GetPath().GetString());
+                return;
+            }
+            for (const UsdPrim& c : prim.GetChildren()) prescanCurves(c);
+            return;
+        }
+        for (const UsdPrim& c : prim.GetChildren()) prescanCurves(c);
+    }
+
+    struct ChunkResult {
+        std::atomic<bool> done{false};
+        std::unique_ptr<Emitter> emitter;
+        std::exception_ptr error;
+    };
+
+    static bool isBufferRef(const json& j) {
+        return j.is_object() && j.size() == 3 && j.contains("offset") &&
+               j.contains("count") && j.contains("type") &&
+               j["offset"].is_number_integer() &&
+               j["count"].is_number_integer() && j["type"].is_string();
+    }
+
+    static void offsetBufferRefs(json& j, std::uint64_t base) {
+        if (base == 0) return;
+        if (j.is_object()) {
+            if (isBufferRef(j)) {
+                if (j["count"].get<std::uint64_t>() > 0) {
+                    j["offset"] = j["offset"].get<std::uint64_t>() + base;
+                }
+                return;
+            }
+            for (auto it = j.begin(); it != j.end(); ++it)
+                offsetBufferRefs(it.value(), base);
+        } else if (j.is_array()) {
+            for (json& e : j) offsetBufferRefs(e, base);
+        }
+    }
+
+    static void remapUvlStrings(json& j, const std::string& from,
+                                const std::string& to) {
+        if (from == to) return;
+        if (j.is_object()) {
+            for (auto it = j.begin(); it != j.end(); ++it)
+                remapUvlStrings(it.value(), from, to);
+        } else if (j.is_array()) {
+            for (json& e : j) remapUvlStrings(e, from, to);
+        } else if (j.is_string()) {
+            std::string s = j.get<std::string>();
+            if (s.size() >= from.size() &&
+                s.compare(0, from.size(), from) == 0) {
+                s.replace(0, from.size(), to);
+                j = s;
+            }
+        }
+    }
+
+    // Splice a finished child chunk into this emitter at the position the
+    // sequential walk would have emitted it: buffers/JSON are appended in DFS
+    // order and every chunk-local index/offset is rebased.
+    void mergeChunk(Emitter& c, int parentIdx) {
+        const std::uint64_t bufBase = buffers.size;
+        if (buffers.sink) {
+            for (const PoolString& s : c.buffers.chunks)
+                buffers.emit(s.data(), s.size());
+        } else {
+            // Archive mode: adopt the chunk buffers in order instead of
+            // copying them into fresh parent strings.
+            buffers.size += c.buffers.size;
+            for (PoolString& s : c.buffers.chunks)
+                buffers.chunks.push_back(std::move(s));
+        }
+        c.buffers.chunks.clear();
+
+        for (std::size_t i = 0; i < c.materials.size(); ++i) {
+            const std::string path =
+                (i < c.matPaths.size()) ? c.matPaths[i] : std::string();
+            auto it = matByPath.find(path);
+            const int g = (it == matByPath.end()) ? (int)materials.size()
+                                                  : it->second;
+            json mj = c.materials[i];
+            remapUvlStrings(mj, "UVL" + std::to_string(i) + "_",
+                            "UVL" + std::to_string(g) + "_");
+            if (it == matByPath.end()) {
+                materials.push_back(std::move(mj));
+                matByPath[path] = g;
+                matPaths.push_back(path);
+            } else if (mj.is_object()) {
+                // `<map>UVLayer` fields are attached when a mesh needing that
+                // layer is converted; carry over fields only present on this
+                // chunk's copy so the merged material matches the sequential
+                // result.
+                json& dst = materials[(std::size_t)g];
+                static const std::size_t kSuffix = 7;  // "UVLayer"
+                for (auto f = mj.begin(); f != mj.end(); ++f) {
+                    const std::string& k = f.key();
+                    if (k.size() > kSuffix &&
+                        k.compare(k.size() - kSuffix, kSuffix, "UVLayer") == 0 &&
+                        !dst.contains(k)) {
+                        dst[k] = f.value();
+                    }
+                }
+            }
+        }
+
+        const std::uint64_t meshBase = (std::uint64_t)meshes.size();
+        for (json& me : c.meshes) {
+            if (me.is_object() && me.contains("material") &&
+                me["material"].is_number_integer()) {
+                const int lm = me["material"].get<int>();
+                int gm = -1;
+                if (lm >= 0 && lm < (int)c.matPaths.size()) {
+                    auto it = matByPath.find(c.matPaths[(std::size_t)lm]);
+                    if (it != matByPath.end()) gm = it->second;
+                }
+                me["material"] = gm;
+                if (gm >= 0 && lm != gm) {
+                    remapUvlStrings(me, "UVL" + std::to_string(lm) + "_",
+                                    "UVL" + std::to_string(gm) + "_");
+                }
+            }
+            offsetBufferRefs(me, bufBase);
+            meshes.push_back(std::move(me));
+        }
+
+        const int instBase = (int)instancers.size();
+        for (json& inst : c.instancers) {
+            if (inst.contains("prototypes") && inst["prototypes"].is_array()) {
+                for (json& pr : inst["prototypes"]) {
+                    if (pr.contains("meshIndices") &&
+                        pr["meshIndices"].is_array()) {
+                        for (json& mi : pr["meshIndices"]) {
+                            if (mi.is_number_integer()) {
+                                mi = mi.get<std::int64_t>() +
+                                     (std::int64_t)meshBase;
+                            }
+                        }
+                    }
+                    offsetBufferRefs(pr, bufBase);
+                }
+            }
+            instancers.push_back(std::move(inst));
+        }
+
+        const int nodeBase = (int)nodes.size();
+        for (json& nd : c.nodes) {
+            if (nd.is_object()) {
+                if (nd.contains("parent") && nd["parent"].is_number_integer()) {
+                    const int p = nd["parent"].get<int>();
+                    nd["parent"] = (p < 0) ? parentIdx : p + nodeBase;
+                }
+                if (nd.contains("meshIndex") &&
+                    nd["meshIndex"].is_number_integer()) {
+                    const int m = nd["meshIndex"].get<int>();
+                    if (m >= 0) nd["meshIndex"] = m + (int)meshBase;
+                }
+                if (nd.contains("instancerIndex") &&
+                    nd["instancerIndex"].is_number_integer()) {
+                    const int ii = nd["instancerIndex"].get<int>();
+                    if (ii >= 0) nd["instancerIndex"] = ii + instBase;
+                }
+                offsetBufferRefs(nd, bufBase);
+            }
+            nodes.push_back(std::move(nd));
+        }
+
+        curvePrims += c.curvePrims;
+        curveControlPts += c.curveControlPts;
+        curveOutPts += c.curveOutPts;
+        curveAdaptiveSplits += c.curveAdaptiveSplits;
+        curveRibbons += c.curveRibbons;
+        if (c.curvePrims > 0) curveProfile = c.curveProfile;
+        allAnimTimes.insert(allAnimTimes.end(), c.allAnimTimes.begin(),
+                            c.allAnimTimes.end());
+    }
+
+    // Visit the children of `prim` that the walk would emit. With a pool the
+    // children become independent chunks converted in parallel and merged back
+    // in child order; the bounded in-flight window keeps memory flat and lets
+    // `--stdout` stream chunks in order.
+    void walkChildrenOf(const UsdPrim& prim, int parentIdx, bool skipSubsets) {
+        std::vector<UsdPrim> kids;
+        for (const UsdPrim& c : prim.GetChildren()) {
+            if (skipSubsets && c.IsA<UsdGeomSubset>()) continue;
+            if (protoRoots.count(c.GetPath().GetString())) continue;
+            if (skipGuideSubtree(c)) continue;
+            if (!subtreeHasGeo(c)) continue;
+            kids.push_back(c);
+        }
+        const int n = (int)kids.size();
+        if (!pool || pool->threads() <= 1 || n < 2) {
+            for (const UsdPrim& c : kids) walk(c, parentIdx);
+            return;
+        }
+        const int window = std::max(2, pool->threads() * 2);
+        std::vector<std::shared_ptr<ChunkResult>> results((std::size_t)n);
+        TaskPool* tp = pool;
+        auto submitJob = [&](int i) {
+            auto res = std::make_shared<ChunkResult>();
+            res->emitter = std::make_unique<Emitter>();
+            res->emitter->initChildFrom(*this);
+            results[(std::size_t)i] = res;
+            UsdPrim child = kids[(std::size_t)i];
+            SharedCtx* sc = shared.get();
+            tp->submit([child, res, tp, sc]() {
+                const auto a = std::chrono::steady_clock::now();
+                try {
+                    res->emitter->walk(child, -1);
+                } catch (...) {
+                    res->error = std::current_exception();
+                }
+                if (sc) {
+                    sc->taskWallNs.fetch_add(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now() - a).count(),
+                        std::memory_order_relaxed);
+                    sc->taskCount.fetch_add(1, std::memory_order_relaxed);
+                }
+                res->done.store(true, std::memory_order_release);
+                tp->wake();
+            });
+        };
+        int next = 0;
+        const int initial = std::min(n, window);
+        for (; next < initial; ++next) submitJob(next);
+        for (int i = 0; i < n; ++i) {
+            tp->waitUntil([&] {
+                return results[(std::size_t)i]->done.load(
+                    std::memory_order_acquire);
+            });
+            std::shared_ptr<ChunkResult> res = results[(std::size_t)i];
+            results[(std::size_t)i].reset();
+            if (res->error) std::rethrow_exception(res->error);
+            {
+                const auto a = std::chrono::steady_clock::now();
+                mergeChunk(*res->emitter, parentIdx);
+                if (shared) {
+                    shared->mergeWallNs.fetch_add(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now() - a).count(),
+                        std::memory_order_relaxed);
+                }
+            }
+            if (next < n) submitJob(next++);
+        }
+    }
+
     void walk(const UsdPrim& prim, int parent) {
         if (protoRoots.count(prim.GetPath().GetString())) return;
         if (skipGuideSubtree(prim)) return;
@@ -5071,7 +5622,7 @@ struct Emitter {
             if (mi < 0) return;
             if (matSubsets.empty()) {
                 const int ni = addNode(prim, parent, true, mi);
-                for (const UsdPrim& c : prim.GetChildren()) walk(c, ni);
+                walkChildrenOf(prim, ni, false);
                 return;
             }
             // Split: the mesh prim becomes a plain group; each subset is a
@@ -5091,24 +5642,41 @@ struct Emitter {
                     prim.GetPath().GetString() + "/__remaining";
                 nodes[rni]["name"] = "remaining";
             }
-            for (const UsdPrim& c : prim.GetChildren()) {
-                if (c.IsA<UsdGeomSubset>()) continue;
-                walk(c, gi);
-            }
+            walkChildrenOf(prim, gi, true);
             return;
         }
         if (prim.IsA<UsdGeomBasisCurves>() || prim.IsA<UsdGeomNurbsCurves>()) {
-            if (curveDuplicate(prim)) return;
+            if (shared) {
+                if (shared->curveSkip.count(prim.GetPath().GetString()))
+                    return;
+            } else if (curveDuplicate(prim)) {
+                return;
+            }
             const int mi = tessellateCurves(prim, 1.0);
             if (mi < 0) return;
             const int ni = addNode(prim, parent, true, mi);
-            for (const UsdPrim& c : prim.GetChildren()) walk(c, ni);
+            walkChildrenOf(prim, ni, false);
             return;
         }
         const int ni = addNode(prim, parent, false, -1);
-        for (const UsdPrim& c : prim.GetChildren()) walk(c, ni);
+        walkChildrenOf(prim, ni, false);
     }
 };
+
+double processCpuSeconds() {
+#ifdef _WIN32
+    FILETIME c, e, k, u;
+    if (GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) {
+        ULARGE_INTEGER kk, uu;
+        kk.LowPart = k.dwLowDateTime;
+        kk.HighPart = k.dwHighDateTime;
+        uu.LowPart = u.dwLowDateTime;
+        uu.HighPart = u.dwHighDateTime;
+        return (double)(kk.QuadPart + uu.QuadPart) * 1e-7;
+    }
+#endif
+    return -1.0;
+}
 
 bool hasMeshDescendant(const UsdPrim& prim) {
     if (prim.IsA<UsdGeomMesh>()) return true;
@@ -5214,7 +5782,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.23.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.24.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
@@ -5256,6 +5824,7 @@ int main(int argc, char** argv) {
     const auto t0 = std::chrono::steady_clock::now();
     nativeTrace("stage open");
     UsdStageRefPtr stage = UsdStage::Open(input);
+    const auto tStage = std::chrono::steady_clock::now();
     nativeTrace("stage opened");
     if (!stage) {
         std::cerr << "usdhelper_native: could not open " << input << "\n";
@@ -5271,6 +5840,23 @@ int main(int argc, char** argv) {
         for (const UsdPrim& p : inst) p.SetInstanceable(false);
     }
     configureTextureSearch(input);
+    // Build the texture index up front so conversion threads only read it.
+    buildTextureIndex();
+
+    // Conversion threads: 1 = sequential reference path (inline curve dedupe,
+    // no task pool); 0 / unset = hardware concurrency (capped).
+    int threads = 1;
+    {
+        const int req = envInt("NATRON_USD_HELPER_THREADS", 0);
+        if (req == 1) {
+            threads = 1;
+        } else if (req > 1) {
+            threads = std::min(req, 64);
+        } else {
+            const unsigned hc = std::thread::hardware_concurrency();
+            threads = hc ? (int)std::min<unsigned>(hc, 32) : 1;
+        }
+    }
 
     Emitter em;
     em.stage = stage;
@@ -5327,12 +5913,56 @@ int main(int argc, char** argv) {
         }
     }
 
+    std::unique_ptr<TaskPool> pool;
+    if (threads > 1) {
+        pool = std::make_unique<TaskPool>(threads);
+        em.pool = pool.get();
+        em.shared = std::make_shared<SharedCtx>();
+    }
+
+    const auto tConv0 = std::chrono::steady_clock::now();
+    const double cpu0 = processCpuSeconds();
+    std::chrono::steady_clock::time_point tCollectDone = tConv0;
+    std::chrono::steady_clock::time_point tPrescanDone = tConv0;
     try {
         em.collectSceneObjects(stage->GetPseudoRoot());
-        for (const UsdPrim& root : stage->GetPseudoRoot().GetChildren()) em.walk(root, -1);
+        tCollectDone = std::chrono::steady_clock::now();
+        if (em.shared) {
+            for (const UsdPrim& root : stage->GetPseudoRoot().GetChildren())
+                em.prescanCurves(root);
+        }
+        tPrescanDone = std::chrono::steady_clock::now();
+        em.walkChildrenOf(stage->GetPseudoRoot(), -1, false);
     } catch (const std::exception& e) {
         std::cerr << "usdhelper_native: " << e.what() << "\n";
         return 4;
+    }
+    em.pool = nullptr;
+    pool.reset();
+    const auto tConv1 = std::chrono::steady_clock::now();
+    const char* traceEnv = std::getenv("NATRON_USD_HELPER_TRACE");
+    const bool tracePerf = traceEnv && *traceEnv &&
+                           !envFalse("NATRON_USD_HELPER_TRACE");
+    if (tracePerf) {
+        const double cpu1 = processCpuSeconds();
+        auto secs = [](std::chrono::steady_clock::time_point a,
+                       std::chrono::steady_clock::time_point b) {
+            return std::chrono::duration<double>(b - a).count();
+        };
+        std::fprintf(stderr,
+                     "[perf] threads=%d collect=%.4f prescan=%.4f walk=%.4f "
+                     "convert=%.4f cpu=%.4f (x%.2f) taskWall=%.4f tasks=%lld "
+                     "merge=%.4f\n",
+                     threads, secs(tConv0, tCollectDone),
+                     secs(tCollectDone, tPrescanDone),
+                     secs(tPrescanDone, tConv1), secs(tConv0, tConv1),
+                     cpu1 - cpu0,
+                     (secs(tConv0, tConv1) > 1e-9 && cpu0 >= 0.0)
+                         ? (cpu1 - cpu0) / secs(tConv0, tConv1)
+                         : 0.0,
+                     em.shared ? (double)em.shared->taskWallNs.load() * 1e-9 : 0.0,
+                     em.shared ? (long long)em.shared->taskCount.load() : 0LL,
+                     em.shared ? (double)em.shared->mergeWallNs.load() * 1e-9 : 0.0);
     }
 
     if (em.nodes.empty()) {
@@ -5360,7 +5990,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.23.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.24.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;
@@ -5422,6 +6052,12 @@ int main(int argc, char** argv) {
 
     const auto t1 = std::chrono::steady_clock::now();
     const double seconds = std::chrono::duration<double>(t1 - t0).count();
+    const double stageOpenSeconds =
+        std::chrono::duration<double>(tStage - t0).count();
+    const double convertSeconds =
+        std::chrono::duration<double>(tConv1 - tConv0).count();
+    const double writeSeconds =
+        std::chrono::duration<double>(t1 - tConv1).count();
     json stats;
     stats["nodes"] = em.nodes.size();
     stats["meshes"] = em.meshes.size();
@@ -5434,6 +6070,10 @@ int main(int argc, char** argv) {
     stats["buffers"] = em.buffers.size;
     stats["json"] = jsonLen;
     stats["seconds"] = seconds;
+    stats["threads"] = threads;
+    stats["stageOpenSeconds"] = stageOpenSeconds;
+    stats["convertSeconds"] = convertSeconds;
+    stats["writeSeconds"] = writeSeconds;
     stats["upAxis"] = em.upAxis;
     stats["metersPerUnit"] = em.metersPerUnit;
     stats["curvePrims"] = em.curvePrims;

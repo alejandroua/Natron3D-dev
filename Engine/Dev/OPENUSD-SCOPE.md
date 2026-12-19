@@ -332,7 +332,7 @@ coverage and loading, cleanup last. Phase 1 shipped 2026-12-13 (Â§11.1).
 | 2 | GeomSubset multi-material splits | M (3â€“5 d) | **DONE 2026-12-13** (helper, native 0.5.0) |
 | 3 | Deeper UsdShade (UV sets/transforms, channel routing, primvars) | M (4â€“6 d) | **DONE 2026-12-16** (primvar base color + per-map UV layers + texture scale/bias/wrap + Separate/Combine routing; native 0.11.0) |
 | 4 | Subdivision surfaces + NURBS/curve fidelity | M/L (5â€“10 d, spike-gated) | **DONE 2026-12-13** (curve basis/NURBS evaluation + 12-sided tubes; native 0.7.0) |
-| 5 | Native-helper coverage + load perf | M (5â€“8 d) | 1â€“4 (so the native path is not behind) — **coverage DONE, zero-copy reader DONE 2026-12-13, streaming/async DONE 2026-12-14; single-mesh OOM guard DONE 2026-12-15; progressive stream conversion DONE 2026-12-18 (0.23.0); helper mesh conversion still single-threaded** |
+| 5 | Native-helper coverage + load perf | M (5â€“8 d) | 1â€“4 (so the native path is not behind) — **coverage DONE, zero-copy reader DONE 2026-12-13, streaming/async DONE 2026-12-14; single-mesh OOM guard DONE 2026-12-15; progressive stream conversion DONE 2026-12-18 (0.23.0); parallel mesh conversion DONE 2026-12-18 (0.24.0)** |
 | 6 | Remove the frozen tinyusdz USD fallback | S (1â€“2 d) | **DONE 2026-12-15** (reader + `NATRON_HAVE_USD` gate removed; native helper is the sole path; `07-verify` green without overrides) |
 
 ### 11.1 UsdSkel skinning + blend shapes
@@ -535,8 +535,20 @@ Status 2026-12-17: **coverage DONE; load perf partial.**
   from the received stream for parsing and converts it to a normal `USDARC1`
   cache in the background; `--out` and cache files remain `USDARC1`. This
   removes the conversion-before-stream wait and the helper's full-archive
-  memory copy. Remaining: mesh conversion inside the helper is still
-  single-threaded.
+  memory copy.
+- **Parallel mesh conversion DONE 2026-12-18 (helper 0.24.0):** top-level prim
+  subtrees are converted concurrently by cloned `Emitter` chunks on a
+  `std::thread` pool (`NATRON_USD_HELPER_THREADS`; default hardware
+  concurrency capped at 32, `1` = sequential reference, `0`/unset = auto).
+  The parent merges finished chunks back in DFS order (materials deduped by
+  bound-material path and UV layers remapped, buffer refs rebased, nested
+  instancers/meshes re-indexed), so the archive/stream bytes are identical at
+  every thread count. Large transient buffers and output chunks come from a
+  shared size-class pool so workers reuse hot pages instead of faulting fresh
+  megabytes. Synthetic 83 MB / 120-mesh fixture: conversion 0.25 s sequential
+  -> 0.084 s at 8 threads (~3.0x); before pooling 0.40 s -> 0.20 s. 700-mesh
+  fixture: 0.39 s -> 0.12 s. `NATRON_USD_HELPER_TRACE=1` prints a `[perf]`
+  line (per-phase times, CPU utilization, summed task/merge wall, task count).
 - **Single-mesh OOM guard DONE 2026-12-15:** `ReadGeo::loadSceneGeo` estimates the
   flatten-every-instance cost (`totalVerts*12 + totalFaces*96` bytes) and, when it
   exceeds 80% of the available physical memory (`geoAvailableMemoryBytes()`, new
@@ -544,8 +556,9 @@ Status 2026-12-17: **coverage DONE; load perf partial.**
   refuses the load with a persistent error telling the user to switch off
   "Output Single Mesh" (hierarchy mode), instead of exhausting RAM. Small instancer
   fixtures and hierarchy mode are unaffected.
-- **Remaining**: helper mesh conversion is still single-threaded; streaming and
-  cache conversion now overlap it.
+- **Remaining**: streaming, cache conversion and parallel mesh conversion now
+  overlap; the perf-plan tail (persistent Cycles sync, retained/dirty
+  SceneGraph) is next.
 
 ### 11.6 Remove the frozen tinyusdz fallback
 

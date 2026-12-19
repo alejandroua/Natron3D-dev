@@ -66,7 +66,25 @@ converts, with the manifest appended in a footer instead of waiting for the
 whole archive to be built first. The helper no longer holds all archive buffer
 chunks in memory on the cold path; the engine splits the streamed body/manifest
 for parsing and converts it to a standard `USDARC1` cache in the background.
-Mesh conversion itself is still single-threaded (next performance item).
+**Milestone 3 parallel conversion (2026-12-18, helper 0.24.0):** mesh
+conversion now runs on a `std::thread` pool (`NATRON_USD_HELPER_THREADS`,
+default hardware concurrency capped at 32, `1` = sequential reference).
+Top-level prim subtrees become independent `Emitter` chunks converted in
+parallel; the parent merges them in DFS order so the bytes are identical at
+any thread count (materials deduped by bound-material path, UV layer names
+remapped, buffer refs rebased, instancers/meshes re-indexed, curves
+deduplicated by a prescan). Measurements on synthetic fixtures (this machine,
+32 logical cores): 83 MB / 120 meshes x 57.6k verts conversion 0.25 s
+sequential -> 0.16 s (2) -> 0.10 s (4) -> 0.084 s (8, ~3.0x) -> 0.093 s (16);
+700-mesh fixture 0.39 s -> 0.16 s (4) -> 0.12 s (8). A shared size-class pool
+for large transient buffers (32 KiB - 128 MiB) was the decisive fix: fresh
+malloc/free of megabyte scratch + output chunks inflated summed per-task wall
+~3x under concurrency (page faults / heap + address-space contention); the
+pool took the 83 MB fixture from 0.40 s -> 0.25 s sequential and 0.20 s ->
+0.084 s at 8 threads. `NATRON_USD_HELPER_TRACE=1` reports `[perf]` with
+collect/prescan/walk/convert times, CPU ratio, summed task/merge wall and task
+count. Verified byte-identical across thread counts on all USD fixtures and
+`usd_helper_threads_test.py` (archive + `--stdout` streaming).
 
 **Milestone 3 (partial, 2026-12-07):** the neutral-archive mesh decode now runs
 on a thread pool (up to 8 workers for large archives; independent `meshes[]`
