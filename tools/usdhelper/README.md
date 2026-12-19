@@ -267,10 +267,24 @@ The `--report` JSON records `curvePrims`, `curveControlPoints`,
   `ND_image_*` texture aliases). Primvar leaves are emitted into
   `meshes[].primvars[]` per face corner and bound by Cycles through
   `AttributeNode("usd_<name>")`; constant-only networks using the new
-  functions still fold into scalar/color material fields. Per-leaf UV layers
-  and the primary-diffuse standard `uvs` rule are unchanged. Remaining:
-  procedural shader nodes (noise/voronoi/checker/etc.) and
-  viewport/Scanline file-texture sampling.
+   functions still fold into scalar/color material fields. Per-leaf UV layers
+   and the primary-diffuse standard `uvs` rule are unchanged.
+   Helper 0.26.0 executes procedural source nodes: MaterialX `noise2d`/`3d`,
+   `fractal2d`/`3d`, `cellnoise2d`/`3d`, `worleynoise2d`/`3d` (float and
+   color/vector outputs), `checkerboard`, and `ramplr`/`ramptb`/`ramp4`/
+   `splitlr`/`splittb`. Their `texcoord` chains resolve `ND_texcoord_vector2`
+   (`index` 0 -> `st`, N -> `stN`), `place2d` (SRT/TRS, pivot/scale/rotate/
+   offset), `UsdTransform2d` and constant vector2 multiply/add/subtract;
+   `position` chains resolve `position` and constant vector3 multiply/add/
+   subtract. UV-based proc leaves get per-leaf UV layers/transforms like
+   texture leaves; 3D nodes read object coordinates. Cycles compiles proc
+   nodes to `NoiseTextureNode` (noise/fractal), `WhiteNoiseTextureNode`
+   (cell), `VoronoiTextureNode` (worley) and `CheckerTextureNode`, with
+   `Mix`/`Math`/`SeparateXYZ` nodes for ramps/splits; MaterialX Perlin noise
+   and `amplitude`/`pivot` mapping are approximated by Cycles' normalized
+   noise plus a linear remap. Remaining: MaterialX shape-pattern nodes
+   (`line`/`circle`/`hexagon`/`grid`/`crosshatch`/`tiled*`), `unifiednoise*`,
+   `flake2d/3d`, and viewport/Scanline file-texture sampling.
 - Authored normals (helper 0.12.0, animated/skinned 0.13.0, blend-shape
   offsets 0.14.0): `UsdGeomPointBased.normals` (`vertex`, `faceVarying`,
   `uniform`, `constant`) are emitted per face corner as `meshes[].normals`

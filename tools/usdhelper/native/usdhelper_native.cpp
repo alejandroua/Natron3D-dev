@@ -179,6 +179,42 @@ std::string shaderOpFromId(const std::string& id) {
     return "";
 }
 
+// MaterialX/DCC procedural source nodes (noise, fractal, cell, worley,
+// checkerboard, ramps/splits). Returns the canonical proc kind and dims.
+std::string shaderProcKindFromId(const std::string& id, int* dimsOut) {
+    const std::vector<std::string> t = shaderTokens(id);
+    auto has = [&](const char* s) { return shaderHasTok(t, s); };
+    auto pair = [&](const char* a, const char* b) {
+        return shaderHasPair(t, a, b);
+    };
+    auto setD = [&](int d) {
+        if (dimsOut) *dimsOut = d;
+    };
+    if (has("fractal2d")) { setD(2); return "fractal"; }
+    if (has("fractal3d")) { setD(3); return "fractal"; }
+    if (has("cellnoise2d") || has("cell2d")) { setD(2); return "cell"; }
+    if (has("cellnoise3d") || has("cell3d")) { setD(3); return "cell"; }
+    if (has("worleynoise2d") || has("worley2d") || has("voronoi2d") ||
+        has("voronoinoise2d")) {
+        setD(2);
+        return "worley";
+    }
+    if (has("worleynoise3d") || has("worley3d") || has("voronoi3d") ||
+        has("voronoinoise3d")) {
+        setD(3);
+        return "worley";
+    }
+    if (has("noise2d")) { setD(2); return "noise"; }
+    if (has("noise3d")) { setD(3); return "noise"; }
+    if (has("checkerboard") || has("checker")) { setD(2); return "checker"; }
+    if (has("ramplr") || pair("ramp", "lr")) { setD(2); return "ramp_lr"; }
+    if (has("ramptb") || pair("ramp", "tb")) { setD(2); return "ramp_tb"; }
+    if (has("ramp4") || pair("ramp", "4")) { setD(2); return "ramp_4"; }
+    if (has("splitlr") || pair("split", "lr")) { setD(2); return "split_lr"; }
+    if (has("splittb") || pair("split", "tb")) { setD(2); return "split_tb"; }
+    return "";
+}
+
 bool shaderIdLooksColor(const std::string& id) {
     const std::vector<std::string> t = shaderTokens(id);
     for (const std::string& x : t) {
@@ -1966,6 +2002,13 @@ struct Emitter {
                 std::vector<int> inputs;
                 int channel = 0;
                 std::string op;
+                // Procedural source node (type == "proc").
+                std::string proc;  // noise|fractal|cell|worley|checker|ramp_lr|ramp_tb|ramp_4|split_lr|split_tb
+                int dims = 2;
+                std::string coord;  // "uv" | "object"
+                float coordScale[3] = {1.f, 1.f, 1.f};
+                float coordOffset[3] = {0.f, 0.f, 0.f};
+                std::map<std::string, float> params;
             };
             struct ExprGraph {
                 std::vector<ExprNode> nodes;
@@ -2018,6 +2061,31 @@ struct Emitter {
                     o["kind"] = (n.kind == kExprFloat) ? "float" : "color";
                     if (n.type == "primvar") {
                         o["name"] = n.name;
+                    } else if (n.type == "proc") {
+                        o["proc"] = n.proc;
+                        o["dims"] = n.dims;
+                        if (!n.coord.empty()) o["coord"] = n.coord;
+                        if (n.coordScale[0] != 1.f || n.coordScale[1] != 1.f ||
+                            n.coordScale[2] != 1.f)
+                            o["coordScale"] = json::array(
+                                {n.coordScale[0], n.coordScale[1], n.coordScale[2]});
+                        if (n.coordOffset[0] != 0.f || n.coordOffset[1] != 0.f ||
+                            n.coordOffset[2] != 0.f)
+                            o["coordOffset"] = json::array(
+                                {n.coordOffset[0], n.coordOffset[1], n.coordOffset[2]});
+                        if (!n.uvSet.empty()) o["uvSet"] = n.uvSet;
+                        if (n.hasUvXf)
+                            o["uvTransform"] = json::array(
+                                {n.uvXf[0], n.uvXf[1], n.uvXf[2],
+                                 n.uvXf[3], n.uvXf[4], n.uvXf[5]});
+                        if (!n.uvLayer.empty()) o["uvLayer"] = n.uvLayer;
+                        if (!n.params.empty()) {
+                            json po = json::object();
+                            for (const auto& kv : n.params)
+                                po[kv.first] = kv.second;
+                            o["params"] = po;
+                        }
+                        if (!n.inputs.empty()) o["inputs"] = n.inputs;
                     } else if (n.type == "tex") {
                         o["path"] = n.path;
                         if (!n.uvSet.empty()) o["uvSet"] = n.uvSet;
@@ -2097,6 +2165,329 @@ struct Emitter {
                         return 4;
                 }
                 return 1;
+            };
+            auto evalConstVec2 = [&](UsdShadeInput vi, float out[2],
+                                     const float dflt[2]) -> bool {
+                if (!vi) return false;
+                if (hasConnection(vi)) {
+                    float v[4] = {0.f, 0.f, 0.f, 0.f};
+                    if (evalConst(vi, v, 0)) {
+                        out[0] = v[0];
+                        out[1] = v[1];
+                        return true;
+                    }
+                }
+                VtValue vv;
+                if (!vi.Get(&vv, tc)) return false;
+                (void)dflt;
+                if (vv.IsHolding<GfVec2f>()) {
+                    const GfVec2f& c = vv.UncheckedGet<GfVec2f>();
+                    out[0] = c[0];
+                    out[1] = c[1];
+                    return true;
+                }
+                if (vv.IsHolding<GfVec3f>()) {
+                    const GfVec3f& c = vv.UncheckedGet<GfVec3f>();
+                    out[0] = c[0];
+                    out[1] = c[1];
+                    return true;
+                }
+                double d = 0.0;
+                if (numFromValue(vv, d)) {
+                    out[0] = out[1] = (float)d;
+                    return true;
+                }
+                return false;
+            };
+            auto evalConstVec3 = [&](UsdShadeInput vi, float out[3],
+                                     const float dflt[3]) -> bool {
+                if (!vi) return false;
+                if (hasConnection(vi)) {
+                    float v[4] = {0.f, 0.f, 0.f, 0.f};
+                    if (evalConst(vi, v, 0)) {
+                        out[0] = v[0];
+                        out[1] = v[1];
+                        out[2] = v[2];
+                        return true;
+                    }
+                }
+                VtValue vv;
+                if (!vi.Get(&vv, tc)) return false;
+                (void)dflt;
+                if (vv.IsHolding<GfVec3f>()) {
+                    const GfVec3f& c = vv.UncheckedGet<GfVec3f>();
+                    out[0] = c[0];
+                    out[1] = c[1];
+                    out[2] = c[2];
+                    return true;
+                }
+                if (vv.IsHolding<GfVec4f>()) {
+                    const GfVec4f& c = vv.UncheckedGet<GfVec4f>();
+                    out[0] = c[0];
+                    out[1] = c[1];
+                    out[2] = c[2];
+                    return true;
+                }
+                double d = 0.0;
+                if (numFromValue(vv, d)) {
+                    out[0] = out[1] = out[2] = (float)d;
+                    return true;
+                }
+                return false;
+            };
+            using Aff2 = std::array<float, 6>;
+            auto affCompose = [](const Aff2& o, const Aff2& i) -> Aff2 {
+                return {(float)(o[0] * i[0] + o[1] * i[3]),
+                        (float)(o[0] * i[1] + o[1] * i[4]),
+                        (float)(o[0] * i[2] + o[1] * i[5] + o[2]),
+                        (float)(o[3] * i[0] + o[4] * i[3]),
+                        (float)(o[3] * i[1] + o[4] * i[4]),
+                        (float)(o[3] * i[2] + o[4] * i[5] + o[5])};
+            };
+            auto affTranslate = [](float x, float y) -> Aff2 {
+                return {1, 0, x, 0, 1, y};
+            };
+            auto affScale = [](float x, float y) -> Aff2 {
+                return {x, 0, 0, 0, y, 0};
+            };
+            auto affRotate = [](float deg) -> Aff2 {
+                const float r = deg * 3.14159265358979323846f / 180.f;
+                const float ca = std::cos(r), sa = std::sin(r);
+                return {ca, -sa, 0, sa, ca, 0};
+            };
+            // Trace a texture-coordinate chain (MaterialX texcoord/place2d and
+            // vector2 multiply/add constants, UsdPrimvarReader_float2 /
+            // UsdTransform2d) to a UV set name + affine [a,b,c,d,e,f].
+            auto traceUvCoord = [&](UsdShadeInput in, std::string& set,
+                                    float xf[6]) -> bool {
+                set = "st";
+                Aff2 T = {1, 0, 0, 0, 1, 0};
+                auto finish = [&]() -> bool {
+                    for (int i = 0; i < 6; ++i)
+                        xf[i] = T[(std::size_t)i];
+                    return true;
+                };
+                if (!in || !hasConnection(in)) return finish();
+                auto readSet = [&](UsdShadeShader& node) -> void {
+                    std::string vn;
+                    if (readStringInput(node.GetInput(TfToken("varname")), vn) &&
+                        !vn.empty()) {
+                        set = vn;
+                        return;
+                    }
+                    double idx = 0.0;
+                    UsdShadeInput ii = node.GetInput(TfToken("index"));
+                    if (ii) {
+                        VtValue vv;
+                        if (ii.Get(&vv, tc) && numFromValue(vv, idx) &&
+                            idx >= 0.0)
+                            set = (idx <= 0.0)
+                                      ? "st"
+                                      : ("st" + std::to_string((int)idx));
+                    }
+                };
+                UsdShadeInput cur = in;
+                for (int hop = 0; hop < 16; ++hop) {
+                    UsdShadeShader node;
+                    TfToken tok;
+                    if (!connectedShader(cur, node, tok)) return false;
+                    TfToken id;
+                    if (!node.GetIdAttr().Get(&id)) return false;
+                    const std::string raw = id.GetString();
+                    const std::string idl = lowerCopy(raw);
+                    const std::vector<std::string> toks = shaderTokens(raw);
+                    if (idl.find("primvarreader") != std::string::npos ||
+                        shaderHasTok(toks, "texcoord") ||
+                        shaderHasTok(toks, "texcoordinate")) {
+                        readSet(node);
+                        return finish();
+                    }
+                    if (id == TfToken("UsdTransform2d")) {
+                        float sc[2] = {1, 1}, tr[2] = {0, 0};
+                        const float d1[2] = {1, 1}, d0[2] = {0, 0};
+                        evalConstVec2(node.GetInput(TfToken("scale")), sc, d1);
+                        evalConstVec2(node.GetInput(TfToken("translation")), tr, d0);
+                        float rv[4] = {0, 0, 0, 0};
+                        UsdShadeInput ri = node.GetInput(TfToken("rotation"));
+                        if (ri) evalConst(ri, rv, 0);
+                        const float r = rv[0] * 3.14159265358979323846f / 180.f;
+                        const float ca = std::cos(r), sa = std::sin(r);
+                        Aff2 t = {ca * sc[0], -sa * sc[1], tr[0],
+                                  sa * sc[0], ca * sc[1], tr[1]};
+                        T = affCompose(T, t);
+                        cur = node.GetInput(TfToken("in"));
+                        if (!cur) return false;
+                        continue;
+                    }
+                    if (idl.find("place2d") != std::string::npos ||
+                        shaderHasTok(toks, "place2d")) {
+                        const float d0[2] = {0, 0}, d1[2] = {1, 1};
+                        float pivot[2] = {0, 0}, sc[2] = {1, 1};
+                        float off[2] = {0, 0};
+                        UsdShadeInput vi = node.GetInput(TfToken("pivot"));
+                        if (vi) evalConstVec2(vi, pivot, d0);
+                        vi = node.GetInput(TfToken("scale"));
+                        if (vi) evalConstVec2(vi, sc, d1);
+                        vi = node.GetInput(TfToken("offset"));
+                        if (vi) evalConstVec2(vi, off, d0);
+                        float rv[4] = {0, 0, 0, 0}, ov[4] = {0, 0, 0, 0};
+                        vi = node.GetInput(TfToken("rotate"));
+                        if (vi) evalConst(vi, rv, 0);
+                        vi = node.GetInput(TfToken("operationorder"));
+                        if (vi) evalConst(vi, ov, 0);
+                        const Aff2 P = affTranslate(pivot[0], pivot[1]);
+                        const Aff2 Pn = affTranslate(-pivot[0], -pivot[1]);
+                        const Aff2 S = affScale(sc[0], sc[1]);
+                        const Aff2 R = affRotate(rv[0]);
+                        const Aff2 O = affTranslate(off[0], off[1]);
+                        Aff2 t;
+                        if ((int)ov[0] == 1)
+                            t = affCompose(P, affCompose(S, affCompose(
+                                       R, affCompose(O, Pn))));
+                        else
+                            t = affCompose(P, affCompose(O, affCompose(
+                                       R, affCompose(S, Pn))));
+                        T = affCompose(T, t);
+                        cur = node.GetInput(TfToken("texcoord"));
+                        if (!cur) cur = node.GetInput(TfToken("in"));
+                        if (!cur) return false;
+                        continue;
+                    }
+                    const std::string op = shaderOpFromId(raw);
+                    if (op == "multiply" || op == "add" ||
+                        op == "subtract") {
+                        UsdShadeInput connIn;
+                        bool haveConn = false;
+                        float c[2] = {0, 0};
+                        for (UsdShadeInput ci : node.GetInputs()) {
+                            if (hasConnection(ci)) {
+                                if (haveConn) return false;
+                                connIn = ci;
+                                haveConn = true;
+                            } else {
+                                const float d[2] = {0, 0};
+                                if (!evalConstVec2(ci, c, d)) return false;
+                            }
+                        }
+                        if (!haveConn) return false;
+                        Aff2 t = {1, 0, 0, 0, 1, 0};
+                        if (op == "multiply")
+                            t = affScale(c[0], c[1]);
+                        else if (op == "add")
+                            t = affTranslate(c[0], c[1]);
+                        else {
+                            const std::string cn =
+                                lowerCopy(connIn.GetBaseName().GetString());
+                            const bool second =
+                                cn.find("2") != std::string::npos ||
+                                cn == "b" || cn == "y" ||
+                                cn.find("second") != std::string::npos;
+                            if (second)
+                                t = {-1, 0, c[0], 0, -1, c[1]};
+                            else
+                                t = {1, 0, -c[0], 0, 1, -c[1]};
+                        }
+                        T = affCompose(T, t);
+                        cur = connIn;
+                        continue;
+                    }
+                    if (shaderHasTok(toks, "convert") ||
+                        shaderHasTok(toks, "dot")) {
+                        UsdShadeInput ci = node.GetInput(TfToken("in"));
+                        if (!ci) ci = node.GetInput(TfToken("in1"));
+                        if (!ci || !hasConnection(ci)) return false;
+                        cur = ci;
+                        continue;
+                    }
+                    return false;
+                }
+                return false;
+            };
+            // Trace a 3D coordinate chain (position leaf + constant vector3
+            // multiply/add) to object-space scale/offset.
+            auto traceObjectCoord = [&](UsdShadeInput in, float sc[3],
+                                        float off[3]) -> bool {
+                float curS[3] = {1, 1, 1}, curO[3] = {0, 0, 0};
+                auto finish = [&]() -> bool {
+                    for (int i = 0; i < 3; ++i) {
+                        sc[i] = curS[i];
+                        off[i] = curO[i];
+                    }
+                    return true;
+                };
+                if (!in || !hasConnection(in)) return finish();
+                UsdShadeInput cur = in;
+                for (int hop = 0; hop < 16; ++hop) {
+                    UsdShadeShader node;
+                    TfToken tok;
+                    if (!connectedShader(cur, node, tok)) return false;
+                    TfToken id;
+                    if (!node.GetIdAttr().Get(&id)) return false;
+                    const std::string raw = id.GetString();
+                    const std::vector<std::string> toks = shaderTokens(raw);
+                    if (shaderHasTok(toks, "position") ||
+                        shaderHasTok(toks, "Pobject"))
+                        return finish();
+                    const std::string op = shaderOpFromId(raw);
+                    if (op == "multiply" || op == "add" ||
+                        op == "subtract") {
+                        UsdShadeInput connIn;
+                        bool haveConn = false;
+                        float c[3] = {0, 0, 0};
+                        for (UsdShadeInput ci : node.GetInputs()) {
+                            if (hasConnection(ci)) {
+                                if (haveConn) return false;
+                                connIn = ci;
+                                haveConn = true;
+                            } else {
+                                const float d[3] = {0, 0, 0};
+                                if (!evalConstVec3(ci, c, d)) return false;
+                            }
+                        }
+                        if (!haveConn) return false;
+                        float nS[3], nO[3];
+                        if (op == "multiply") {
+                            for (int k = 0; k < 3; ++k) {
+                                nS[k] = curS[k] * c[k];
+                                nO[k] = curO[k];
+                            }
+                        } else if (op == "add") {
+                            for (int k = 0; k < 3; ++k) {
+                                nS[k] = curS[k];
+                                nO[k] = curS[k] * c[k] + curO[k];
+                            }
+                        } else {
+                            const std::string cn =
+                                lowerCopy(connIn.GetBaseName().GetString());
+                            const bool second =
+                                cn.find("2") != std::string::npos ||
+                                cn == "b" || cn == "y" ||
+                                cn.find("second") != std::string::npos;
+                            for (int k = 0; k < 3; ++k) {
+                                const float st = second ? -1.f : 1.f;
+                                const float ot = second ? c[k] : -c[k];
+                                nS[k] = curS[k] * st;
+                                nO[k] = curS[k] * ot + curO[k];
+                            }
+                        }
+                        for (int k = 0; k < 3; ++k) {
+                            curS[k] = nS[k];
+                            curO[k] = nO[k];
+                        }
+                        cur = connIn;
+                        continue;
+                    }
+                    if (shaderHasTok(toks, "convert") ||
+                        shaderHasTok(toks, "dot")) {
+                        UsdShadeInput ci = node.GetInput(TfToken("in"));
+                        if (!ci) ci = node.GetInput(TfToken("in1"));
+                        if (!ci || !hasConnection(ci)) return false;
+                        cur = ci;
+                        continue;
+                    }
+                    return false;
+                }
+                return false;
             };
             std::function<int(UsdShadeInput, ExprGraph&, int, int)> resolveExpr;
             resolveExpr = [&](UsdShadeInput in, ExprGraph& g, int want,
@@ -2242,6 +2633,143 @@ struct Emitter {
                         return g.add(cn);
                     }
                     return ti;
+                }
+                int procDims = 2;
+                const std::string procKind =
+                    shaderProcKindFromId(rawId, &procDims);
+                if (!procKind.empty()) {
+                    ExprNode pn;
+                    pn.type = "proc";
+                    pn.proc = procKind;
+                    pn.dims = procDims;
+                    const bool idColor = shaderIdLooksColor(rawId);
+                    const bool floatId = shaderHasTok(toks, "float") ||
+                                         shaderHasTok(toks, "float1");
+                    int kind = want;
+                    if (idColor) kind = kExprColor;
+                    else if (floatId) kind = kExprFloat;
+                    else if (kind == 0) kind = kExprFloat;
+                    pn.kind = kind;
+                    auto readP = [&](const char* name, float dflt) -> float {
+                        UsdShadeInput vi = src.GetInput(TfToken(name));
+                        if (!vi) return dflt;
+                        float v[4] = {dflt, dflt, dflt, dflt};
+                        if (!evalConst(vi, v, 0)) return dflt;
+                        return v[0];
+                    };
+                    const bool rampLike =
+                        procKind == "ramp_lr" || procKind == "ramp_tb" ||
+                        procKind == "ramp_4" || procKind == "split_lr" ||
+                        procKind == "split_tb";
+                    const bool uvBased = procKind == "checker" || rampLike ||
+                                         procKind == "noise" ||
+                                         procKind == "fractal" ||
+                                         procKind == "cell" ||
+                                         procKind == "worley";
+                    float uvXf[6] = {1, 0, 0, 0, 1, 0};
+                    if (uvBased && procDims == 2) {
+                        UsdShadeInput ti = src.GetInput(TfToken("texcoord"));
+                        if (!ti && rampLike)
+                            ti = src.GetInput(TfToken("st"));
+                        std::string set;
+                        if (!traceUvCoord(ti, set, uvXf)) return -1;
+                        pn.coord = "uv";
+                        pn.uvSet = set;
+                    } else if (uvBased) {
+                        UsdShadeInput pi = src.GetInput(TfToken("position"));
+                        float sc[3] = {1, 1, 1}, off[3] = {0, 0, 0};
+                        if (!traceObjectCoord(pi, sc, off)) return -1;
+                        pn.coord = "object";
+                        for (int k = 0; k < 3; ++k) {
+                            pn.coordScale[k] = sc[k];
+                            pn.coordOffset[k] = off[k];
+                        }
+                    }
+                    auto storeXf = [&](const float xf[6]) {
+                        const bool ident = xf[0] == 1.f && xf[1] == 0.f &&
+                                           xf[2] == 0.f && xf[3] == 0.f &&
+                                           xf[4] == 1.f && xf[5] == 0.f;
+                        if (ident) return;
+                        pn.hasUvXf = true;
+                        for (int i = 0; i < 6; ++i)
+                            pn.uvXf[i] = xf[i];
+                    };
+                    if (procKind == "noise" || procKind == "fractal" ||
+                        procKind == "cell" || procKind == "worley") {
+                        storeXf(uvXf);
+                        if (procKind == "noise" || procKind == "fractal") {
+                            pn.params["amplitude"] = readP("amplitude", 1.f);
+                            pn.params["pivot"] = readP("pivot", 0.f);
+                        }
+                        if (procKind == "fractal") {
+                            pn.params["octaves"] = readP("octaves", 3.f);
+                            pn.params["lacunarity"] = readP("lacunarity", 2.f);
+                            pn.params["diminish"] = readP("diminish", 0.5f);
+                        }
+                        if (procKind == "worley") {
+                            pn.params["jitter"] = readP("jitter", 1.f);
+                            pn.params["style"] = readP("style", 0.f);
+                        }
+                        return g.add(pn);
+                    }
+                    if (procKind == "checker") {
+                        float tiling[2] = {8, 8}, offs[2] = {0, 0};
+                        const float dT[2] = {8, 8}, dO[2] = {0, 0};
+                        evalConstVec2(src.GetInput(TfToken("uvtiling")),
+                                      tiling, dT);
+                        evalConstVec2(src.GetInput(TfToken("uvoffset")),
+                                      offs, dO);
+                        const Aff2 base = {uvXf[0], uvXf[1], uvXf[2],
+                                           uvXf[3], uvXf[4], uvXf[5]};
+                        const Aff2 chk = affCompose(
+                            affTranslate(offs[0], offs[1]),
+                            affScale(tiling[0], tiling[1]));
+                        const Aff2 res = affCompose(chk, base);
+                        const float rf[6] = {res[0], res[1], res[2],
+                                             res[3], res[4], res[5]};
+                        storeXf(rf);
+                        const float white[4] = {1.f, 1.f, 1.f, 1.f};
+                        const float black[4] = {0.f, 0.f, 0.f, 0.f};
+                        UsdShadeInput c1 = src.GetInput(TfToken("color1"));
+                        int i1 = c1 ? resolveExpr(c1, g, kExprColor, depth + 1)
+                                    : -1;
+                        if (i1 < 0) i1 = g.addConst(white, kExprColor);
+                        UsdShadeInput c2 = src.GetInput(TfToken("color2"));
+                        int i2 = c2 ? resolveExpr(c2, g, kExprColor, depth + 1)
+                                    : -1;
+                        if (i2 < 0) i2 = g.addConst(black, kExprColor);
+                        pn.inputs = {i1, i2};
+                        return g.add(pn);
+                    }
+                    if (rampLike) {
+                        storeXf(uvXf);
+                        auto valIdx = [&](const char* nm) -> int {
+                            UsdShadeInput vi = src.GetInput(TfToken(nm));
+                            if (vi) {
+                                const int r =
+                                    resolveExpr(vi, g, kind, depth + 1);
+                                if (r >= 0) return r;
+                            }
+                            const float z[4] = {0.f, 0.f, 0.f, 0.f};
+                            return g.addConst(z, kind);
+                        };
+                        if (procKind == "ramp_lr") {
+                            pn.inputs = {valIdx("valuel"), valIdx("valuer")};
+                        } else if (procKind == "ramp_tb" ||
+                                   procKind == "split_tb") {
+                            // canonical order [bottom, top]
+                            pn.inputs = {valIdx("valueb"), valIdx("valuet")};
+                        } else if (procKind == "ramp_4") {
+                            pn.inputs = {valIdx("valuetl"), valIdx("valuetr"),
+                                         valIdx("valuebl"), valIdx("valuebr")};
+                        } else {  // split_lr
+                            pn.inputs = {valIdx("valuel"), valIdx("valuer")};
+                        }
+                        if (procKind == "split_lr" || procKind == "split_tb")
+                            pn.params["center"] = readP("center", 0.5f);
+                        return g.add(pn);
+                    }
+                    return -1;
                 }
                 const bool isPrimvarNode =
                     idl.find("primvarreader") != std::string::npos ||
@@ -2766,7 +3294,8 @@ struct Emitter {
                     if (g.nodes[i].type == "tex") {
                         if (firstTexNode < 0) firstTexNode = (int)i;
                         hasSource = true;
-                    } else if (g.nodes[i].type == "primvar") {
+                    } else if (g.nodes[i].type == "primvar" ||
+                               g.nodes[i].type == "proc") {
                         hasSource = true;
                     }
                 }
@@ -3133,15 +3662,20 @@ struct Emitter {
                     int leafOrdinal = 0;
                     for (std::size_t i = 0; i < g.nodes.size(); ++i) {
                         ExprNode& n = g.nodes[i];
-                        if (n.type != "tex") continue;
-                        if (kv.first == "diffuse" &&
-                            (int)i == primaryDiffuseLeaf) {
-                            n.uvLayer.clear();
+                        if (n.type == "tex") {
+                            if (kv.first == "diffuse" &&
+                                (int)i == primaryDiffuseLeaf) {
+                                n.uvLayer.clear();
+                                continue;
+                            }
+                        } else if (n.type == "proc") {
+                            if (n.coord != "uv") continue;
+                        } else {
                             continue;
                         }
                         // `uvs` only carries the primary diffuse leaf's set
-                        // and transform; every other texture leaf gets its
-                        // own layer.
+                        // and transform; every other texture leaf (and every
+                        // UV-based procedural leaf) gets its own layer.
                         n.uvLayer = "UVL" + std::to_string(newIdx) + "_" +
                                     kv.first + "_" +
                                     std::to_string(leafOrdinal++);
@@ -4317,9 +4851,10 @@ struct Emitter {
                     const json& nodes = mm[sk + "Graph"]["nodes"];
                     if (!nodes.is_array()) continue;
                     for (const json& node : nodes) {
-                        if (!node.is_object() ||
-                            node.value("type", std::string()) != "tex")
-                            continue;
+                        if (!node.is_object()) continue;
+                        const std::string ntype =
+                            node.value("type", std::string());
+                        if (ntype != "tex" && ntype != "proc") continue;
                         if (!node.contains("uvLayer") ||
                             !node["uvLayer"].is_string()) continue;
                         const std::string layerName =
@@ -6538,7 +7073,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.25.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.26.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
@@ -6746,7 +7281,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.25.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.26.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;

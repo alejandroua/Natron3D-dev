@@ -208,8 +208,8 @@ def main():
     archive, manifest, base, _ = found
     gen = manifest.get("generator") or {}
     version = str(gen.get("version", "")) if isinstance(gen, dict) else ""
-    if not version.startswith("0.25"):
-        fail("generator %r (expected helper 0.25.x)" % version)
+    if not version.startswith("0.26"):
+        fail("generator %r (expected helper 0.26.x)" % version)
 
     mats = manifest.get("materials") or []
     meshes = manifest.get("meshes") or []

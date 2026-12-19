@@ -251,13 +251,14 @@ Deeper-UsdShade fields (native helper 0.6.0, optional):
 - `<slot>Graph` (helper 0.22.0, generalized 0.25.0) - normalized
   expression DAG emitted for `diffuse`, `roughness`, `metallic`, `opacity`,
   `emissive`, `normal`, `specularTint` and `displacement` when the input is an
-  expression over textures and/or primvar readers beyond a single direct
-  texture/primvar (single-leaf/map-chain inputs keep the legacy fields above;
-  constant-only networks still fold into scalar/color fields). Shape:
+  expression over textures, primvar readers and/or procedural nodes beyond a
+  single direct texture/primvar (single-leaf/map-chain inputs keep the legacy
+  fields above; constant-only networks still fold into scalar/color fields).
+  Shape:
   `{ "nodes": [...], "root": <index> }`; nodes are topologically sorted and
   reference earlier nodes.
-  - Every node has `type` (`tex`, `primvar`, `const`, `channel`, `combine`,
-    `op`) and `kind` (`float` or `color`).
+  - Every node has `type` (`tex`, `primvar`, `proc`, `const`, `channel`,
+    `combine`, `op`) and `kind` (`float` or `color`).
   - `tex`: `path`, optional `uvSet`, `uvTransform` (`[a,b,c,d,e,f]` as above),
     optional `uvLayer`, and optional nested `fx` (`scale[4]`, `bias[4]`,
     `wrapS`, `wrapT`, non-default fields only). The primary diffuse leaf keeps
@@ -269,6 +270,19 @@ Deeper-UsdShade fields (native helper 0.6.0, optional):
     leaf. The mesh entry carries the per-corner values in `primvars[]`
     (`name`, `comps` 1 or 3, `values` buffer ref); Cycles binds them as
     `AttributeNode("usd_<name>")`.
+  - `proc` (helper 0.26.0): procedural source node. Fields: `proc`
+    (`noise`, `fractal`, `cell`, `worley`, `checker`, `ramp_lr`, `ramp_tb`,
+    `ramp_4`, `split_lr`, `split_tb`), `dims` (2 or 3), `coord` (`uv` or
+    `object`), optional `coordScale[3]` / `coordOffset[3]` for object-space
+    coordinate transforms, optional `params` (numeric `amplitude`, `pivot`,
+    `octaves`, `lacunarity`, `diminish`, `jitter`, `style`, `center`),
+    optional `inputs` (node indices: checker `[color1, color2]`; ramps
+    `[valuel, valuer]`, `[valueb, valuet]` or
+    `[valuetl, valuetr, valuebl, valuebr]`). UV-based proc nodes carry the
+    same `uvSet`/`uvTransform`/`uvLayer` fields as `tex` leaves and always get
+    their own `UVL...` layer; their `uvTransform` already includes
+    `place2d`/`texcoord`/vector2 math (and checkerboard `uvtiling`/
+    `uvoffset`). 3D proc nodes use object coordinates and have no UV fields.
   - `const`: `value` (number for `float`, 4-element array for `color`).
   - `channel`: `input` (node index) and `channel` (0..3).
   - `combine`: `inputs` = `[r, g, b]` node indices (color output).

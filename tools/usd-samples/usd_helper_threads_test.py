@@ -79,6 +79,7 @@ FIXTURES = [
     "usd_skel_cube.usda",
     "usd_subset_cube.usda",
     "usd_normals_cube.usda",
+    "usd_proc_graph.usda",
 ]
 
 
@@ -202,8 +203,8 @@ def main():
     ver = subprocess.run([exe, "--version"], stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE).stdout.decode("ascii", "replace")
     emit("version %s" % ver.strip())
-    if "0.25" not in ver:
-        fail("helper version %r lacks the 0.25 conversion" % ver.strip())
+    if "0.26" not in ver:
+        fail("helper version %r lacks the 0.26 conversion" % ver.strip())
 
     tmp = tempfile.mkdtemp(prefix="natron_usd_threads_")
     try:

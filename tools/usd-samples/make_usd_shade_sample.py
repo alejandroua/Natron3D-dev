@@ -28,10 +28,19 @@ Also writes `usd_pbr_polish.usda` (PBR polish fixture, helper 0.18.0):
 on `st_disp` through an affine transform (scale/bias folded to Scale/Midlevel);
 `ConstantTintCube` has constant `specularColor=(0.25,0.5,0.75)`.
 
-Also writes `usd_tex_graph.usda` (texture-expression graphs, helper 0.22.0):
+Also writes `usd_tex_graph.usda` (texture-expression graphs, helper 0.22.0;
+general networks + primvar leaves 0.25.0):
 `MatGraphMul` (texture multiply on two UV sets), `MatGraphCombine`
-(`Combine(TexA.r, TexB.r, 0.0)`) and `MatGraphMix` (`Mix(..., 0.5)` plus
-roughness/metallic scalar graphs), using `textures/graph_tex.png`.
+(`Combine(TexA.r, TexB.r, 0.0)`), `MatGraphMix` (`Mix(..., 0.5)` plus
+roughness/metallic scalar graphs), `MatGraphFunc` (function + primvar graph
+leaves), `MatGraphNodeGraph` (NodeGraph output) and `MatGraphMath` (constant
+function folding), using `textures/graph_tex.png`.
+
+Also writes `usd_proc_graph.usda` (procedural networks, helper 0.26.0):
+`MatProcNoise` (noise2d with place2d, fractal2d, cellnoise2d), `MatProcVoronoi`
+(worley2d color + 3D object-space noise/fractal/cell/worley),
+`MatProcChecker` (checkerboard tiling/offset) and `MatProcRamps`
+(ramplr/ramptb/splitlr/splittb/ramp4).
 """
 
 import os
@@ -593,6 +602,216 @@ def build_tex_graph(path, tex_rel):
     print("wrote", path)
 
 
+def build_proc_graph(path):
+    """Procedural shader network fixture (helper 0.26.0): MaterialX noise,
+    fractal, cell, worley, checkerboard, ramps/splits and place2d / vec math."""
+    if os.path.isfile(path):
+        os.remove(path)
+    stage = Usd.Stage.CreateNew(path)
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+    root = UsdGeom.Xform.Define(stage, "/ProcScene")
+    stage.SetDefaultPrim(root.GetPrim())
+
+    def card(name, cx):
+        m = UsdGeom.Mesh.Define(stage, "/ProcScene/" + name)
+        m.CreateSubdivisionSchemeAttr().Set(UsdGeom.Tokens.none)
+        m.CreatePointsAttr().Set(Vt.Vec3fArray([
+            Gf.Vec3f(cx - 1, -1, 0), Gf.Vec3f(cx + 1, -1, 0),
+            Gf.Vec3f(cx + 1, 1, 0), Gf.Vec3f(cx - 1, 1, 0)]))
+        m.CreateFaceVertexCountsAttr().Set(Vt.IntArray([4]))
+        m.CreateFaceVertexIndicesAttr().Set(Vt.IntArray([0, 1, 2, 3]))
+        api = UsdGeom.PrimvarsAPI(m.GetPrim())
+        pv = api.CreatePrimvar("st", Sdf.ValueTypeNames.TexCoord2fArray,
+                               UsdGeom.Tokens.vertex)
+        pv.Set(Vt.Vec2fArray([Gf.Vec2f(0, 0), Gf.Vec2f(1, 0),
+                              Gf.Vec2f(1, 1), Gf.Vec2f(0, 1)]))
+        return m
+
+    def surface(mat_path, roughness=0.5):
+        mat = UsdShade.Material.Define(stage, mat_path)
+        sh = UsdShade.Shader.Define(stage, mat_path + "/Surface")
+        sh.CreateIdAttr("UsdPreviewSurface")
+        sh.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(roughness)
+        mat.CreateSurfaceOutput().ConnectToSource(sh.ConnectableAPI(),
+                                                   "surface")
+        return mat, sh
+
+    def node(mat_path, name, node_id, inputs, outputs):
+        s = UsdShade.Shader.Define(stage, mat_path + "/" + name)
+        s.CreateIdAttr(node_id)
+        for iname, (vtype, val, *rest) in inputs.items():
+            inp = s.CreateInput(iname, vtype)
+            if isinstance(val, tuple) and len(val) == 2 and \
+                    hasattr(val[0], "ConnectableAPI"):
+                inp.ConnectToSource(val[0].ConnectableAPI(), val[1])
+            else:
+                inp.Set(val)
+        for oname, vtype in outputs.items():
+            s.CreateOutput(oname, vtype)
+        return s
+
+    def texcoord(mat_path, name="ST"):
+        return node(mat_path, name, "ND_texcoord_vector2", {
+            "index": (Sdf.ValueTypeNames.Int, 0),
+        }, {"out": Sdf.ValueTypeNames.Float2})
+
+    # --- MatProcNoise: noise2d/fractal2d/cellnoise2d + place2d -----------
+    mp = "/ProcScene/Materials/MatProcNoise"
+    card("ProcNoiseCard", 0.0)
+    mat_n, sh_n = surface(mp, 0.9)
+    st_n = texcoord(mp)
+    place = node(mp, "Place", "ND_place2d_vector2", {
+        "texcoord": (Sdf.ValueTypeNames.Float2, (st_n, "out")),
+        "scale": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(4.0, 2.0)),
+        "rotate": (Sdf.ValueTypeNames.Float, 0.0),
+        "offset": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(0.1, 0.2)),
+        "pivot": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(0.0, 0.0)),
+        "operationorder": (Sdf.ValueTypeNames.Int, 0),
+    }, {"out": Sdf.ValueTypeNames.Float2})
+    st_raw = texcoord(mp, "STRaw")
+    noise = node(mp, "Noise2", "ND_noise2d_float", {
+        "texcoord": (Sdf.ValueTypeNames.Float2, (place, "out")),
+        "amplitude": (Sdf.ValueTypeNames.Float, 0.5),
+        "pivot": (Sdf.ValueTypeNames.Float, 0.25),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    fractal = node(mp, "Fractal2", "ND_fractal2d_float", {
+        "texcoord": (Sdf.ValueTypeNames.Float2, (st_raw, "out")),
+        "amplitude": (Sdf.ValueTypeNames.Float, 0.4),
+        "octaves": (Sdf.ValueTypeNames.Int, 4),
+        "lacunarity": (Sdf.ValueTypeNames.Float, 2.5),
+        "diminish": (Sdf.ValueTypeNames.Float, 0.6),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    cell = node(mp, "Cell2", "ND_cellnoise2d_float", {
+        "texcoord": (Sdf.ValueTypeNames.Float2, (st_raw, "out")),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    comb = node(mp, "Comb", "ND_combine3_color3", {
+        "in1": (Sdf.ValueTypeNames.Float, (noise, "out")),
+        "in2": (Sdf.ValueTypeNames.Float, (fractal, "out")),
+        "in3": (Sdf.ValueTypeNames.Float, (cell, "out")),
+    }, {"out": Sdf.ValueTypeNames.Color3f})
+    sh_n.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f) \
+        .ConnectToSource(comb.ConnectableAPI(), "out")
+    UsdShade.MaterialBindingAPI.Apply(
+        stage.GetPrimAtPath("/ProcScene/ProcNoiseCard")).Bind(mat_n)
+
+    # --- MatProcVoronoi: worley2d color + 3D object-space nodes ----------
+    mv = "/ProcScene/Materials/MatProcVoronoi"
+    card("ProcVoronoiCard", 4.0)
+    mat_v, sh_v = surface(mv, 0.8)
+    st_v = texcoord(mv)
+    worley2 = node(mv, "Worley2", "ND_worleynoise2d_color3", {
+        "texcoord": (Sdf.ValueTypeNames.Float2, (st_v, "out")),
+        "jitter": (Sdf.ValueTypeNames.Float, 0.6),
+        "style": (Sdf.ValueTypeNames.Int, 1),
+    }, {"out": Sdf.ValueTypeNames.Color3f})
+    sh_v.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f) \
+        .ConnectToSource(worley2.ConnectableAPI(), "out")
+    pos = node(mv, "Pos", "ND_position_vector3", {},
+               {"out": Sdf.ValueTypeNames.Vector3f})
+    pos_s = node(mv, "PosScale", "ND_multiply_vector3", {
+        "in1": (Sdf.ValueTypeNames.Vector3f, (pos, "out")),
+        "in2": (Sdf.ValueTypeNames.Vector3f, Gf.Vec3f(2.0, 3.0, 4.0)),
+    }, {"out": Sdf.ValueTypeNames.Vector3f})
+    noise3 = node(mv, "Noise3", "ND_noise3d_float", {
+        "position": (Sdf.ValueTypeNames.Vector3f, (pos_s, "out")),
+        "amplitude": (Sdf.ValueTypeNames.Float, 1.0),
+        "pivot": (Sdf.ValueTypeNames.Float, 0.0),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    worley3 = node(mv, "Worley3", "ND_worleynoise3d_float", {
+        "position": (Sdf.ValueTypeNames.Vector3f, (pos, "out")),
+        "jitter": (Sdf.ValueTypeNames.Float, 0.75),
+        "style": (Sdf.ValueTypeNames.Int, 0),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    fractal3 = node(mv, "Fractal3", "ND_fractal3d_float", {
+        "position": (Sdf.ValueTypeNames.Vector3f, (pos, "out")),
+        "amplitude": (Sdf.ValueTypeNames.Float, 0.3),
+        "octaves": (Sdf.ValueTypeNames.Int, 5),
+        "lacunarity": (Sdf.ValueTypeNames.Float, 2.1),
+        "diminish": (Sdf.ValueTypeNames.Float, 0.4),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    cell3 = node(mv, "Cell3", "ND_cellnoise3d_float", {
+        "position": (Sdf.ValueTypeNames.Vector3f, (pos, "out")),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    sh_v.CreateInput("roughness", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(noise3.ConnectableAPI(), "out")
+    sh_v.CreateInput("metallic", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(worley3.ConnectableAPI(), "out")
+    sh_v.CreateInput("opacity", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(fractal3.ConnectableAPI(), "out")
+    sh_v.CreateInput("displacement", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(cell3.ConnectableAPI(), "out")
+    UsdShade.MaterialBindingAPI.Apply(
+        stage.GetPrimAtPath("/ProcScene/ProcVoronoiCard")).Bind(mat_v)
+
+    # --- MatProcChecker: checkerboard with tiling/offset -----------------
+    mc = "/ProcScene/Materials/MatProcChecker"
+    card("ProcCheckerCard", 8.0)
+    mat_c, sh_c = surface(mc, 0.7)
+    st_c = texcoord(mc)
+    chk = node(mc, "Checker", "ND_checkerboard_color3", {
+        "texcoord": (Sdf.ValueTypeNames.Float2, (st_c, "out")),
+        "color1": (Sdf.ValueTypeNames.Color3f, Gf.Vec3f(1.0, 0.0, 0.0)),
+        "color2": (Sdf.ValueTypeNames.Color3f, Gf.Vec3f(0.0, 1.0, 0.0)),
+        "uvtiling": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(2.0, 4.0)),
+        "uvoffset": (Sdf.ValueTypeNames.Float2, Gf.Vec2f(0.25, 0.5)),
+    }, {"out": Sdf.ValueTypeNames.Color3f})
+    sh_c.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f) \
+        .ConnectToSource(chk.ConnectableAPI(), "out")
+    UsdShade.MaterialBindingAPI.Apply(
+        stage.GetPrimAtPath("/ProcScene/ProcCheckerCard")).Bind(mat_c)
+
+    # --- MatProcRamps: ramplr/ramptb/splitlr/splittb/ramp4 ---------------
+    mr = "/ProcScene/Materials/MatProcRamps"
+    card("ProcRampCard", 12.0)
+    mat_r, sh_r = surface(mr, 0.6)
+    st_r = texcoord(mr)
+    ramplr = node(mr, "RampLR", "ND_ramplr_color3", {
+        "texcoord": (Sdf.ValueTypeNames.Float2, (st_r, "out")),
+        "valuel": (Sdf.ValueTypeNames.Color3f, Gf.Vec3f(1.0, 0.0, 0.0)),
+        "valuer": (Sdf.ValueTypeNames.Color3f, Gf.Vec3f(0.0, 0.0, 1.0)),
+    }, {"out": Sdf.ValueTypeNames.Color3f})
+    sh_r.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f) \
+        .ConnectToSource(ramplr.ConnectableAPI(), "out")
+    ramptb = node(mr, "RampTB", "ND_ramptb_float", {
+        "texcoord": (Sdf.ValueTypeNames.Float2, (st_r, "out")),
+        "valuet": (Sdf.ValueTypeNames.Float, 1.0),
+        "valueb": (Sdf.ValueTypeNames.Float, 0.0),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    sh_r.CreateInput("roughness", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(ramptb.ConnectableAPI(), "out")
+    splitlr = node(mr, "SplitLR", "ND_splitlr_float", {
+        "texcoord": (Sdf.ValueTypeNames.Float2, (st_r, "out")),
+        "valuel": (Sdf.ValueTypeNames.Float, 0.2),
+        "valuer": (Sdf.ValueTypeNames.Float, 0.8),
+        "center": (Sdf.ValueTypeNames.Float, 0.4),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    sh_r.CreateInput("metallic", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(splitlr.ConnectableAPI(), "out")
+    splittb = node(mr, "SplitTB", "ND_splittb_float", {
+        "texcoord": (Sdf.ValueTypeNames.Float2, (st_r, "out")),
+        "valuet": (Sdf.ValueTypeNames.Float, 0.9),
+        "valueb": (Sdf.ValueTypeNames.Float, 0.1),
+        "center": (Sdf.ValueTypeNames.Float, 0.6),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    sh_r.CreateInput("opacity", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(splittb.ConnectableAPI(), "out")
+    ramp4 = node(mr, "Ramp4", "ND_ramp4_float", {
+        "texcoord": (Sdf.ValueTypeNames.Float2, (st_r, "out")),
+        "valuetl": (Sdf.ValueTypeNames.Float, 1.0),
+        "valuetr": (Sdf.ValueTypeNames.Float, 0.5),
+        "valuebl": (Sdf.ValueTypeNames.Float, 0.25),
+        "valuebr": (Sdf.ValueTypeNames.Float, 0.0),
+    }, {"out": Sdf.ValueTypeNames.Float})
+    sh_r.CreateInput("displacement", Sdf.ValueTypeNames.Float) \
+        .ConnectToSource(ramp4.ConnectableAPI(), "out")
+    UsdShade.MaterialBindingAPI.Apply(
+        stage.GetPrimAtPath("/ProcScene/ProcRampCard")).Bind(mat_r)
+
+    stage.GetRootLayer().Save()
+    print("wrote", path)
+
+
 def build_pbr_polish(path, tex_rel):
     """Specular Tint (specularColor) + displacement map fixture (helper 0.18)."""
     if os.path.isfile(path):
@@ -763,6 +982,7 @@ def main():
         (255, 255, 0, 255), (0, 255, 255, 255)])
     build_tex_graph(os.path.join(ASSETS, "usd_tex_graph.usda"),
                     "textures/graph_tex.png")
+    build_proc_graph(os.path.join(ASSETS, "usd_proc_graph.usda"))
     return 0
 
 

@@ -1065,6 +1065,40 @@ parseUsdNeutralArchiveParts(const unsigned char* jsonData,
                         } else if (type == "primvar") {
                             n.type = MaterialTextureGraphNode::eNodePrimvar;
                             n.name = jstr(jn, "name");
+                        } else if (type == "proc") {
+                            n.type = MaterialTextureGraphNode::eNodeProc;
+                            n.proc = jstr(jn, "proc");
+                            n.dims = (int)jnum(jn, "dims", 2);
+                            n.coord = jstr(jn, "coord");
+                            n.uvLayer = jstr(jn, "uvLayer");
+                            if (jn.contains("coordScale") &&
+                                jn["coordScale"].is_array() &&
+                                jn["coordScale"].size() == 3) {
+                                for (int i = 0; i < 3; ++i)
+                                    if (jn["coordScale"][(std::size_t)i].is_number())
+                                        n.coordScale[i] =
+                                            jn["coordScale"][(std::size_t)i].get<float>();
+                            }
+                            if (jn.contains("coordOffset") &&
+                                jn["coordOffset"].is_array() &&
+                                jn["coordOffset"].size() == 3) {
+                                for (int i = 0; i < 3; ++i)
+                                    if (jn["coordOffset"][(std::size_t)i].is_number())
+                                        n.coordOffset[i] =
+                                            jn["coordOffset"][(std::size_t)i].get<float>();
+                            }
+                            if (jn.contains("params") && jn["params"].is_object()) {
+                                for (auto it = jn["params"].begin();
+                                     it != jn["params"].end(); ++it) {
+                                    if (it.value().is_number())
+                                        n.params[it.key()] = it.value().get<float>();
+                                }
+                            }
+                            if (jn.contains("inputs") && jn["inputs"].is_array()) {
+                                for (const json& ji : jn["inputs"])
+                                    if (ji.is_number())
+                                        n.inputs.push_back(ji.get<int>());
+                            }
                         } else if (type == "const") {
                             n.type = MaterialTextureGraphNode::eNodeConst;
                             if (jn.contains("value") && jn["value"].is_array()) {

@@ -332,7 +332,7 @@ coverage and loading, cleanup last. Phase 1 shipped 2026-12-13 (Â§11.1).
 | 2 | GeomSubset multi-material splits | M (3â€“5 d) | **DONE 2026-12-13** (helper, native 0.5.0) |
 | 3 | Deeper UsdShade (UV sets/transforms, channel routing, primvars) | M (4â€“6 d) | **DONE 2026-12-16** (primvar base color + per-map UV layers + texture scale/bias/wrap + Separate/Combine routing; native 0.11.0) |
 | 4 | Subdivision surfaces + NURBS/curve fidelity | M/L (5â€“10 d, spike-gated) | **DONE 2026-12-13** (curve basis/NURBS evaluation + 12-sided tubes; native 0.7.0) |
-| 5 | Native-helper coverage + load perf | M (5â€“8 d) | 1â€“4 (so the native path is not behind) — **coverage DONE, zero-copy reader DONE 2026-12-13, streaming/async DONE 2026-12-14; single-mesh OOM guard DONE 2026-12-15; progressive stream conversion DONE 2026-12-18 (0.23.0); parallel mesh conversion DONE 2026-12-18 (0.24.0); general shader networks DONE 2026-12-19 (0.25.0)** |
+| 5 | Native-helper coverage + load perf | M (5â€“8 d) | 1â€“4 (so the native path is not behind) — **coverage DONE, zero-copy reader DONE 2026-12-13, streaming/async DONE 2026-12-14; single-mesh OOM guard DONE 2026-12-15; progressive stream conversion DONE 2026-12-18 (0.23.0); parallel mesh conversion DONE 2026-12-18 (0.24.0); general shader networks DONE 2026-12-19 (0.25.0); procedural nodes DONE 2026-12-19 (0.26.0)** |
 | 6 | Remove the frozen tinyusdz USD fallback | S (1â€“2 d) | **DONE 2026-12-15** (reader + `NATRON_HAVE_USD` gate removed; native helper is the sole path; `07-verify` green without overrides) |
 
 ### 11.1 UsdSkel skinning + blend shapes
@@ -454,8 +454,8 @@ knobs for its texture inputs (§11.19).
   vector ops (`luminance`/`dot`/`cross`/`normalize`/`length`/`distance`),
   `UsdPrimvarReader_float`/`_float3` graph leaves (mesh `primvars[]` channels),
   `UsdShadeNodeGraph` output traversal and `ND_constant`/`ND_convert`/
-  `ND_swizzle`/`ND_image_*` aliases. Remaining: procedural shader nodes
-  (noise/voronoi/checker/...); Cycles remains the fidelity target and
+  `ND_swizzle`/`ND_image_*` aliases. Procedural shader nodes are covered by
+  helper 0.26.0 (§11.22); Cycles remains the fidelity target and
   viewport/Scanline still do not sample file textures. Texture arithmetic and
   multi-texture `Combine` were covered by helper 0.22.0 (§11.20).
 
@@ -1037,8 +1037,8 @@ DONE (helper `usdhelper_native 0.22.0` + engine/Cycles).
   binding. Existing `usd_shade_test.py` (constant folding) and render suites
   remain green.
 - **Remaining**: general UsdPreviewSurface networks beyond these math nodes
-  were completed in 0.25.0 (§11.21); viewport/Scanline still do not sample
-  file textures.
+  were completed in 0.25.0 (§11.21) and procedural nodes in 0.26.0 (§11.22);
+  viewport/Scanline still do not sample file textures.
 
 ### 11.21 General UsdPreviewSurface shader networks (helper 0.25.0)
 
@@ -1048,7 +1048,7 @@ DONE (helper `usdhelper_native 0.25.0` + engine/Cycles).
   case), mapping MaterialX `ND_*`, `UsdMath*`, `mx_*` and generic names to
   canonical ops. `evalConst` folds constant-only networks using any of the new
   ops into plain scalar/color material fields; `resolveExpr` builds `<slot>Graph`
-  for expressions over textures and/or primvar readers.
+  for expressions over textures, primvar readers and procedural nodes.
 - **Function nodes**: arithmetic (`multiply`/`add`/`subtract`/`divide`/`mix`,
   `multiply_add`, `negate`, `invert`), unary (`abs`, `sqrt`, `exp`, `log`,
   `sin`/`cos`/`tan`/`asin`/`acos`/`atan`, `floor`/`ceil`/`round`/`fract`/
@@ -1089,6 +1089,54 @@ DONE (helper `usdhelper_native 0.25.0` + engine/Cycles).
   clamp (magenta), luminance/length/cross/dot/normalize (white) and
   distance/invert/cos/log/exp (cyan) — `NETR RESULT DONE_OK`. All existing USD
   suites + `07-verify` green.
+
+### 11.22 Procedural shader nodes (helper 0.26.0)
+
+DONE (helper `usdhelper_native 0.26.0` + engine/Cycles).
+
+- **Helper**: new graph node type `proc` for MaterialX procedural sources:
+  `noise2d`/`noise3d`, `fractal2d`/`fractal3d`, `cellnoise2d`/`cellnoise3d`,
+  `worleynoise2d`/`worleynoise3d` (float and color/vector outputs),
+  `checkerboard` and `ramplr`/`ramptb`/`ramp4`/`splitlr`/`splittb`.
+  `texcoord` chains resolve `ND_texcoord_vector2` (`index` 0 -> `st`, N ->
+  `stN`), `ND_place2d_vector2` (SRT/TRS pivot/scale/rotate/offset),
+  `UsdTransform2d`, and constant vector2 multiply/add/subtract; `position`
+  chains resolve `ND_position_vector3` and constant vector3 multiply/add/
+  subtract. UV-based proc leaves receive their own per-leaf UV layers
+  (`UVL<mat>_<slot>_<ord>`, baked set + affine; checkerboard folds
+  `uvtiling`/`uvoffset` into the affine) just like texture leaves; 3D nodes
+  carry `coord:"object"` plus optional `coordScale`/`coordOffset`.
+  `params` carry amplitude/pivot/octaves/lacunarity/diminish/jitter/style/
+  center; checker `inputs` carry color1/color2 and ramps/splits carry their
+  value inputs. Schema: `NEUTRAL-ARCHIVE.md` (`proc`).
+- **Engine/Cycles**: `MaterialTextureGraphNode::eNodeProc` parsed from
+  `type:"proc"`, `proc`, `dims`, `coord`, `coordScale`/`coordOffset`,
+  `uvLayer`, `params` and `inputs`. `CyclesRenderer` compiles:
+  `noise`/`fractal` -> `NoiseTextureNode` (FBM, detail/roughness/lacunarity),
+  `cell` -> `WhiteNoiseTextureNode`, `worley` -> `VoronoiTextureNode`
+  (F1/euclidean, randomness=jitter; style 1 float uses Color.Red), `checker`
+  -> `CheckerTextureNode` (colors compiled as graph expressions), ramps/splits
+  -> `Mix`/`MixFloat` + `Math(GREATER_THAN)`/`SeparateXYZ` on the UV layer.
+  Noise amplitude/pivot map Cycles' normalized output through a linear
+  `fac*2*amp + (pivot-amp)` remap (MaterialX Perlin/cycle noise differs from
+  Cycles' noise; pattern scale/frequency is an approximation).
+- **Fixtures / tests**: `usd_proc_graph.usda` (`make_usd_shade_sample.py`)
+  with cards `MatProcNoise` (noise2d with place2d scale/offset, fractal2d,
+  cellnoise2d), `MatProcVoronoi` (worley2d color + noise3d/worley3d/
+  fractal3d/cellnoise3d object-space with vector3 scale), `MatProcChecker`
+  (checkerboard tiling/offset) and `MatProcRamps` (ramplr/ramptb/splitlr/
+  splittb/ramp4 on emissive/roughness/metallic/opacity/displacement).
+  `usd_proc_graph_test.py` checks proc JSON, params, coordinate modes, UV
+  transforms/layers, color input constants and neutralized fields.
+  `usd_proc_render_test.py` renders four emission quads through Cycles:
+  checkerboard red/green cells, ramplr red->blue gradient, 2D
+  noise/fractal/cell RGB and 3D worley/noise/fractal RGB — varied
+  non-flat/non-black output; `PROC RESULT DONE_OK`. `usd_helper_threads_test`
+  includes the fixture (9/9 archive-identical across thread counts); all USD
+  suites + `07-verify` green.
+- **Remaining**: MaterialX shape-pattern nodes (`line`/`circle`/`cloverleaf`/
+  `hexagon`/`grid`/`crosshatch`/`tiled*`), `unifiednoise*`, `flake2d/3d`, and
+  viewport/Scanline file-texture sampling.
 
 ### Verification harness
 

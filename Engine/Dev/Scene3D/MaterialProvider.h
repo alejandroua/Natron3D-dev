@@ -19,6 +19,7 @@
 #ifndef NATRON_ENGINE_MATERIALPROVIDER_H
 #define NATRON_ENGINE_MATERIALPROVIDER_H
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -138,7 +139,8 @@ public:
             eNodeChannel = 2,
             eNodeCombine = 3,
             eNodeOp = 4,
-            eNodePrimvar = 5
+            eNodePrimvar = 5,
+            eNodeProc = 6
         };
         enum ValueKind {
             eValueFloat = 0,
@@ -149,6 +151,16 @@ public:
         std::string path;
         std::string name;
         std::string uvLayer;
+        // Procedural source node (helper 0.26.0): noise|fractal|cell|worley|
+        // checker|ramp_lr|ramp_tb|ramp_4|split_lr|split_tb; dims 2|3; coord
+        // "uv" (uses uvLayer) or "object" (with optional coordScale/Offset);
+        // numeric parameters in `params`; value/color inputs in `inputs`.
+        std::string proc;
+        int dims = 2;
+        std::string coord;
+        float coordScale[3] = {1.f, 1.f, 1.f};
+        float coordOffset[3] = {0.f, 0.f, 0.f};
+        std::map<std::string, float> params;
         float scale[4] = {1.f, 1.f, 1.f, 1.f};
         float bias[4] = {0.f, 0.f, 0.f, 0.f};
         std::string wrapS;
