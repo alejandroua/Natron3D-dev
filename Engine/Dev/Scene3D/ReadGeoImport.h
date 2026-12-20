@@ -575,6 +575,29 @@ struct GeoArchiveCameraData
     // Depth of field (UsdGeomCamera fStop / focusDistance). 0 = not authored.
     double fStop = 0.0;
     double focusDistance = 0.0;
+    // Panoramic (VR) camera from custom `cycles:*` attributes on the prim.
+    // panoType < 0 = not authored (perspective/orthographic). Type is the
+    // Camera3D panoramaType UI index; angles in radians, lens in mm (Cycles
+    // socket units).
+    int panoType = -1;
+    double fisheyeFov = 3.14159265358979323846;
+    double fisheyeLens = 10.5;
+    double latitudeMin = -1.5707963267948966;
+    double latitudeMax = 1.5707963267948966;
+    double longitudeMin = -3.14159265358979323846;
+    double longitudeMax = 3.14159265358979323846;
+    double fisheyePolyK[5] = { 0.0, 0.0, 0.0, 0.0, 0.0 };
+    double cylUMin = -3.14159265358979323846;
+    double cylUMax = 3.14159265358979323846;
+    double cylVMin = -1.0;
+    double cylVMax = 1.0;
+    double cylRadius = 1.0;
+    double interocular = 0.065;
+    double convergence = 1.95;
+    int convergenceMode = 0;   // 0 off-axis, 1 parallel
+    bool poleMerge = false;
+    double poleMergeFrom = 1.0471975511965976;   // 60 deg
+    double poleMergeTo = 1.3089969389957472;     // 75 deg
 };
 
 struct GeoArchiveLightData

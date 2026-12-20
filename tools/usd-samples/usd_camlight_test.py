@@ -142,6 +142,41 @@ def main():
             check_num("camera", cam, "focalLength", 35.0)
             check_num("camera", cam, "hAperture", 36.0)
             check_num("camera", cam, "vAperture", 24.0)
+            check_num("camera", cam, "projectionType", 0.0)
+
+        # Panoramic camera: custom cycles:* attributes -> Camera3D panorama knobs.
+        pano = by_label("PanoCam")
+        if pano is None:
+            # The fixture lives in the gitignored tools/geoio-tests/assets; an
+            # older local copy may not carry the PanoCam prim yet.
+            emit("SKIP pano_camera | fixture has no PanoCam")
+        else:
+            emit("PASS pano_camera | node created")
+            r2d = 180.0 / 3.141592653589793
+            check_num("pano_camera", pano, "projectionType", 2.0)
+            check_num("pano_camera", pano, "panoramaType", 4.0)  # fisheye equisolid
+            check_num("pano_camera", pano, "panoramaFov", 180.0, 0.01)
+            check_num("pano_camera", pano, "panoramaLens", 10.5)
+            check_num("pano_camera", pano, "panoramaLatitudeMin", -1.2 * r2d, 0.01)
+            check_num("pano_camera", pano, "panoramaLatitudeMax", 1.3 * r2d, 0.01)
+            check_num("pano_camera", pano, "panoramaLongitudeMin", -2.8 * r2d, 0.01)
+            check_num("pano_camera", pano, "panoramaLongitudeMax", 2.8 * r2d, 0.01)
+            check_num("pano_camera", pano, "panoramaK0", 0.01)
+            check_num("pano_camera", pano, "panoramaK1", -0.02)
+            check_num("pano_camera", pano, "panoramaK2", -0.03)
+            check_num("pano_camera", pano, "panoramaK3", -0.04)
+            check_num("pano_camera", pano, "panoramaK4", -0.05)
+            check_num("pano_camera", pano, "panoramaCylUMin", -1.5 * r2d, 0.01)
+            check_num("pano_camera", pano, "panoramaCylUMax", 1.6 * r2d, 0.01)
+            check_num("pano_camera", pano, "panoramaCylVMin", -0.75)
+            check_num("pano_camera", pano, "panoramaCylVMax", 1.25)
+            check_num("pano_camera", pano, "panoramaCylRadius", 2.0)
+            check_num("pano_camera", pano, "panoramaInterocular", 0.12)
+            check_num("pano_camera", pano, "panoramaConvergence", 3.5)
+            check_num("pano_camera", pano, "panoramaConvergenceMode", 1.0)
+            check_num("pano_camera", pano, "panoramaPoleMerge", 1.0)
+            check_num("pano_camera", pano, "panoramaPoleMergeFrom", 60.0, 0.01)
+            check_num("pano_camera", pano, "panoramaPoleMergeTo", 75.0, 0.01)
 
         # Import lights. Labels for DistantLight come from the parser's empty
         # element name, so validate by COUNT + light TYPE rather than names.

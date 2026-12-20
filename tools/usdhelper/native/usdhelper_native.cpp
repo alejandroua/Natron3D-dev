@@ -5249,6 +5249,43 @@ struct Emitter {
         return numFromValue(v, out);
     }
 
+    // Token / string attribute (custom cycles:* camera settings).
+    bool attrText(const UsdPrim& prim, const char* name, std::string& out) {
+        UsdAttribute a = prim.GetAttribute(TfToken(name));
+        if (!a || !a.IsAuthored()) return false;
+        VtValue v;
+        if (!a.Get(&v, tc)) return false;
+        if (v.IsHolding<TfToken>()) {
+            out = v.UncheckedGet<TfToken>().GetString();
+            return true;
+        }
+        if (v.IsHolding<std::string>()) {
+            out = v.UncheckedGet<std::string>();
+            return true;
+        }
+        return false;
+    }
+
+    // Camera3D panoramaType UI index from a cycles:panorama_type token/string
+    // (accepts Cycles socket ids, Blender RNA enum identifiers, and no-case
+    // separators: "EQUIRECTANGULAR", "fisheye_equisolid", "FISHEYE_EQUISOLID"...).
+    static int panoTypeIndexFromText(const std::string& s) {
+        std::string k;
+        for (std::size_t i = 0; i < s.size(); ++i) {
+            const char ch = s[i];
+            if (ch == '_' || ch == '-' || ch == ' ' || ch == '.') continue;
+            k += (ch >= 'A' && ch <= 'Z') ? (char)(ch - 'A' + 'a') : ch;
+        }
+        if (k == "equirectangular") return 0;
+        if (k == "equiangularcubemap" || k == "equiangularcubemapface") return 1;
+        if (k == "mirrorball") return 2;
+        if (k == "fisheyeequidistant") return 3;
+        if (k == "fisheyeequisolid") return 4;
+        if (k == "fisheyelenspolynomial") return 5;
+        if (k == "centralcylindrical" || k == "panoramacentralcylindrical") return 6;
+        return -1;
+    }
+
     void collectCamera(const UsdPrim& prim) {
         json c;
         c["path"] = prim.GetPath().GetString();
@@ -5315,6 +5352,60 @@ struct Emitter {
         if (attrNum(prim, "focusDistance", focusDist) && focusDist > 0.0) {
             const double mpu = metersPerUnit > 1e-9 ? metersPerUnit : 1.0;
             c["focusDistance"] = focusDist * mpu;
+        }
+
+        // Panoramic (VR) camera settings from custom `cycles:*` attributes on
+        // the camera prim (angles in radians, lens in mm — Cycles socket units).
+        // panoType < 0 = not authored: perspective / orthographic camera.
+        int panoType = -1;
+        {
+            std::string panoText;
+            double panoNum = 0.0;
+            if (attrText(prim, "cycles:panorama_type", panoText)) {
+                panoType = panoTypeIndexFromText(panoText);
+            }
+            if (panoType < 0 && attrNum(prim, "cycles:panorama_type", panoNum)) {
+                const int idx = (int)panoNum;
+                if (idx >= 0 && idx <= 6) panoType = idx;
+            }
+        }
+        if (panoType >= 0) {
+            c["panoType"] = panoType;
+            double v = 0.0;
+            if (attrNum(prim, "cycles:fisheye_fov", v) && v > 0.0) c["fisheyeFov"] = v;
+            if (attrNum(prim, "cycles:fisheye_lens", v) && v > 0.0) c["fisheyeLens"] = v;
+            if (attrNum(prim, "cycles:latitude_min", v)) c["latitudeMin"] = v;
+            if (attrNum(prim, "cycles:latitude_max", v)) c["latitudeMax"] = v;
+            if (attrNum(prim, "cycles:longitude_min", v)) c["longitudeMin"] = v;
+            if (attrNum(prim, "cycles:longitude_max", v)) c["longitudeMax"] = v;
+            for (int i = 0; i < 5; ++i) {
+                const std::string kn = "cycles:fisheye_polynomial_k" + std::to_string(i);
+                if (attrNum(prim, kn.c_str(), v)) c["fisheyeK" + std::to_string(i)] = v;
+            }
+            if (attrNum(prim, "cycles:central_cylindrical_range_u_min", v)) c["cylUMin"] = v;
+            if (attrNum(prim, "cycles:central_cylindrical_range_u_max", v)) c["cylUMax"] = v;
+            if (attrNum(prim, "cycles:central_cylindrical_range_v_min", v)) c["cylVMin"] = v;
+            if (attrNum(prim, "cycles:central_cylindrical_range_v_max", v)) c["cylVMax"] = v;
+            if (attrNum(prim, "cycles:central_cylindrical_radius", v) && v > 1e-9) c["cylRadius"] = v;
+            if (attrNum(prim, "cycles:interocular_distance", v) && v > 0.0) c["interocular"] = v;
+            if (attrNum(prim, "cycles:convergence_distance", v) && v > 0.0) c["convergence"] = v;
+            bool parallel = false;
+            std::string modeText;
+            if (attrText(prim, "cycles:convergence_mode", modeText)) {
+                std::string k;
+                for (std::size_t i = 0; i < modeText.size(); ++i) {
+                    const char ch = modeText[i];
+                    if (ch == '_' || ch == '-' || ch == ' ' || ch == '.') continue;
+                    k += (ch >= 'A' && ch <= 'Z') ? (char)(ch - 'A' + 'a') : ch;
+                }
+                if (k == "parallel") parallel = true;
+            }
+            if (attrNum(prim, "cycles:convergence_mode", v) && (int)v == 1) parallel = true;
+            if (parallel) c["convergenceMode"] = 1;
+            bool pm = false;
+            if (attrValue(prim, "cycles:use_pole_merge", pm) && pm) c["poleMerge"] = true;
+            if (attrNum(prim, "cycles:pole_merge_angle_from", v)) c["poleMergeFrom"] = v;
+            if (attrNum(prim, "cycles:pole_merge_angle_to", v)) c["poleMergeTo"] = v;
         }
         cameras.push_back(c);
     }

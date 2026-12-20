@@ -1616,6 +1616,30 @@ listUsdSceneObjectsViaHelper(const std::string& sourcePath,
             c.sensorFit = (int)jnum(jc, "sensorFit", c.sensorFit);
             c.fStop = jnum(jc, "fStop", c.fStop);
             c.focusDistance = jnum(jc, "focusDistance", c.focusDistance);
+            // Panoramic (VR) camera (custom cycles:* attributes; panoType < 0 = none)
+            c.panoType = (int)jnum(jc, "panoType", -1.0);
+            c.fisheyeFov = jnum(jc, "fisheyeFov", c.fisheyeFov);
+            c.fisheyeLens = jnum(jc, "fisheyeLens", c.fisheyeLens);
+            c.latitudeMin = jnum(jc, "latitudeMin", c.latitudeMin);
+            c.latitudeMax = jnum(jc, "latitudeMax", c.latitudeMax);
+            c.longitudeMin = jnum(jc, "longitudeMin", c.longitudeMin);
+            c.longitudeMax = jnum(jc, "longitudeMax", c.longitudeMax);
+            c.fisheyePolyK[0] = jnum(jc, "fisheyeK0", 0.0);
+            c.fisheyePolyK[1] = jnum(jc, "fisheyeK1", 0.0);
+            c.fisheyePolyK[2] = jnum(jc, "fisheyeK2", 0.0);
+            c.fisheyePolyK[3] = jnum(jc, "fisheyeK3", 0.0);
+            c.fisheyePolyK[4] = jnum(jc, "fisheyeK4", 0.0);
+            c.cylUMin = jnum(jc, "cylUMin", c.cylUMin);
+            c.cylUMax = jnum(jc, "cylUMax", c.cylUMax);
+            c.cylVMin = jnum(jc, "cylVMin", c.cylVMin);
+            c.cylVMax = jnum(jc, "cylVMax", c.cylVMax);
+            c.cylRadius = jnum(jc, "cylRadius", c.cylRadius);
+            c.interocular = jnum(jc, "interocular", c.interocular);
+            c.convergence = jnum(jc, "convergence", c.convergence);
+            c.convergenceMode = (int)jnum(jc, "convergenceMode", c.convergenceMode);
+            c.poleMerge = jbool(jc, "poleMerge", c.poleMerge);
+            c.poleMergeFrom = jnum(jc, "poleMergeFrom", c.poleMergeFrom);
+            c.poleMergeTo = jnum(jc, "poleMergeTo", c.poleMergeTo);
             cameras->push_back(c);
         }
     }

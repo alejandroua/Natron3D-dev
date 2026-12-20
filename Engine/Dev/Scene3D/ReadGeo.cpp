@@ -6738,7 +6738,37 @@ ReadGeo::importUsdSceneObjects(bool wantCameras)
             rgSetChoice(cam, "sensorFit", c.sensorFit);
             rgSetDouble(cam, "nearClip", c.nearClip);
             rgSetDouble(cam, "farClip", c.farClip);
-            rgSetChoice(cam, "projectionType", c.orthographic ? 1 : 0);
+            if (c.panoType >= 0) {
+                // Panoramic (VR) camera from custom cycles:* USD attributes:
+                // Cycles angles are radians, Camera3D panorama knobs are degrees.
+                const double r2d = 180.0 / 3.14159265358979323846;
+                rgSetChoice(cam, "projectionType", 2);
+                rgSetChoice(cam, "panoramaType", std::max(0, std::min(6, c.panoType)));
+                rgSetDouble(cam, "panoramaFov", c.fisheyeFov * r2d);
+                rgSetDouble(cam, "panoramaLens", c.fisheyeLens);
+                rgSetDouble(cam, "panoramaLatitudeMin", c.latitudeMin * r2d);
+                rgSetDouble(cam, "panoramaLatitudeMax", c.latitudeMax * r2d);
+                rgSetDouble(cam, "panoramaLongitudeMin", c.longitudeMin * r2d);
+                rgSetDouble(cam, "panoramaLongitudeMax", c.longitudeMax * r2d);
+                for (int k = 0; k < 5; ++k) {
+                    char nm[32];
+                    std::snprintf(nm, sizeof(nm), "panoramaK%d", k);
+                    rgSetDouble(cam, nm, c.fisheyePolyK[k]);
+                }
+                rgSetDouble(cam, "panoramaCylUMin", c.cylUMin * r2d);
+                rgSetDouble(cam, "panoramaCylUMax", c.cylUMax * r2d);
+                rgSetDouble(cam, "panoramaCylVMin", c.cylVMin);
+                rgSetDouble(cam, "panoramaCylVMax", c.cylVMax);
+                rgSetDouble(cam, "panoramaCylRadius", c.cylRadius);
+                rgSetDouble(cam, "panoramaInterocular", c.interocular);
+                rgSetDouble(cam, "panoramaConvergence", c.convergence);
+                rgSetChoice(cam, "panoramaConvergenceMode", c.convergenceMode);
+                rgSetBool(cam, "panoramaPoleMerge", c.poleMerge);
+                rgSetDouble(cam, "panoramaPoleMergeFrom", c.poleMergeFrom * r2d);
+                rgSetDouble(cam, "panoramaPoleMergeTo", c.poleMergeTo * r2d);
+            } else {
+                rgSetChoice(cam, "projectionType", c.orthographic ? 1 : 0);
+            }
             if (c.fStop > 0.0) rgSetDouble(cam, "fStop", c.fStop);
             if (c.focusDistance > 0.0) rgSetDouble(cam, "focusDistance", c.focusDistance);
             // Cameras sit lower-left of the ReadGeo, packed in a grid.
