@@ -796,20 +796,32 @@ index 8e1eec6..d920b1c 100644
      // teardown is dangerous if there are other users
      ImageCache::destroy(sharedcache);
 diff --git a/OIIO/WriteOIIO.cpp b/OIIO/WriteOIIO.cpp
-index 801a9a4..50ca723 100644
+index 801a9a4..768da09 100644
 --- a/OIIO/WriteOIIO.cpp
 +++ b/OIIO/WriteOIIO.cpp
-@@ -229,6 +229,23 @@ enum EParamTileSize {
+@@ -24,6 +24,12 @@
+ 
+ #include <cfloat> // DBL_MAX
+ 
++#include <cstdint>
++#include <cstring>
++#include <fstream>
++#include <string>
++#include <vector>
++
+ #include "ofxsMacros.h"
+ 
+ #include "OIIOGlobal.h"
+@@ -229,6 +235,22 @@ enum EParamTileSize {
      eParamTileSize512
  };
  
 +#define kParamVR360 "writeVR360"
 +#define kParamVR360Label "Write VR / 360 Spherical Metadata"
 +#define kParamVR360Hint \
-+    "Write GPano spherical panorama metadata with each image: ProjectionType (equirectangular), "        \
-+    "UsePanoramaViewer, FullPano / CroppedArea pixel sizes, StereoMode and StitchingSoftware. EXR: "    \
-+    "header attributes; JPEG / TIFF: XMP (OIIO's XMP encoder; StereoMode is not in its table so it "   \
-+    "lands only as an EXR attribute); PNG: tEXt chunks."
++    "Write GPano spherical panorama metadata with each image: ProjectionType (equirectangular), "      \
++    "UsePanoramaViewer, FullPano / CroppedArea pixel sizes, StereoMode and StitchingSoftware. EXR: "  \
++    "header attributes; JPEG / TIFF: XMP packet (with StereoMode); PNG (via this writer): tEXt chunks."
 +#define kParamVRStereoMode "vrStereoMode"
 +#define kParamVRStereoModeLabel "Stereo Mode"
 +#define kParamVRStereoModeHint "Stereo packing of the panorama frames (GPano StereoMode)."
@@ -823,7 +835,7 @@ index 801a9a4..50ca723 100644
  #define kParamProcessAllLayers "processAllLayers"
  #define kParamProcessAllLayersLabel "All Layers"
  #define kParamProcessAllLayersHint "When checked, all layers will be written to the file"
-@@ -378,6 +395,10 @@ private:
+@@ -378,6 +400,10 @@ private:
      ChoiceParam* _views;
      std::list<string> _currentInputComponents;
      std::list<string> _availableViews;
@@ -834,7 +846,7 @@ index 801a9a4..50ca723 100644
  };
  
  WriteOIIOPlugin::WriteOIIOPlugin(OfxImageEffectHandle handle,
-@@ -395,6 +416,9 @@ WriteOIIOPlugin::WriteOIIOPlugin(OfxImageEffectHandle handle,
+@@ -395,6 +421,9 @@ WriteOIIOPlugin::WriteOIIOPlugin(OfxImageEffectHandle handle,
      , _views(NULL)
      , _currentInputComponents()
      , _availableViews()
@@ -844,7 +856,7 @@ index 801a9a4..50ca723 100644
  {
  
      _bitDepth = fetchChoiceParam(kParamBitDepth);
-@@ -420,6 +444,11 @@ WriteOIIOPlugin::WriteOIIOPlugin(OfxImageEffectHandle handle,
+@@ -420,6 +449,11 @@ WriteOIIOPlugin::WriteOIIOPlugin(OfxImageEffectHandle handle,
      string filename;
      _fileParam->getValue(filename);
      refreshParamsVisibility(filename);
@@ -856,7 +868,203 @@ index 801a9a4..50ca723 100644
      initOIIOThreads();
  }
  
-@@ -935,7 +964,7 @@ WriteOIIOPlugin::beginEncodeParts(void* user_data,
+@@ -861,6 +895,184 @@ WriteOIIOPlugin::refreshParamsVisibility(const string& filename)
+     }
+ }
+ 
++// ---- VR / 360 GPano XMP patching for JPEG / TIFF ---------------------------
++// OIIO's encode_xmp tag table lacks GPano:StereoMode, so the XMP OIIO writes
++// from spec attributes omits it. For JPEG (APP1 XMP) and TIFF (tag 700) the XMP
++// packet is replaced after OIIO closes the file with a complete GPano XMP.
++static std::string vrXmlEscape(const std::string& s)
++{
++    std::string o;
++    o.reserve(s.size());
++    for (std::size_t i = 0; i < s.size(); ++i) {
++        const char c = s[i];
++        if (c == '&') o += "&amp;";
++        else if (c == '<') o += "&lt;";
++        else if (c == '>') o += "&gt;";
++        else if (c == '"') o += "&quot;";
++        else o += c;
++    }
++    return o;
++}
++
++static std::string vrBuildGpanoXmp(const std::string& w, const std::string& h,
++                                   int vrStereo, const std::string& stitchingSoftware)
++{
++    const char* stereo = (vrStereo == 1) ? "top-bottom" : ((vrStereo == 2) ? "left-right" : "monoscopic");
++    std::string xml;
++    xml += "<?xpacket begin=\"\xEF\xBB\xBF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>";
++    xml += "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">";
++    xml += "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">";
++    xml += "<rdf:Description rdf:about=\"\" xmlns:GPano=\"http://ns.google.com/photos/1.0/panorama/\">";
++    xml += "<GPano:ProjectionType>equirectangular</GPano:ProjectionType>";
++    xml += "<GPano:UsePanoramaViewer>True</GPano:UsePanoramaViewer>";
++    xml += "<GPano:FullPanoWidthPixels>" + w + "</GPano:FullPanoWidthPixels>";
++    xml += "<GPano:FullPanoHeightPixels>" + h + "</GPano:FullPanoHeightPixels>";
++    xml += "<GPano:CroppedAreaImageWidthPixels>" + w + "</GPano:CroppedAreaImageWidthPixels>";
++    xml += "<GPano:CroppedAreaImageHeightPixels>" + h + "</GPano:CroppedAreaImageHeightPixels>";
++    xml += "<GPano:CroppedAreaLeftPixels>0</GPano:CroppedAreaLeftPixels>";
++    xml += "<GPano:CroppedAreaTopPixels>0</GPano:CroppedAreaTopPixels>";
++    xml += "<GPano:StereoMode>";
++    xml += stereo;
++    xml += "</GPano:StereoMode>";
++    if (!stitchingSoftware.empty()) {
++        xml += "<GPano:StitchingSoftware>" + vrXmlEscape(stitchingSoftware) + "</GPano:StitchingSoftware>";
++    }
++    xml += "</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>";
++    return xml;
++}
++
++static bool vrPatchJpegXmp(const std::string& path, const std::string& xml)
++{
++    std::ifstream in(path.c_str(), std::ios::binary);
++    if (!in) return false;
++    std::vector<unsigned char> d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
++    in.close();
++    if (d.size() < 4 || d[0] != 0xFF || d[1] != 0xD8) return false;
++    static const char kPrefix[] = "http://ns.adobe.com/xap/1.0/";
++    const std::size_t prefixLen = strlen(kPrefix) + 1;
++    const std::size_t newPayload = prefixLen + xml.size();
++    if (newPayload + 2 > 65533) return false;
++
++    std::vector<unsigned char> out;
++    out.reserve(d.size() + xml.size() + 64);
++    out.push_back(0xFF);
++    out.push_back(0xD8);
++    bool replaced = false;
++    std::size_t i = 2;
++    while (i + 1 < d.size()) {
++        if (d[i] != 0xFF) break;
++        std::size_t j = i + 1;
++        while (j < d.size() && d[j] == 0xFF) ++j;
++        if (j >= d.size()) break;
++        const unsigned char marker = d[j];
++        if (marker == 0xDA || marker == 0xD9) {
++            out.insert(out.end(), d.begin() + i, d.end());
++            i = d.size();
++            break;
++        }
++        if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) || marker == 0xD8) {
++            out.insert(out.end(), d.begin() + i, d.begin() + (j + 1));
++            i = j + 1;
++            continue;
++        }
++        if (j + 2 >= d.size()) break;
++        const std::size_t segLen = ((std::size_t)d[j + 1] << 8) | (std::size_t)d[j + 2];
++        if (segLen < 2 || j + 1 + segLen > d.size()) break;
++        const unsigned char* payload = &d[j + 3];
++        const std::size_t payloadLen = segLen - 2;
++        const bool isXmp = (marker == 0xE1) && payloadLen >= prefixLen &&
++                           memcmp(payload, kPrefix, prefixLen) == 0;
++        if (isXmp) {
++            if (!replaced) {
++                out.push_back(0xFF);
++                out.push_back(0xE1);
++                const std::size_t len = 2 + newPayload;
++                out.push_back((unsigned char)(len >> 8));
++                out.push_back((unsigned char)(len & 0xFF));
++                out.insert(out.end(), kPrefix, kPrefix + prefixLen);
++                out.insert(out.end(), xml.begin(), xml.end());
++                replaced = true;
++            }
++            // duplicate XMP segments are dropped
++        } else {
++            out.insert(out.end(), d.begin() + i, d.begin() + (j + 1 + segLen));
++        }
++        i = j + 1 + segLen;
++    }
++    if (!replaced) {
++        std::vector<unsigned char> ins;
++        ins.push_back(0xFF);
++        ins.push_back(0xE1);
++        const std::size_t len = 2 + newPayload;
++        ins.push_back((unsigned char)(len >> 8));
++        ins.push_back((unsigned char)(len & 0xFF));
++        ins.insert(ins.end(), kPrefix, kPrefix + prefixLen);
++        ins.insert(ins.end(), xml.begin(), xml.end());
++        out.insert(out.begin() + 2, ins.begin(), ins.end());
++    }
++    std::ofstream f(path.c_str(), std::ios::binary | std::ios::trunc);
++    if (!f) return false;
++    f.write((const char*)out.data(), (std::streamsize)out.size());
++    return (bool)f;
++}
++
++static bool vrPatchTiffXmp(const std::string& path, const std::string& xml)
++{
++    std::ifstream in(path.c_str(), std::ios::binary);
++    if (!in) return false;
++    std::vector<unsigned char> d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
++    in.close();
++    if (d.size() < 8) return false;
++    const bool little = (d[0] == 'I' && d[1] == 'I');
++    const bool big = (d[0] == 'M' && d[1] == 'M');
++    if (!little && !big) return false;
++    auto rd16 = [&](std::size_t o) -> uint32_t {
++        return little ? ((uint32_t)d[o] | ((uint32_t)d[o + 1] << 8))
++                      : (((uint32_t)d[o] << 8) | (uint32_t)d[o + 1]);
++    };
++    auto rd32 = [&](std::size_t o) -> uint32_t {
++        if (little) {
++            return (uint32_t)d[o] | ((uint32_t)d[o + 1] << 8) | ((uint32_t)d[o + 2] << 16) |
++                   ((uint32_t)d[o + 3] << 24);
++        }
++        return ((uint32_t)d[o] << 24) | ((uint32_t)d[o + 1] << 16) | ((uint32_t)d[o + 2] << 8) |
++               (uint32_t)d[o + 3];
++    };
++    auto wr32 = [&](std::vector<unsigned char>& v, std::size_t o, uint32_t val) {
++        if (little) {
++            v[o] = (unsigned char)(val & 0xFF);
++            v[o + 1] = (unsigned char)((val >> 8) & 0xFF);
++            v[o + 2] = (unsigned char)((val >> 16) & 0xFF);
++            v[o + 3] = (unsigned char)((val >> 24) & 0xFF);
++        } else {
++            v[o] = (unsigned char)((val >> 24) & 0xFF);
++            v[o + 1] = (unsigned char)((val >> 16) & 0xFF);
++            v[o + 2] = (unsigned char)((val >> 8) & 0xFF);
++            v[o + 3] = (unsigned char)(val & 0xFF);
++        }
++    };
++    if (rd16(2) != 42) return false;
++    const uint32_t ifd = rd32(4);
++    if ((std::size_t)ifd + 2 > d.size()) return false;
++    const uint32_t n = rd16(ifd);
++    for (uint32_t k = 0; k < n; ++k) {
++        const std::size_t e = (std::size_t)ifd + 2 + (std::size_t)k * 12;
++        if (e + 12 > d.size()) break;
++        if (rd16(e) == 700) {  // XMP packet tag
++            const uint32_t newOff = (uint32_t)d.size();
++            const uint32_t cnt = (uint32_t)xml.size();
++            d.insert(d.end(), xml.begin(), xml.end());
++            wr32(d, e + 4, cnt);
++            wr32(d, e + 8, newOff);
++            std::ofstream f(path.c_str(), std::ios::binary | std::ios::trunc);
++            if (!f) return false;
++            f.write((const char*)d.data(), (std::streamsize)d.size());
++            return (bool)f;
++        }
++    }
++    return false;
++}
++
+ struct WriteOIIOEncodePlanesData {
+ #if OIIO_PLUGIN_VERSION >= 22
+     ImageOutputPtr output;
+@@ -868,6 +1080,10 @@ struct WriteOIIOEncodePlanesData {
+     auto_ptr<ImageOutput> output;
+ #endif
+     vector<ImageSpec> specs;
++    // VR / 360: complete GPano XMP to patch into a JPEG / TIFF after OIIO written it
++    std::string filename;
++    std::string vrXmp;
++    int vrXmpFormat = 0;  // 0 none, 1 jpeg, 2 tiff
+ };
+ 
+ void*
+@@ -935,7 +1151,7 @@ WriteOIIOPlugin::beginEncodeParts(void* user_data,
          return;
      }
  
@@ -865,7 +1073,7 @@ index 801a9a4..50ca723 100644
      // size_t sizeOfChannel = 0;
      int bitsPerSample = 0;
      int finalBitDepth_i;
-@@ -1157,6 +1186,39 @@ WriteOIIOPlugin::beginEncodeParts(void* user_data,
+@@ -1157,6 +1373,47 @@ WriteOIIOPlugin::beginEncodeParts(void* user_data,
          spec.attribute("PixelAspectRatio", pixelAspectRatio);
      }
  
@@ -900,12 +1108,34 @@ index 801a9a4..50ca723 100644
 +        if (!stitchingSoftware.empty()) {
 +            spec.attribute("GPano:StitchingSoftware", stitchingSoftware);
 +        }
++        // JPEG / TIFF: OIIO's XMP encoder drops GPano:StereoMode (not in its
++        // table); patch the complete GPano XMP into the file after close().
++        const std::string fmtName = data->output->format_name();
++        data->filename = filename;
++        if (fmtName == "jpeg" || fmtName == "tiff") {
++            data->vrXmp = vrBuildGpanoXmp(w, h, vrStereo, stitchingSoftware);
++            data->vrXmpFormat = (fmtName == "jpeg") ? 1 : 2;
++        }
 +    }
 +
      if (data->output->supports("tiles")) {
          spec.x = bounds.x1;
          spec.y = bounds.y1;
-@@ -1762,6 +1824,51 @@ WriteOIIOPluginFactory::describeInContext(ImageEffectDescriptor& desc,
+@@ -1456,6 +1713,13 @@ WriteOIIOPlugin::endEncodeParts(void* user_data)
+     assert(user_data);
+     WriteOIIOEncodePlanesData* data = (WriteOIIOEncodePlanesData*)user_data;
+     data->output->close();
++    if (!data->vrXmp.empty()) {
++        if (data->vrXmpFormat == 1) {
++            vrPatchJpegXmp(data->filename, data->vrXmp);
++        } else if (data->vrXmpFormat == 2) {
++            vrPatchTiffXmp(data->filename, data->vrXmp);
++        }
++    }
+ }
+ 
+ bool
+@@ -1762,6 +2026,51 @@ WriteOIIOPluginFactory::describeInContext(ImageEffectDescriptor& desc,
              }
          }
      }
@@ -993,6 +1223,222 @@ index 5b1991f..fbc7ae5 100644
          } else if (_ocio->hasColorspace("sRGB (D60 sim.)")) {
              // out_srgbd60sim or "sRGB (D60 sim.)" in aces 1.0.0
              *colorspace = "sRGB (D60 sim.)";
+diff --git a/PNG/WritePNG.cpp b/PNG/WritePNG.cpp
+index 48fd675..5526ed6 100644
+--- a/PNG/WritePNG.cpp
++++ b/PNG/WritePNG.cpp
+@@ -24,6 +24,8 @@
+ 
+ #include <algorithm>
+ #include <cstdio> // fopen, fwrite...
++#include <cstring>
++#include <string>
+ #include <vector>
+ 
+ #include <png.h>
+@@ -102,6 +104,22 @@ enum PNGBitDepthEnum {
+ #define kWritePNGParamDitherLabel "Dithering"
+ #define kWritePNGParamDitherHint "When checked, conversion from float input buffers to 8-bit PNG will use a dithering algorithm to reduce quantization artifacts. This has no effect when writing to 16bit PNG"
+ 
++#define kWritePNGParamVR360 "writeVR360"
++#define kWritePNGParamVR360Label "Write VR / 360 Spherical Metadata"
++#define kWritePNGParamVR360Hint \
++    "Write GPano spherical panorama metadata in the PNG: GPano:* tEXt chunks plus an XMP iTXt packet "   \
++    "(XML:com.adobe.xmp) carrying the full GPano set (ProjectionType, UsePanoramaViewer, FullPano / "   \
++    "CroppedArea pixel sizes, StereoMode, StitchingSoftware)."
++#define kWritePNGParamVRStereoMode "vrStereoMode"
++#define kWritePNGParamVRStereoModeLabel "Stereo Mode"
++#define kWritePNGParamVRStereoModeHint "Stereo packing of the panorama frames (GPano StereoMode)."
++#define kWritePNGParamVRStereoModeOptionMono "Monoscopic", "Single view panorama", "monoscopic"
++#define kWritePNGParamVRStereoModeOptionTB "Top-Bottom", "Top half left eye, bottom half right eye", "top-bottom"
++#define kWritePNGParamVRStereoModeOptionLR "Side-by-Side", "Left half left eye, right half right eye", "left-right"
++#define kWritePNGParamVRStitchingSoftware "vrStitchingSoftware"
++#define kWritePNGParamVRStitchingSoftwareLabel "Stitching Software"
++#define kWritePNGParamVRStitchingSoftwareHint "GPano StitchingSoftware. Empty: attribute not written."
++
+ #define kParamLibraryInfo "libraryInfo"
+ #define kParamLibraryInfoLabel "libpng Info...", "Display information about the underlying library."
+ 
+@@ -414,6 +432,10 @@ private:
+     ChoiceParam* _bitdepth;
+     BooleanParam* _ditherEnabled;
+     const Color::Lut* _ditherLut;
++    // VR / 360 spherical metadata (GPano)
++    BooleanParam* _writeVR360;
++    ChoiceParam* _vrStereoMode;
++    StringParam* _vrStitchingSoftware;
+ };
+ 
+ WritePNGPlugin::WritePNGPlugin(OfxImageEffectHandle handle,
+@@ -424,12 +446,18 @@ WritePNGPlugin::WritePNGPlugin(OfxImageEffectHandle handle,
+     , _bitdepth(NULL)
+     , _ditherEnabled(NULL)
+     , _ditherLut(gLutManager->linearLut())
++    , _writeVR360(NULL)
++    , _vrStereoMode(NULL)
++    , _vrStitchingSoftware(NULL)
+ {
+     _compression = fetchChoiceParam(kWritePNGParamCompression);
+     _compressionLevel = fetchIntParam(kWritePNGParamCompressionLevel);
+     _bitdepth = fetchChoiceParam(kWritePNGParamBitDepth);
+     _ditherEnabled = fetchBooleanParam(kWritePNGParamDither);
+     assert(_compression && _compressionLevel && _bitdepth && _ditherEnabled);
++    _writeVR360 = fetchBooleanParam(kWritePNGParamVR360);
++    _vrStereoMode = fetchChoiceParam(kWritePNGParamVRStereoMode);
++    _vrStitchingSoftware = fetchStringParam(kWritePNGParamVRStitchingSoftware);
+ }
+ 
+ WritePNGPlugin::~WritePNGPlugin()
+@@ -580,6 +608,96 @@ WritePNGPlugin::write_info(png_structp& sp,
+     /*if (text.size())
+        png_set_text (sp, ip, &text[0], text.size());*/
+ 
++    // VR / 360 spherical metadata (GPano): GPano:* tEXt chunks plus an XMP iTXt
++    // packet (XML:com.adobe.xmp) carrying the same fields.
++    bool writeVR = false;
++    if (_writeVR360) {
++        _writeVR360->getValue(writeVR);
++    }
++    if (writeVR) {
++        int vrStereo = 0;
++        if (_vrStereoMode) {
++            _vrStereoMode->getValue(vrStereo);
++        }
++        std::string stitching;
++        if (_vrStitchingSoftware) {
++            _vrStitchingSoftware->getValue(stitching);
++        }
++        std::string stitchingEsc;
++        for (std::size_t i = 0; i < stitching.size(); ++i) {
++            const char c = stitching[i];
++            if (c == '&') stitchingEsc += "&amp;";
++            else if (c == '<') stitchingEsc += "&lt;";
++            else if (c == '>') stitchingEsc += "&gt;";
++            else if (c == '"') stitchingEsc += "&quot;";
++            else stitchingEsc += c;
++        }
++        const std::string stereoStr = (vrStereo == 1) ? "top-bottom" : ((vrStereo == 2) ? "left-right" : "monoscopic");
++        const std::string wStr = std::to_string(width);
++        const std::string hStr = std::to_string(height);
++        struct VrKv { const char* k; std::string v; };
++        std::vector<VrKv> kv;
++        kv.push_back(VrKv{ "GPano:ProjectionType", "equirectangular" });
++        kv.push_back(VrKv{ "GPano:UsePanoramaViewer", "True" });
++        kv.push_back(VrKv{ "GPano:FullPanoWidthPixels", wStr });
++        kv.push_back(VrKv{ "GPano:FullPanoHeightPixels", hStr });
++        kv.push_back(VrKv{ "GPano:CroppedAreaImageWidthPixels", wStr });
++        kv.push_back(VrKv{ "GPano:CroppedAreaImageHeightPixels", hStr });
++        kv.push_back(VrKv{ "GPano:CroppedAreaLeftPixels", "0" });
++        kv.push_back(VrKv{ "GPano:CroppedAreaTopPixels", "0" });
++        kv.push_back(VrKv{ "GPano:StereoMode", stereoStr });
++        if (!stitching.empty()) {
++            kv.push_back(VrKv{ "GPano:StitchingSoftware", stitching });
++        }
++
++        std::string xml;
++        xml += "<?xpacket begin=\"\xEF\xBB\xBF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>";
++        xml += "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">";
++        xml += "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">";
++        xml += "<rdf:Description rdf:about=\"\" xmlns:GPano=\"http://ns.google.com/photos/1.0/panorama/\">";
++        xml += "<GPano:ProjectionType>equirectangular</GPano:ProjectionType>";
++        xml += "<GPano:UsePanoramaViewer>True</GPano:UsePanoramaViewer>";
++        xml += "<GPano:FullPanoWidthPixels>" + wStr + "</GPano:FullPanoWidthPixels>";
++        xml += "<GPano:FullPanoHeightPixels>" + hStr + "</GPano:FullPanoHeightPixels>";
++        xml += "<GPano:CroppedAreaImageWidthPixels>" + wStr + "</GPano:CroppedAreaImageWidthPixels>";
++        xml += "<GPano:CroppedAreaImageHeightPixels>" + hStr + "</GPano:CroppedAreaImageHeightPixels>";
++        xml += "<GPano:CroppedAreaLeftPixels>0</GPano:CroppedAreaLeftPixels>";
++        xml += "<GPano:CroppedAreaTopPixels>0</GPano:CroppedAreaTopPixels>";
++        xml += "<GPano:StereoMode>" + stereoStr + "</GPano:StereoMode>";
++        if (!stitchingEsc.empty()) {
++            xml += "<GPano:StitchingSoftware>" + stitchingEsc + "</GPano:StitchingSoftware>";
++        }
++        xml += "</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>";
++
++        std::vector<png_text> texts;
++        for (std::size_t i = 0; i < kv.size(); ++i) {
++            png_text t;
++            std::memset(&t, 0, sizeof(t));
++            t.compression = PNG_TEXT_COMPRESSION_NONE;
++            t.key = const_cast<char*>(kv[i].k);
++            t.text = const_cast<char*>(kv[i].v.c_str());
++            t.text_length = kv[i].v.size();
++            texts.push_back(t);
++        }
++#ifdef PNG_iTXt_SUPPORTED
++        {
++            png_text tx;
++            std::memset(&tx, 0, sizeof(tx));
++            tx.compression = PNG_ITXT_COMPRESSION_NONE;
++            tx.key = const_cast<char*>("XML:com.adobe.xmp");
++            tx.text = const_cast<char*>(xml.c_str());
++            tx.text_length = xml.size();
++            tx.itxt_length = xml.size();
++            tx.lang = const_cast<char*>("");
++            tx.lang_key = const_cast<char*>("");
++            texts.push_back(tx);
++        }
++#endif
++        if (!texts.empty()) {
++            png_set_text(sp, ip, &texts[0], (int)texts.size());
++        }
++    }
++
+     png_write_info(sp, ip);
+     png_set_packing(sp); // Pack 1, 2, 4 bit into bytes
+ }
+@@ -976,6 +1094,52 @@ WritePNGPluginFactory::describeInContext(ImageEffectDescriptor& desc,
+         }
+     }
+ 
++    /////////// VR / 360 group (GPano spherical panorama metadata)
++    {
++        GroupParamDescriptor* group = desc.defineGroupParam("vr360");
++        group->setLabel("VR / 360");
++        group->setOpen(false);
++        if (page) {
++            page->addChild(*group);
++        }
++        {
++            BooleanParamDescriptor* param = desc.defineBooleanParam(kWritePNGParamVR360);
++            param->setLabel(kWritePNGParamVR360Label);
++            param->setHint(kWritePNGParamVR360Hint);
++            param->setDefault(false);
++            param->setAnimates(false);
++            param->setParent(*group);
++            if (page) {
++                page->addChild(*param);
++            }
++        }
++        {
++            ChoiceParamDescriptor* param = desc.defineChoiceParam(kWritePNGParamVRStereoMode);
++            param->setLabel(kWritePNGParamVRStereoModeLabel);
++            param->setHint(kWritePNGParamVRStereoModeHint);
++            param->appendOption(kWritePNGParamVRStereoModeOptionMono);
++            param->appendOption(kWritePNGParamVRStereoModeOptionTB);
++            param->appendOption(kWritePNGParamVRStereoModeOptionLR);
++            param->setDefault(0);
++            param->setAnimates(false);
++            param->setParent(*group);
++            if (page) {
++                page->addChild(*param);
++            }
++        }
++        {
++            StringParamDescriptor* param = desc.defineStringParam(kWritePNGParamVRStitchingSoftware);
++            param->setLabel(kWritePNGParamVRStitchingSoftwareLabel);
++            param->setHint(kWritePNGParamVRStitchingSoftwareHint);
++            param->setDefault("Natron");
++            param->setAnimates(false);
++            param->setParent(*group);
++            if (page) {
++                page->addChild(*param);
++            }
++        }
++    }
++
+     {
+         PushButtonParamDescriptor* param = desc.definePushButtonParam(kParamLibraryInfo);
+         param->setLabelAndHint(kParamLibraryInfoLabel);
 diff --git a/cmake/Modules/FindOpenImageIO.cmake b/cmake/Modules/FindOpenImageIO.cmake
 index 4d4a7ee..760b9a6 100644
 --- a/cmake/Modules/FindOpenImageIO.cmake
