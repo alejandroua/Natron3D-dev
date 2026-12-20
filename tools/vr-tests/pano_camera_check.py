@@ -80,11 +80,12 @@ cyc.connectInput(2, cam)
 
 
 def park(node):
-    # 1000 units straight behind the camera: sub-pixel / outside the finite
-    # projection ranges, so the marker never shows in an assertion window.
+    # 50000 units straight behind the camera: beyond the 10000 far clip and
+    # sub-sub-pixel, so the marker never shows in an assertion window (not even
+    # as a single-pixel seam / mirrorball-rim hit).
     setp(node, "translateX", CAM[0])
     setp(node, "translateY", CAM[1])
-    setp(node, "translateZ", CAM[2] + 1000.0)
+    setp(node, "translateZ", CAM[2] + 50000.0)
 
 
 def place_dir(node, dx, dy, dz, dist=DIST):
@@ -117,6 +118,12 @@ def reset_cam():
     setp(cam, "panoramaCylUMax", 180.0)
     setp(cam, "panoramaCylVMin", -1.0)
     setp(cam, "panoramaCylVMax", 1.0)
+    setp(cam, "panoramaStereoEye", 0)
+    setp(cam, "panoramaInterocular", 0.065)
+    setp(cam, "panoramaConvergence", 1.95)
+    setp(cam, "panoramaPoleMerge", False)
+    setp(cam, "panoramaPoleMergeFrom", 60.0)
+    setp(cam, "panoramaPoleMergeTo", 75.0)
     setp(cam, "hAperture", 24.576)
     setp(cam, "vAperture", 18.672)
     setp(cam, "sensorFit", 0)
@@ -239,6 +246,23 @@ place(right, 22.5, 0)    # -> u=0.75, v=0.25
 place(up, 0, 30)         # -> u=0.5, v=(tan30+0.5)/2 = 0.5387
 park(extra)
 render("central_cylindrical")
+
+# --- Spherical stereo: marker 10 units ahead (d = DIST), interocular 0.5 ---
+# u(eye) = 0.5 -/+ (inter/2)*(1/convergence - 1/dist)/(2*pi)  (+ for left eye)
+reset_cam()
+place(front, 0, 0)
+park(right)
+park(up)
+park(extra)
+setp(cam, "panoramaInterocular", 0.5)
+setp(cam, "panoramaConvergence", 1000.0)
+setp(cam, "panoramaStereoEye", 1)        # left eye, ~parallel -> u = 0.5039
+render("stereo_left_far")
+setp(cam, "panoramaStereoEye", 2)        # right eye, ~parallel -> u = 0.4961
+render("stereo_right_far")
+setp(cam, "panoramaConvergence", 10.0)
+setp(cam, "panoramaStereoEye", 1)        # converged at the marker distance -> centre
+render("stereo_left_converged")
 
 log("DONE_OK")
 sys.stdout.flush()

@@ -80,6 +80,14 @@ def poly_uv(az_deg, elev_deg, coeffs, sensor_w, sensor_h):
     return (0.5, 0.5 + r / dim)
 
 
+def stereo_u(interocular, convergence, left, dist=DIST):
+    # Spherical stereo for an equirect marker straight ahead at distance dist:
+    # left eye ray angle alpha = (inter/2)*(1/convergence - 1/dist) in the local
+    # panorama frame; equirect u = 0.5 - alpha/(2*pi) (right eye: mirrored).
+    alpha = 0.5 * interocular * (1.0 / convergence - 1.0 / dist)
+    return 0.5 - alpha / (2.0 * math.pi) if left else 0.5 + alpha / (2.0 * math.pi)
+
+
 def mirrorball_val():
     return 0.5 * (1.0 + 1.0 / math.sqrt(2.0))
 
@@ -161,6 +169,15 @@ CASES = {
     ],
 }
 
+# Spherical stereo is a Natron Camera3D knob set (Blender drives it from scene
+# multiview + camera stereo data); the Blender cross-check skips these with
+# --no-stereo.
+STEREO_CASES = {
+    "pano_stereo_left_far": [(stereo_u(0.5, 1000.0, True), 0.5)],
+    "pano_stereo_right_far": [(stereo_u(0.5, 1000.0, False), 0.5)],
+    "pano_stereo_left_converged": [(stereo_u(0.5, 10.0, True), 0.5)],
+}
+
 
 def read_pfm(path):
     with open(path, "rb") as f:
@@ -208,9 +225,14 @@ def blobs_in_data_window(path):
 
 
 def main():
-    out_dir = sys.argv[1] if len(sys.argv) > 1 else "."
+    no_stereo = "--no-stereo" in sys.argv
+    pos = [a for a in sys.argv[1:] if not a.startswith("--")]
+    out_dir = pos[0] if pos else "."
+    cases = dict(CASES)
+    if not no_stereo:
+        cases.update(STEREO_CASES)
     fail = 0
-    for name, expected in CASES.items():
+    for name, expected in cases.items():
         path = os.path.join(out_dir, name + ".pfm")
         if not os.path.isfile(path):
             print("  FAIL %s: missing %s" % (name, path))

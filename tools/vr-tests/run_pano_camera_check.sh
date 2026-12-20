@@ -2,10 +2,12 @@
 # Panoramic (VR) camera check: Camera3D Projection=Panoramic -> CyclesRender.
 # Usage (MSYS2 shell):
 #   tools/vr-tests/run_pano_camera_check.sh <path to NatronRenderer[.exe]>
-# Needs oiiotool and python on PATH (same as run_vr_check.sh). Renders 12
-# marker-sphere cases at 512x256 via pano_camera_check.py, converts each EXR to
-# PFM with oiiotool, then asserts the marker centroids against the Cycles
-# projection formulas with pano_camera_analyze.py.
+# Needs oiiotool and python on PATH (same as run_vr_check.sh). Renders 15
+# marker-sphere cases (12 projection cases + 3 spherical-stereo cases) at
+# 512x256 via pano_camera_check.py, converts each EXR to PFM with oiiotool,
+# then asserts the marker centroids against the Cycles projection formulas
+# with pano_camera_analyze.py. The 12 projection cases are also rendered in
+# Blender by run_blender_pano_crosscheck.sh as an end-to-end parity reference.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RENDERER="${1:?path to NatronRenderer}"
