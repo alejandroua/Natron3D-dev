@@ -88,18 +88,28 @@ def stereo_u(interocular, convergence, left, dist=DIST):
     return 0.5 - alpha / (2.0 * math.pi) if left else 0.5 + alpha / (2.0 * math.pi)
 
 
+def stereo_parallel_u(interocular, left, dist=DIST):
+    # Parallel convergence (Cycles convergence_distance = FLT_MAX): ray
+    # direction untouched, original eye offset only: alpha = atan((inter/2)/dist).
+    alpha = math.atan2(0.5 * interocular, dist)
+    return 0.5 + alpha / (2.0 * math.pi) if left else 0.5 - alpha / (2.0 * math.pi)
+
+
 def mirrorball_val():
     return 0.5 * (1.0 + 1.0 / math.sqrt(2.0))
 
 
 def central_cyl_uv(az_deg, elev_deg, u_min=-180.0, u_max=180.0,
-                   v_min=-1.0, v_max=1.0):
+                   v_min=-1.0, v_max=1.0, radius=1.0):
     # kernel: theta = mix(-u_min, -u_max, u), z = mix(v_min, v_max, v);
     # theta = atan2(local.y, local.x) = -az; z = tan(elev) (dir = (cos,sin,z)).
+    # Blender's central_cylindrical_radius divides the V range (v_min/radius).
     theta = math.radians(-az_deg)
     u = (theta - (-math.radians(u_min))) / (-math.radians(u_max) + math.radians(u_min))
     z = math.tan(math.radians(elev_deg))
-    v = (z - v_min) / (v_max - v_min)
+    vmin = v_min / radius
+    vmax = v_max / radius
+    v = (z - vmin) / (vmax - vmin)
     return (u, v)
 
 
@@ -167,6 +177,11 @@ CASES = {
         central_cyl_uv(22.5, 0, -45, 45, -0.5, 1.5),
         central_cyl_uv(0, 30, -45, 45, -0.5, 1.5),
     ],
+    "pano_central_cylindrical_radius": [
+        central_cyl_uv(0, 0, -45, 45, -0.5, 1.5, 2.0),
+        central_cyl_uv(22.5, 0, -45, 45, -0.5, 1.5, 2.0),
+        central_cyl_uv(0, 30, -45, 45, -0.5, 1.5, 2.0),
+    ],
 }
 
 # Spherical stereo is a Natron Camera3D knob set (Blender drives it from scene
@@ -176,6 +191,7 @@ STEREO_CASES = {
     "pano_stereo_left_far": [(stereo_u(0.5, 1000.0, True), 0.5)],
     "pano_stereo_right_far": [(stereo_u(0.5, 1000.0, False), 0.5)],
     "pano_stereo_left_converged": [(stereo_u(0.5, 10.0, True), 0.5)],
+    "pano_stereo_left_parallel": [(stereo_parallel_u(0.5, True), 0.5)],
 }
 
 

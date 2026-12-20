@@ -118,9 +118,11 @@ def reset_cam():
     setp(cam, "panoramaCylUMax", 180.0)
     setp(cam, "panoramaCylVMin", -1.0)
     setp(cam, "panoramaCylVMax", 1.0)
+    setp(cam, "panoramaCylRadius", 1.0)
     setp(cam, "panoramaStereoEye", 0)
     setp(cam, "panoramaInterocular", 0.065)
     setp(cam, "panoramaConvergence", 1.95)
+    setp(cam, "panoramaConvergenceMode", 0)
     setp(cam, "panoramaPoleMerge", False)
     setp(cam, "panoramaPoleMergeFrom", 60.0)
     setp(cam, "panoramaPoleMergeTo", 75.0)
@@ -247,6 +249,21 @@ place(up, 0, 30)         # -> u=0.5, v=(tan30+0.5)/2 = 0.5387
 park(extra)
 render("central_cylindrical")
 
+# --- Central cylindrical with Radius 2: the Cycles V range is V Min/Max / radius
+#     ([-0.25, 0.75]) -> elev 30 (z = tan30) lands at v = z + 0.25 = 0.8274
+reset_cam()
+setp(cam, "panoramaType", 6)
+setp(cam, "panoramaCylUMin", -45.0)
+setp(cam, "panoramaCylUMax", 45.0)
+setp(cam, "panoramaCylVMin", -0.5)
+setp(cam, "panoramaCylVMax", 1.5)
+setp(cam, "panoramaCylRadius", 2.0)
+place(front, 0, 0)
+place(right, 22.5, 0)
+place(up, 0, 30)
+park(extra)
+render("central_cylindrical_radius")
+
 # --- Spherical stereo: marker 10 units ahead (d = DIST), interocular 0.5 ---
 # u(eye) = 0.5 -/+ (inter/2)*(1/convergence - 1/dist)/(2*pi)  (+ for left eye)
 reset_cam()
@@ -263,6 +280,8 @@ render("stereo_right_far")
 setp(cam, "panoramaConvergence", 10.0)
 setp(cam, "panoramaStereoEye", 1)        # converged at the marker distance -> centre
 render("stereo_left_converged")
+setp(cam, "panoramaConvergenceMode", 1)  # Parallel: no convergence -> same as ~parallel
+render("stereo_left_parallel")
 
 log("DONE_OK")
 sys.stdout.flush()

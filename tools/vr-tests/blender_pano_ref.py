@@ -227,5 +227,19 @@ place(up, 0, 30)
 park(extra)
 render("central_cylindrical")
 
+# 11) Central cylindrical with Radius 2 (Cycles V range = V Min/Max / radius)
+reset_cam()
+cam_data.panorama_type = 'CENTRAL_CYLINDRICAL'
+cam_data.central_cylindrical_range_u_min = math.radians(-45.0)
+cam_data.central_cylindrical_range_u_max = math.radians(45.0)
+cam_data.central_cylindrical_range_v_min = -0.5
+cam_data.central_cylindrical_range_v_max = 1.5
+cam_data.central_cylindrical_radius = 2.0
+place(front, 0, 0)
+place(right, 22.5, 0)
+place(up, 0, 30)
+park(extra)
+render("central_cylindrical_radius")
+
 print("BPANO DONE_OK")
 sys.stdout.flush()
