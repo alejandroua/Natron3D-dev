@@ -1258,6 +1258,27 @@ DONE (helper `usdhelper_native 0.29.0` + Cycles `MatXProcNode` + engine).
   `UNI RESULT DONE_OK` / `PROC RESULT DONE_OK`. Helper threads identity 9/9;
   all USD suites + `07-verify` green.
 
+### Panoramic (VR) camera import (2026-12-20)
+
+`Import Cameras` (native helper `collectCamera` -> `listUsdSceneObjectsViaHelper`
+-> `ReadGeo::importUsdSceneObjects`) maps custom `cycles:*` attributes on a
+`UsdGeomCamera` prim onto the Camera3D panoramic camera. Read only when
+`cycles:panorama_type` is present (token/string: equirectangular /
+equiangular_cubemap_face / mirrorball / fisheye_equidistant / fisheye_equisolid /
+fisheye_lens_polynomial / central_cylindrical — case/separator-insensitive — or
+int 0..6 = Camera3D panoramaType index); the imported camera then gets
+`projectionType = panoramic` and: `cycles:fisheye_fov` (rad),
+`cycles:fisheye_lens` (mm), `cycles:latitude_min/max`,
+`cycles:longitude_min/max` (rad), `cycles:fisheye_polynomial_k0..k4`,
+`cycles:central_cylindrical_range_u/v_min/max` (rad / raw),
+`cycles:central_cylindrical_radius`, `cycles:interocular_distance`,
+`cycles:convergence_distance`, `cycles:convergence_mode` (token "parallel" or
+int 1), `cycles:use_pole_merge` (bool), `cycles:pole_merge_angle_from/to` (rad).
+Angles convert to the Camera3D degree knobs. Without the attribute a prim stays
+perspective/orthographic as before. Fixture `usd_camera_lights.usda` PanoCam +
+`usd_camlight_test.py` DONE_OK (rebuild the native helper with
+`tools/usdhelper/native/build-msvc.ps1`).
+
 ### Verification harness
 
 

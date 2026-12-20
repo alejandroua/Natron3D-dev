@@ -2,7 +2,10 @@
 
 **Status 2026-11-07: Parts 1, 2, 3, 5a, 5b DONE** — the VR group + icon, the Viewer VR
 node + pane (through the viewer-parity pass `ccdde305a`), and the six VR tool nodes
-(see "Part 2/3 — VR tools, DELIVERED" below). Remaining: Part 4a/4b (writer metadata).
+(see "Part 2/3 — VR tools, DELIVERED" below). **Parts 4a + 4b (writer spherical
+metadata) DONE 2026-12-20** (openfx-io patch; `tools/vr-tests/run_vr_meta_check.sh`),
+and Camera3D gained a Cycles panoramic camera (Projection = Panoramic, Blender-parity
+models + spherical stereo) — see Part 4 notes below and `Engine/Dev/TODO.md`.
 
 User request (workspace session 2026-11-06): a CaraVR-inspired VR/360 feature family —
 a dedicated VR viewport, a set of VR effect nodes, spherical metadata on output. Ordered
@@ -207,6 +210,18 @@ ffmpeg 8.1.2; document both outcomes in this file.
 state to the user's own fork `alejandroua/openfx-io` and re-point `sync-env.ps1`
 (OPENFX_IO_REF → the fork ref), same remote pattern as the Natron fork itself.
 
+**Delivered 2026-12-20 (spike outcome):** native `AVSphericalMapping` side data on the
+video stream's `codecpar->coded_side_data` (plus `AVStereo3D` for Top-Bottom /
+Side-by-Side) is the chosen route — mp4 writes `sv3d` + `st3d` (movenc requires
+`strict_std_compliance <= FF_COMPLIANCE_UNOFFICIAL`, set when enabled) and mov writes
+`vexu`; ffprobe reports side data `Spherical Mapping` (`projection=equirectangular`) +
+`Stereo 3D`. The GSpherical XMP is additionally set as the `"xmp"` metadata key (MOV
+writes it as the `XMP_` udta atom; MP4's iTunes-style meta drops unknown keys, and the
+mp4 native sv3d box is the standard there). Knobs live in a collapsed "VR / 360" group:
+`writeVR360`, `vrProjectionType` (single equirectangular option), `vrStereoMode`
+(Monoscopic / Top-Bottom / Side-by-Side), `vrStitched`, `vrStitchingSoftware`.
+`tools/vr-tests/run_vr_meta_check.sh` asserts on/off for mp4 + mov + exr.
+
 ## Part 4b — WriteOIIO spherical metadata (stills/sequences)
 
 **Where:** `openfx-io/OIIO/WriteOIIO.cpp` (same VR page pattern; the built-in Write
@@ -223,6 +238,20 @@ surfaces both pages when the extension is video vs stills).
 side data present, GPano/GSpherical keys correct; negative case (page off → no side
 data). (4b) EXR → `oiiotool --printinfo` attribute assert per frame; TIFF/JPEG → XMP
 grep (oiiotool --printinfo / exiftool if present).
+
+**Delivered 2026-12-20 (spike outcome):** OIIO 3.1.15 writes XMP from plain spec
+attributes. Setting `GPano:*` attributes emits them via `encode_xmp` into XMP for
+JPEG (APP1) and TIFF (tag 700), as `tEXt` chunks for PNG (no XMP iTXt in this OIIO
+build), and as plain header attributes for EXR; a standalone `xmp` spec attribute is
+ignored by the JPEG/TIFF writers. OIIO's XMP tag table omits `GPano:StereoMode`, so
+StereoMode lands in EXR/PNG only (JPEG/TIFF omit it).
+Knobs on WriteOIIO ("VR / 360" group): `writeVR360`, `vrStereoMode` (Monoscopic /
+Top-Bottom / Side-by-Side), `vrStitchingSoftware` (default "Natron"); writes
+ProjectionType, UsePanoramaViewer, FullPanoWidthPixels/HeightPixels = image size,
+CroppedArea{Left,Top}=0 + Image{Width,Height}, StereoMode, StitchingSoftware. Note:
+the built-in Write node's default writer for .png is the separate WritePNG plugin —
+select WriteOIIO with the Encoder knob for PNG GPano. `tools/vr-tests/run_vr_meta_check.sh`
+covers EXR / JPEG / PNG / TIFF + negative control.
 
 ## Docs + workflow
 
