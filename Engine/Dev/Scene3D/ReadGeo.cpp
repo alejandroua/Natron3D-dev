@@ -4153,6 +4153,26 @@ ReadGeo::loadSceneGeo(const std::string& path, const std::function<bool(double)>
         return;
     }
 
+    // Pure-instancer scenes (USD PointInstancer with no mesh entries): the
+    // merged build below flattens every instance into one giant mesh (the
+    // city scene: 40k instances -> 80.36M verts / 24.38M faces, ~2.5 GB in
+    // ReadGeo plus a much larger Cycles conversion, which is what makes
+    // clip.ntp hold ~18 GB per GUI and stalls/OOMs when two instances run).
+    // Every consumer already draws these files natively from the instancer
+    // (8 prototype meshes + 40k transforms), so heavy instancer-only static
+    // files switch to the hierarchy (multi-emit) path instead of building
+    // the flatten. Small instancer scenes (<1024 instances) keep the classic
+    // single-mesh output; sequences keep the per-frame single-mesh pipeline.
+    if (_imp->meshEntries.empty() && instancerCount > 0 &&
+        !_imp->seq.isSequence && instanceTotal >= 1024) {
+        if (KnobBoolPtr single = _imp->outputSingleMesh.lock()) {
+            single->setValue(false);   // knobChanged is muted by isLoading
+        }
+        applyModeVisibility();
+        finishArchiveGeo(path);
+        return;
+    }
+
     // Gate for the cancellable merged build. File size is not a predictor
     // (classroom is 21 MB with 0.6M faces; the Pavillon is 10 MB with 45.7M
     // faces), so decide from the parsed mesh payload after the cheap parse.
