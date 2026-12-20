@@ -157,6 +157,8 @@ struct CyclesPassPrepared
     // (default) for perspective/orthographic cameras or when no provider was
     // resolved.
     CameraPanorama camPanorama;
+    // CameraProvider::getCameraSensorFit: 0 independent/auto, 1 horizontal, 2 vertical.
+    int    camSensorFit = 0;
     bool   cameraResolved = false;
 
     // CyclesRenderPass node found while walking input 1 (if any). Callers that

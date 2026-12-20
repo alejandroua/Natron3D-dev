@@ -3164,7 +3164,8 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
                                      const std::set<std::string>* holdoutObjects,
                                      double lensShiftX, double lensShiftY,
                                      double nearClip, double farClip,
-                                     const CameraPanorama* panorama)
+                                     const CameraPanorama* panorama,
+                                     int sensorFit)
 {
     if (!_impl->initialized) return;
 
@@ -3639,12 +3640,27 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
         // local -Y and image up to local +Z — unlike the perspective camera
         // (+Z forward, +X right, +Y up). Build the matching camera-to-world
         // matrix: local +X -> forward, local +Y -> -right, local +Z -> up.
+        // Mirror ball is special-cased like Blender's blender_camera_matrix:
+        // its kernel looks along local -Y, so the frame is local +X -> right,
+        // local +Y -> back, local +Z -> up.
         const bool pano = (panorama != nullptr && panorama->enabled);
+        const int panoType = pano ? std::max(0, std::min(6, panorama->type)) : 0;
+        const bool panoMirrorball = pano && panoType == CameraPanorama::eTypeMirrorball;
+        // Equisolid and lens polynomial read sensorwidth/sensorheight as the
+        // pixel-plane extent (mm, matching fisheye_lens) — see below.
+        const bool panoFisheyeSensor = pano && (panoType == CameraPanorama::eTypeFisheyeEquisolid ||
+                                                panoType == CameraPanorama::eTypeFisheyeLensPolynomial);
         ccl::Transform panoramaTfm;
         if (pano) {
-            panoramaTfm.x = ccl::make_float4(-r20, -r00, r10, (float)camTX);
-            panoramaTfm.y = ccl::make_float4(-r21, -r01, r11, (float)camTY);
-            panoramaTfm.z = ccl::make_float4(-r22, -r02, r12, (float)camTZ);
+            if (panoMirrorball) {
+                panoramaTfm.x = ccl::make_float4(r00, r20, r10, (float)camTX);
+                panoramaTfm.y = ccl::make_float4(r01, r21, r11, (float)camTY);
+                panoramaTfm.z = ccl::make_float4(r02, r22, r12, (float)camTZ);
+            } else {
+                panoramaTfm.x = ccl::make_float4(-r20, -r00, r10, (float)camTX);
+                panoramaTfm.y = ccl::make_float4(-r21, -r01, r11, (float)camTY);
+                panoramaTfm.z = ccl::make_float4(-r22, -r02, r12, (float)camTZ);
+            }
         }
 
         // Applied to BOTH scene->camera and scene->dicing_camera: Cycles dices
@@ -3663,8 +3679,7 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
                 //   Kernel: 0 equirect, 1 equidistant, 2 equisolid, 3 mirrorball,
                 //           4 polynomial, 5 equiangular cubemap, 6 central cylindrical
                 static const int kPanoTypeMap[7] = { 0, 5, 3, 1, 2, 4, 6 };
-                const int uiType = std::max(0, std::min(6, panorama->type));
-                cam->set_panorama_type((ccl::PanoramaType)kPanoTypeMap[uiType]);
+                cam->set_panorama_type((ccl::PanoramaType)kPanoTypeMap[panoType]);
                 cam->set_fisheye_fov((float)panorama->fov);
                 cam->set_fisheye_lens((float)panorama->lens);
                 cam->set_latitude_min((float)panorama->latitudeMin);
@@ -3719,10 +3734,42 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
                 cam->viewplane.top    =  1.0f + cy;
             }
 
-            // Sensor metadata (in METERS — Cycles defaults are 0.036 / 0.024 for FF35).
-            // Not used in projection math; exposed to OSL/shader Camera Data nodes.
-            cam->set_sensorwidth((float)hAperture * 0.001f);
-            cam->set_sensorheight((float)vAperture * 0.001f);
+            // Sensor metadata. Perspective: in METERS (Cycles defaults are
+            // 0.036 / 0.024 for FF35; not used in projection math, exposed to
+            // OSL/shader Camera Data nodes). Equisolid / lens-polynomial
+            // panorama: the kernel uses sensorwidth/sensorheight as the
+            // pixel-plane extent in MM (same unit as fisheye_lens), so mirror
+            // Blender's blender_camera_sync — fit the sensor to the render
+            // aspect per Sensor Fit (auto/independent: horizontal on landscape,
+            // taking the H aperture as the fit sensor size).
+            if (panoFisheyeSensor) {
+                const double fitX = (double)_impl->width;
+                const double fitY = (double)_impl->height;
+                bool horizontalFit;
+                double sensorSize;
+                if (sensorFit == 1) {            // Horizontal
+                    horizontalFit = true;
+                    sensorSize = hAperture;
+                } else if (sensorFit == 2) {     // Vertical
+                    horizontalFit = false;
+                    sensorSize = vAperture;
+                } else {                          // Auto / Independent
+                    horizontalFit = (fitX > fitY);
+                    sensorSize = hAperture;
+                }
+                if (fitX > 0.0 && fitY > 0.0) {
+                    if (horizontalFit) {
+                        cam->set_sensorwidth((float)sensorSize);
+                        cam->set_sensorheight((float)(sensorSize * fitY / fitX));
+                    } else {
+                        cam->set_sensorwidth((float)(sensorSize * fitX / fitY));
+                        cam->set_sensorheight((float)sensorSize);
+                    }
+                }
+            } else {
+                cam->set_sensorwidth((float)hAperture * 0.001f);
+                cam->set_sensorheight((float)vAperture * 0.001f);
+            }
 
             cam->set_full_width(_impl->width);
             cam->set_full_height(_impl->height);
@@ -6016,14 +6063,15 @@ CyclesRenderer::renderToBufferWithCamera(const SceneGraph& sg,
                                           float deepAlphaMergeThreshold,
                                           double lensShiftX, double lensShiftY,
                                           double nearClip, double farClip,
-                                          const CameraPanorama* panorama)
+                                          const CameraPanorama* panorama,
+                                          int sensorFit)
 {
     initialize(width, height, samples);
     syncSceneWithCamera(sg, camTX, camTY, camTZ, camRX, camRY, camRZ,
                         focalLength, hAperture, vAperture, time,
                         std::vector<std::string>(), nullptr, nullptr, nullptr, nullptr,
                         nullptr, nullptr, nullptr, lensShiftX, lensShiftY,
-                        nearClip, farClip, panorama);
+                        nearClip, farClip, panorama, sensorFit);
 
     // Deep output: enable the film-side kernel feature and install the deep
     // driver BEFORE the render starts — PathTrace::render() syncs the deep
@@ -6125,7 +6173,8 @@ CyclesRenderer::renderToBufferWithCameraMultiPass(const SceneGraph& sg,
                                                    float deepAlphaMergeThreshold,
                                                    double lensShiftX, double lensShiftY,
                                                    double nearClip, double farClip,
-                                                   const CameraPanorama* panorama)
+                                                   const CameraPanorama* panorama,
+                                                   int sensorFit)
 {
     initialize(width, height, samples);
 
@@ -6223,7 +6272,7 @@ CyclesRenderer::renderToBufferWithCameraMultiPass(const SceneGraph& sg,
                         focalLength, hAperture, vAperture, time, effectiveRequested,
                         visibilityMap, activeLights, dof, motionBlur, integrator,
                         materialOverride, holdoutObjects, lensShiftX, lensShiftY,
-                        nearClip, farClip, panorama);
+                        nearClip, farClip, panorama, sensorFit);
 
     // Build the full list of pass names for the output driver.
     // This includes the requested standard passes plus any light group Combined passes.
@@ -6491,7 +6540,7 @@ CyclesRenderer::renderToBufferWithCameraMultiPass(const SceneGraph& sg,
                         focalLength, hAperture, vAperture, time, mattePasses,
                         visibilityMap, activeLights, dof, motionBlur, integrator,
                         materialOverride, holdoutObjects, lensShiftX, lensShiftY,
-                        nearClip, farClip, panorama);
+                        nearClip, farClip, panorama, sensorFit);
 
         std::map<std::string, std::vector<float>> matteBuffers;
         std::vector<std::string> matteAll;

@@ -242,6 +242,7 @@ prepareCyclesPasses(EffectInstance*           effect,
         out.camNear = cam->getCameraNear(req.time);
         out.camFar = cam->getCameraFar(req.time);
         out.camPanorama = cam->getCameraPanorama(req.time);
+        out.camSensorFit = cam->getCameraSensorFit(req.time);
         out.cameraResolved = true;
     }
 
@@ -306,7 +307,8 @@ executeCyclesPasses(CyclesRenderer&            renderer,
         req.deepAlphaMergeThreshold,
         prepared.camShiftX, prepared.camShiftY,
         prepared.camNear, prepared.camFar,
-        prepared.camPanorama.enabled ? &prepared.camPanorama : nullptr);
+        prepared.camPanorama.enabled ? &prepared.camPanorama : nullptr,
+        prepared.camSensorFit);
     if (ok && req.outCryptoManifests) {
         *req.outCryptoManifests = renderer.getCryptomatteManifests();
     }
