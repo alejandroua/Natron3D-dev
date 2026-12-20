@@ -31,6 +31,7 @@
 // Global-scope forward decl — MaterialProvider lives outside the
 // Natron namespace (same convention as CameraProvider).
 class MaterialProvider;
+struct CameraPanorama;
 
 NATRON_NAMESPACE_ENTER
 
@@ -171,7 +172,8 @@ public:
                              MaterialProvider* materialOverride = nullptr,
                              const std::set<std::string>* holdoutObjects = nullptr,
                              double lensShiftX = 0.0, double lensShiftY = 0.0,
-                                   double nearClip = 0.1, double farClip = 10000.0);
+                                   double nearClip = 0.1, double farClip = 10000.0,
+                                   const CameraPanorama* panorama = nullptr);
 
     /**
      * @brief Start rendering (non-blocking). Cycles renders on its own thread.
@@ -245,7 +247,8 @@ public:
                                    float deepMergeThreshold = 0.001f,
                                    float deepAlphaMergeThreshold = 0.01f,
                                    double lensShiftX = 0.0, double lensShiftY = 0.0,
-                                   double nearClip = 0.1, double farClip = 10000.0);
+                                   double nearClip = 0.1, double farClip = 10000.0,
+                                   const CameraPanorama* panorama = nullptr);
 
     /**
      * @brief Render to memory buffers (blocking) with multiple AOV passes and light groups.
@@ -275,7 +278,8 @@ public:
                                             float deepMergeThreshold = 0.001f,
                                             float deepAlphaMergeThreshold = 0.01f,
                                             double lensShiftX = 0.0, double lensShiftY = 0.0,
-                                   double nearClip = 0.1, double farClip = 10000.0);
+                                   double nearClip = 0.1, double farClip = 10000.0,
+                                   const CameraPanorama* panorama = nullptr);
 
     /**
      * @brief Set the number of samples for the next render.

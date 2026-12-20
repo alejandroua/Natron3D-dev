@@ -1171,6 +1171,18 @@ CyclesRender::render(const RenderActionArgs& args)
         hashFloat(camRX); hashFloat(camRY); hashFloat(camRZ);
         hashFloat(camFL); hashFloat(camHA); hashFloat(camVA);
         hashFloat(args.time);
+        // Panoramic camera (Camera3D projectionType == panoramic)
+        {
+            const CameraPanorama& pano = prepared.camPanorama;
+            sceneHash = hashCombine(sceneHash, pano.enabled ? 1ULL : 0ULL);
+            sceneHash = hashCombine(sceneHash, (U64)pano.type);
+            hashFloat(pano.fov); hashFloat(pano.lens);
+            hashFloat(pano.latitudeMin); hashFloat(pano.latitudeMax);
+            hashFloat(pano.longitudeMin); hashFloat(pano.longitudeMax);
+            for (int i = 0; i < 5; ++i) hashFloat(pano.polyK[i]);
+            hashFloat(pano.cylUMin); hashFloat(pano.cylUMax);
+            hashFloat(pano.cylVMin); hashFloat(pano.cylVMax);
+        }
 
         // Settings
         sceneHash = hashCombine(sceneHash, (U64)renderW);

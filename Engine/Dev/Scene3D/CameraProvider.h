@@ -20,6 +20,43 @@
 #ifndef NATRON_ENGINE_CAMERAPROVIDER_H
 #define NATRON_ENGINE_CAMERAPROVIDER_H
 
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+/**
+ * @brief Panoramic (VR) camera parameters, mirroring Cycles/Blender's panoramic
+ * camera sockets. Only used when `enabled` is true (Camera3D projectionType
+ * "panoramic"). Angles are in radians; central-cylindrical V range is the raw
+ * Cycles range (-1..1 by default).
+ */
+struct CameraPanorama
+{
+    enum Type {
+        eTypeEquirectangular = 0,
+        eTypeEquiangularCubemap = 1,
+        eTypeMirrorball = 2,
+        eTypeFisheyeEquidistant = 3,
+        eTypeFisheyeEquisolid = 4,
+        eTypeFisheyeLensPolynomial = 5,
+        eTypeCentralCylindrical = 6
+    };
+
+    bool enabled = false;
+    int type = eTypeEquirectangular;
+    double fov = M_PI;              // fisheye FOV (radians)
+    double lens = 10.5;             // fisheye lens (mm)
+    double latitudeMin = -M_PI / 2.0;
+    double latitudeMax = M_PI / 2.0;
+    double longitudeMin = -M_PI;
+    double longitudeMax = M_PI;
+    double polyK[5] = { 0.0, 0.0, 0.0, 0.0, 0.0 }; // k0 = bias
+    double cylUMin = -M_PI;
+    double cylUMax = M_PI;
+    double cylVMin = -1.0;
+    double cylVMax = 1.0;
+};
+
 /**
  * @brief Interface for any node that can provide camera data.
  *
@@ -56,6 +93,9 @@ public:
     virtual double getCameraFocusDistance(double /*time*/) const { return 10.0; }
     virtual int getCameraBokehBlades(double /*time*/) const { return 0; }
     virtual double getCameraBladeRotation(double /*time*/) const { return 0.0; }
+
+    // Panoramic (VR) projection. Default: disabled (perspective).
+    virtual CameraPanorama getCameraPanorama(double /*time*/) const { return CameraPanorama(); }
 };
 
 #endif // NATRON_ENGINE_CAMERAPROVIDER_H

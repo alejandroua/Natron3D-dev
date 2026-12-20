@@ -68,7 +68,19 @@ struct Camera3DNodePrivate
     KnobDoubleWPtr farClip;
 
     // Projection
-    KnobChoiceWPtr projectionType; // 0=perspective, 1=orthographic
+    KnobChoiceWPtr projectionType; // 0=perspective, 1=orthographic, 2=panoramic (VR)
+
+    // Panorama (VR) — only visible when projectionType == 2. Cycles conventions:
+    // FOV, lat/long and central-cylindrical U are in degrees in the UI.
+    KnobSeparatorWPtr sepPanorama;
+    KnobChoiceWPtr panoramaType;   // 0 equirect, 1 equiangular cubemap, 2 mirrorball,
+                                   // 3 fisheye equidistant, 4 fisheye equisolid,
+                                   // 5 fisheye lens polynomial, 6 central cylindrical
+    KnobDoubleWPtr panoramaFov, panoramaLens;
+    KnobDoubleWPtr panoramaLatitudeMin, panoramaLatitudeMax;
+    KnobDoubleWPtr panoramaLongitudeMin, panoramaLongitudeMax;
+    KnobDoubleWPtr panoramaK0, panoramaK1, panoramaK2, panoramaK3, panoramaK4;
+    KnobDoubleWPtr panoramaCylUMin, panoramaCylUMax, panoramaCylVMin, panoramaCylVMax;
 
     // Depth of Field (F-Stop on Lens page; other DOF params on CyclesRender)
     KnobDoubleWPtr fStop;
@@ -361,10 +373,75 @@ Camera3DNode::initializeKnobs()
         std::vector<ChoiceOption> entries;
         entries.push_back(ChoiceOption("perspective", "Perspective", "Standard perspective projection"));
         entries.push_back(ChoiceOption("orthographic", "Orthographic", "Orthographic (parallel) projection"));
+        entries.push_back(ChoiceOption("panoramic", "Panoramic", "Panoramic / VR projection (CyclesRender): equirectangular, fisheye, mirror ball, ..."));
         k->populateChoices(entries);
         k->setDefaultValue(0);
         lensPage->addKnob(k); _imp->projectionType = k;
     }
+
+    // --- Panorama (VR) knobs — CyclesRender only; Cycles' panoramic camera model ---
+    // Mirrors Cycles/Blender: one socket per parameter; the knobs that do not
+    // apply to the selected Panorama Type are hidden (updatePanoramaVisibility).
+    {
+        KnobSeparatorPtr sep = AppManager::createKnob<KnobSeparator>(this, tr("Panorama"));
+        sep->setName("sepPanorama"); lensPage->addKnob(sep); _imp->sepPanorama = sep;
+    }
+    {
+        KnobChoicePtr k = AppManager::createKnob<KnobChoice>(this, tr("Panorama Type"));
+        k->setName("panoramaType");
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("equirectangular", "Equirectangular", "Full 360 x 180 latitude/longitude equirectangular panorama"));
+        entries.push_back(ChoiceOption("equiangular_cubemap", "Equiangular Cubemap", "Single face of an equiangular cubemap (square)"));
+        entries.push_back(ChoiceOption("mirrorball", "Mirror Ball", "Mirror ball (spherical reflection) projection"));
+        entries.push_back(ChoiceOption("fisheye_equidistant", "Fisheye Equidistant", "Fisheye: r = f * theta"));
+        entries.push_back(ChoiceOption("fisheye_equisolid", "Fisheye Equisolid", "Fisheye: r = 2 f sin(theta / 2)"));
+        entries.push_back(ChoiceOption("fisheye_lens_polynomial", "Fisheye Lens Polynomial", "Fisheye lens polynomial: theta = k0 + k1 r + k2 r^2 + k3 r^3 + k4 r^4 (r = pixel radius)"));
+        entries.push_back(ChoiceOption("central_cylindrical", "Central Cylindrical", "Central cylindrical projection (panorama limited in latitude)"));
+        k->populateChoices(entries);
+        k->setDefaultValue(0);
+        k->setHintToolTip(tr("Panoramic projection model used by CyclesRender when Projection is Panoramic."));
+        lensPage->addKnob(k); _imp->panoramaType = k;
+    }
+    auto mkPanoDouble = [&](const char* name, const QString& label, double def,
+                            double dmin, double dmax, const QString& hint) -> KnobDoublePtr {
+        KnobDoublePtr k = AppManager::createKnob<KnobDouble>(this, label);
+        k->setName(name); k->setDefaultValue(def); k->setAnimationEnabled(true);
+        k->setMinimum(dmin); k->setMaximum(dmax);
+        k->setDisplayMinimum(dmin); k->setDisplayMaximum(dmax);
+        k->setHintToolTip(hint);
+        lensPage->addKnob(k);
+        return k;
+    };
+    _imp->panoramaFov = mkPanoDouble("panoramaFov", tr("Fisheye FOV (deg)"), 180.0, 1.0, 360.0,
+        tr("Fisheye field of view in degrees (Cycles fisheye_fov). Used by the fisheye types."));
+    _imp->panoramaLens = mkPanoDouble("panoramaLens", tr("Fisheye Lens (mm)"), 10.5, 0.1, 1000.0,
+        tr("Fisheye lens focal length in mm (Cycles fisheye_lens). Used by Fisheye Equisolid."));
+    _imp->panoramaLatitudeMin = mkPanoDouble("panoramaLatitudeMin", tr("Latitude Min (deg)"), -90.0, -90.0, 90.0,
+        tr("Equirectangular lower latitude bound in degrees (Cycles latitude_min)."));
+    _imp->panoramaLatitudeMax = mkPanoDouble("panoramaLatitudeMax", tr("Latitude Max (deg)"), 90.0, -90.0, 90.0,
+        tr("Equirectangular upper latitude bound in degrees (Cycles latitude_max)."));
+    _imp->panoramaLongitudeMin = mkPanoDouble("panoramaLongitudeMin", tr("Longitude Min (deg)"), -180.0, -360.0, 360.0,
+        tr("Equirectangular left longitude bound in degrees (Cycles longitude_min)."));
+    _imp->panoramaLongitudeMax = mkPanoDouble("panoramaLongitudeMax", tr("Longitude Max (deg)"), 180.0, -360.0, 360.0,
+        tr("Equirectangular right longitude bound in degrees (Cycles longitude_max)."));
+    _imp->panoramaK0 = mkPanoDouble("panoramaK0", tr("Polynomial K0"), 0.0, -100.0, 100.0,
+        tr("Fisheye lens polynomial bias coefficient (Cycles fisheye_polynomial_k0)."));
+    _imp->panoramaK1 = mkPanoDouble("panoramaK1", tr("Polynomial K1"), 0.0, -100.0, 100.0,
+        tr("Fisheye lens polynomial r^1 coefficient (Cycles fisheye_polynomial_k1)."));
+    _imp->panoramaK2 = mkPanoDouble("panoramaK2", tr("Polynomial K2"), 0.0, -100.0, 100.0,
+        tr("Fisheye lens polynomial r^2 coefficient (Cycles fisheye_polynomial_k2)."));
+    _imp->panoramaK3 = mkPanoDouble("panoramaK3", tr("Polynomial K3"), 0.0, -100.0, 100.0,
+        tr("Fisheye lens polynomial r^3 coefficient (Cycles fisheye_polynomial_k3)."));
+    _imp->panoramaK4 = mkPanoDouble("panoramaK4", tr("Polynomial K4"), 0.0, -100.0, 100.0,
+        tr("Fisheye lens polynomial r^4 coefficient (Cycles fisheye_polynomial_k4)."));
+    _imp->panoramaCylUMin = mkPanoDouble("panoramaCylUMin", tr("Cylindrical U Min (deg)"), -180.0, -360.0, 360.0,
+        tr("Central cylindrical minimum horizontal angle in degrees (Cycles central_cylindrical_range_u_min)."));
+    _imp->panoramaCylUMax = mkPanoDouble("panoramaCylUMax", tr("Cylindrical U Max (deg)"), 180.0, -360.0, 360.0,
+        tr("Central cylindrical maximum horizontal angle in degrees (Cycles central_cylindrical_range_u_max)."));
+    _imp->panoramaCylVMin = mkPanoDouble("panoramaCylVMin", tr("Cylindrical V Min"), -1.0, -10.0, 10.0,
+        tr("Central cylindrical minimum vertical coordinate (Cycles central_cylindrical_range_v_min; z / horizontal distance)."));
+    _imp->panoramaCylVMax = mkPanoDouble("panoramaCylVMax", tr("Cylindrical V Max"), 1.0, -10.0, 10.0,
+        tr("Central cylindrical maximum vertical coordinate (Cycles central_cylindrical_range_v_max; z / horizontal distance)."));
     {
         KnobDoublePtr k = AppManager::createKnob<KnobDouble>(this, tr("F-Stop"));
         k->setName("fStop");
@@ -565,6 +642,7 @@ Camera3DNode::initializeKnobs()
            "only partly follows the subject. Animate it to pick up or let go of a target."));
 
     refreshAspectInfo();
+    updatePanoramaVisibility();
 }
 
 // ==================== Aspect info + Match Project Aspect button ====================
@@ -597,6 +675,8 @@ Camera3DNode::onKnobsLoaded()
     // Re-apply the sensor fit (an imported camera may carry Horizontal/Vertical
     // while the project format is the source of truth for the derived axis).
     refreshAspectInfo();
+    // Re-apply which panorama knobs are visible for the stored projection/type.
+    updatePanoramaVisibility();
 }
 
 bool
@@ -658,7 +738,57 @@ Camera3DNode::knobChanged(KnobI* k, ValueChangedReasonEnum reason,
         return true;
     }
 
+    // Projection / panorama type changes → show the relevant panorama knobs.
+    if (KnobIPtr projK = _imp->projectionType.lock()) {
+        if (k == projK.get()) {
+            updatePanoramaVisibility();
+            return true;
+        }
+    }
+    if (KnobIPtr panoK = _imp->panoramaType.lock()) {
+        if (k == panoK.get()) {
+            updatePanoramaVisibility();
+            return true;
+        }
+    }
+
     return false;
+}
+
+void
+Camera3DNode::updatePanoramaVisibility()
+{
+    int proj = 0;
+    if (KnobChoicePtr pk = _imp->projectionType.lock()) proj = pk->getValue();
+    const bool pano = (proj == 2);
+    int ptype = CameraPanorama::eTypeEquirectangular;
+    if (KnobChoicePtr tk = _imp->panoramaType.lock()) ptype = tk->getValue();
+
+    const bool showEquirect = pano && ptype == CameraPanorama::eTypeEquirectangular;
+    const bool showFov = pano && (ptype == CameraPanorama::eTypeFisheyeEquidistant ||
+                                  ptype == CameraPanorama::eTypeFisheyeEquisolid ||
+                                  ptype == CameraPanorama::eTypeFisheyeLensPolynomial);
+    const bool showLens = pano && ptype == CameraPanorama::eTypeFisheyeEquisolid;
+    const bool showPoly = pano && ptype == CameraPanorama::eTypeFisheyeLensPolynomial;
+    const bool showCyl = pano && ptype == CameraPanorama::eTypeCentralCylindrical;
+
+    if (KnobSeparatorPtr k = _imp->sepPanorama.lock()) k->setSecret(!pano);
+    if (KnobChoicePtr k = _imp->panoramaType.lock()) k->setSecret(!pano);
+    if (KnobDoublePtr k = _imp->panoramaFov.lock()) k->setSecret(!showFov);
+    if (KnobDoublePtr k = _imp->panoramaLens.lock()) k->setSecret(!showLens);
+    if (KnobDoublePtr k = _imp->panoramaLatitudeMin.lock()) k->setSecret(!showEquirect);
+    if (KnobDoublePtr k = _imp->panoramaLatitudeMax.lock()) k->setSecret(!showEquirect);
+    if (KnobDoublePtr k = _imp->panoramaLongitudeMin.lock()) k->setSecret(!showEquirect);
+    if (KnobDoublePtr k = _imp->panoramaLongitudeMax.lock()) k->setSecret(!showEquirect);
+    if (KnobDoublePtr k = _imp->panoramaK0.lock()) k->setSecret(!showPoly);
+    if (KnobDoublePtr k = _imp->panoramaK1.lock()) k->setSecret(!showPoly);
+    if (KnobDoublePtr k = _imp->panoramaK2.lock()) k->setSecret(!showPoly);
+    if (KnobDoublePtr k = _imp->panoramaK3.lock()) k->setSecret(!showPoly);
+    if (KnobDoublePtr k = _imp->panoramaK4.lock()) k->setSecret(!showPoly);
+    if (KnobDoublePtr k = _imp->panoramaCylUMin.lock()) k->setSecret(!showCyl);
+    if (KnobDoublePtr k = _imp->panoramaCylUMax.lock()) k->setSecret(!showCyl);
+    if (KnobDoublePtr k = _imp->panoramaCylVMin.lock()) k->setSecret(!showCyl);
+    if (KnobDoublePtr k = _imp->panoramaCylVMax.lock()) k->setSecret(!showCyl);
 }
 
 void
@@ -972,6 +1102,34 @@ Camera3DNode::getCameraFocusDistance(double time) const
 {
     KnobDoublePtr k = _imp->focusDistance.lock();
     return k ? k->getValueAtTime(time) : 10.0;
+}
+
+CameraPanorama
+Camera3DNode::getCameraPanorama(double time) const
+{
+    CameraPanorama p;
+    KnobChoicePtr projK = _imp->projectionType.lock();
+    if (!projK || projK->getValue() != 2) return p;
+    p.enabled = true;
+    if (KnobChoicePtr k = _imp->panoramaType.lock())
+        p.type = std::max(0, std::min(6, (int)k->getValue()));
+    const double deg2rad = M_PI / 180.0;
+    if (KnobDoublePtr k = _imp->panoramaFov.lock()) p.fov = k->getValueAtTime(time) * deg2rad;
+    if (KnobDoublePtr k = _imp->panoramaLens.lock()) p.lens = k->getValueAtTime(time);
+    if (KnobDoublePtr k = _imp->panoramaLatitudeMin.lock()) p.latitudeMin = k->getValueAtTime(time) * deg2rad;
+    if (KnobDoublePtr k = _imp->panoramaLatitudeMax.lock()) p.latitudeMax = k->getValueAtTime(time) * deg2rad;
+    if (KnobDoublePtr k = _imp->panoramaLongitudeMin.lock()) p.longitudeMin = k->getValueAtTime(time) * deg2rad;
+    if (KnobDoublePtr k = _imp->panoramaLongitudeMax.lock()) p.longitudeMax = k->getValueAtTime(time) * deg2rad;
+    if (KnobDoublePtr k = _imp->panoramaK0.lock()) p.polyK[0] = k->getValueAtTime(time);
+    if (KnobDoublePtr k = _imp->panoramaK1.lock()) p.polyK[1] = k->getValueAtTime(time);
+    if (KnobDoublePtr k = _imp->panoramaK2.lock()) p.polyK[2] = k->getValueAtTime(time);
+    if (KnobDoublePtr k = _imp->panoramaK3.lock()) p.polyK[3] = k->getValueAtTime(time);
+    if (KnobDoublePtr k = _imp->panoramaK4.lock()) p.polyK[4] = k->getValueAtTime(time);
+    if (KnobDoublePtr k = _imp->panoramaCylUMin.lock()) p.cylUMin = k->getValueAtTime(time) * deg2rad;
+    if (KnobDoublePtr k = _imp->panoramaCylUMax.lock()) p.cylUMax = k->getValueAtTime(time) * deg2rad;
+    if (KnobDoublePtr k = _imp->panoramaCylVMin.lock()) p.cylVMin = k->getValueAtTime(time);
+    if (KnobDoublePtr k = _imp->panoramaCylVMax.lock()) p.cylVMax = k->getValueAtTime(time);
+    return p;
 }
 
 // ==================== RoD / Render ====================

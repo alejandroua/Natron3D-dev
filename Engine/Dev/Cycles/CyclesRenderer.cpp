@@ -74,6 +74,7 @@
 // Natron headers
 #include "Engine/OCIOColorSpaceUtils.h"
 #include "Engine/Dev/Scene3D/CameraMath.h"
+#include "Engine/Dev/Scene3D/CameraProvider.h"
 #include "Engine/Dev/Scene3D/RotationConventions.h"
 #include "Engine/Dev/Scene3D/SceneGraph.h"
 #include "Engine/Dev/Scene3D/Zap3D.h"
@@ -3162,7 +3163,8 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
                                      MaterialProvider* materialOverride,
                                      const std::set<std::string>* holdoutObjects,
                                      double lensShiftX, double lensShiftY,
-                                     double nearClip, double farClip)
+                                     double nearClip, double farClip,
+                                     const CameraPanorama* panorama)
 {
     if (!_impl->initialized) return;
 
@@ -3632,39 +3634,90 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
         cameraTfm.y = ccl::make_float4( r01,  r11, -r21, (float)camTY);
         cameraTfm.z = ccl::make_float4( r02,  r12, -r22, (float)camTZ);
 
+        // Panorama (VR) camera frame. Cycles' panoramic kernel (kernel/camera/
+        // projection.h) maps the image centre to local +X, image right to
+        // local -Y and image up to local +Z — unlike the perspective camera
+        // (+Z forward, +X right, +Y up). Build the matching camera-to-world
+        // matrix: local +X -> forward, local +Y -> -right, local +Z -> up.
+        const bool pano = (panorama != nullptr && panorama->enabled);
+        ccl::Transform panoramaTfm;
+        if (pano) {
+            panoramaTfm.x = ccl::make_float4(-r20, -r00, r10, (float)camTX);
+            panoramaTfm.y = ccl::make_float4(-r21, -r01, r11, (float)camTY);
+            panoramaTfm.z = ccl::make_float4(-r22, -r02, r12, (float)camTZ);
+        }
+
         // Applied to BOTH scene->camera and scene->dicing_camera: Cycles dices
         // subdivision meshes (SubdivisionProvider) against the dicing camera,
         // so it must see the same view and the same pixel size as the render.
         auto configureCamera = [&](ccl::Camera* cam) {
-            cam->set_matrix(cameraTfm);
-            cam->set_camera_type(ccl::CAMERA_PERSPECTIVE);
+            if (pano) {
+                cam->set_matrix(panoramaTfm);
+                cam->set_camera_type(ccl::CAMERA_PANORAMA);
 
-            // Independent fovH/fovV from both apertures via CameraMath. Cycles' default
-            // landscape viewplane is (aspect, 1.0) which makes set_fov() be interpreted
-            // as VERTICAL FOV with horizontal angle derived from render aspect — same
-            // class of bug that bit ScanlineRender. Override the viewplane explicitly
-            // so X extent reflects the camera's actual H aperture, not render aspect.
-            double fovH = 0, fovV = 0;
-            CameraMath::computeFovs(focalLength, hAperture, vAperture, fovH, fovV);
-            float fovHf = (float)fovH;
-            float fovVf = (float)fovV;
-            if (fovVf < 0.01f || fovVf > 3.0f) { fovVf = 45.0f * (float)M_PI / 180.0f; fovHf = fovVf; }
+                // UI choice order (Camera3DNode panoramaType) -> Cycles kernel
+                // PanoramaType numeric value (they differ; see kernel/types.h).
+                //   UI: 0 equirect, 1 equiangular cubemap, 2 mirrorball,
+                //       3 fisheye equidistant, 4 fisheye equisolid,
+                //       5 fisheye lens polynomial, 6 central cylindrical
+                //   Kernel: 0 equirect, 1 equidistant, 2 equisolid, 3 mirrorball,
+                //           4 polynomial, 5 equiangular cubemap, 6 central cylindrical
+                static const int kPanoTypeMap[7] = { 0, 5, 3, 1, 2, 4, 6 };
+                const int uiType = std::max(0, std::min(6, panorama->type));
+                cam->set_panorama_type((ccl::PanoramaType)kPanoTypeMap[uiType]);
+                cam->set_fisheye_fov((float)panorama->fov);
+                cam->set_fisheye_lens((float)panorama->lens);
+                cam->set_latitude_min((float)panorama->latitudeMin);
+                cam->set_latitude_max((float)panorama->latitudeMax);
+                cam->set_longitude_min((float)panorama->longitudeMin);
+                cam->set_longitude_max((float)panorama->longitudeMax);
+                cam->set_fisheye_polynomial_k0((float)panorama->polyK[0]);
+                cam->set_fisheye_polynomial_k1((float)panorama->polyK[1]);
+                cam->set_fisheye_polynomial_k2((float)panorama->polyK[2]);
+                cam->set_fisheye_polynomial_k3((float)panorama->polyK[3]);
+                cam->set_fisheye_polynomial_k4((float)panorama->polyK[4]);
+                cam->set_central_cylindrical_range_u_min((float)panorama->cylUMin);
+                cam->set_central_cylindrical_range_u_max((float)panorama->cylUMax);
+                cam->set_central_cylindrical_range_v_min((float)panorama->cylVMin);
+                cam->set_central_cylindrical_range_v_max((float)panorama->cylVMax);
 
-            cam->set_fov(fovVf); // Cycles uses this as the short-axis FOV.
+                // Panorama sampling reads rastertocamera directly as (u,v) in
+                // [0,1]^2, so full-frame viewplane/borders (Cycles' panorama
+                // default) are required regardless of the render resolution.
+                cam->border = ccl::BoundBox2D();
+                cam->viewport_camera_border = ccl::BoundBox2D();
+                cam->viewplane = ccl::BoundBox2D();
+            } else {
+                cam->set_matrix(cameraTfm);
+                cam->set_camera_type(ccl::CAMERA_PERSPECTIVE);
 
-            // Override viewplane so horizontal extent at z=1 = tan(fovH/2) instead of
-            // aspect * tan(fovV/2). Vertical stays at ±1 (= tan(fovV/2) after fov scale).
-            // Lens shift moves the viewplane centre by shift × (full width/height),
-            // matching Blender's camera shift_x/shift_y (no parallax).
-            const float halfRatio = tanf(fovHf * 0.5f) / tanf(fovVf * 0.5f);
-            const float shiftX = (float)lensShiftX;
-            const float shiftY = (float)lensShiftY;
-            const float cx = 2.0f * halfRatio * shiftX;
-            const float cy = 2.0f * shiftY;
-            cam->viewplane.left   = -halfRatio + cx;
-            cam->viewplane.right  =  halfRatio + cx;
-            cam->viewplane.bottom = -1.0f + cy;
-            cam->viewplane.top    =  1.0f + cy;
+                // Independent fovH/fovV from both apertures via CameraMath. Cycles' default
+                // landscape viewplane is (aspect, 1.0) which makes set_fov() be interpreted
+                // as VERTICAL FOV with horizontal angle derived from render aspect — same
+                // class of bug that bit ScanlineRender. Override the viewplane explicitly
+                // so X extent reflects the camera's actual H aperture, not render aspect.
+                double fovH = 0, fovV = 0;
+                CameraMath::computeFovs(focalLength, hAperture, vAperture, fovH, fovV);
+                float fovHf = (float)fovH;
+                float fovVf = (float)fovV;
+                if (fovVf < 0.01f || fovVf > 3.0f) { fovVf = 45.0f * (float)M_PI / 180.0f; fovHf = fovVf; }
+
+                cam->set_fov(fovVf); // Cycles uses this as the short-axis FOV.
+
+                // Override viewplane so horizontal extent at z=1 = tan(fovH/2) instead of
+                // aspect * tan(fovV/2). Vertical stays at ±1 (= tan(fovV/2) after fov scale).
+                // Lens shift moves the viewplane centre by shift × (full width/height),
+                // matching Blender's camera shift_x/shift_y (no parallax).
+                const float halfRatio = tanf(fovHf * 0.5f) / tanf(fovVf * 0.5f);
+                const float shiftX = (float)lensShiftX;
+                const float shiftY = (float)lensShiftY;
+                const float cx = 2.0f * halfRatio * shiftX;
+                const float cy = 2.0f * shiftY;
+                cam->viewplane.left   = -halfRatio + cx;
+                cam->viewplane.right  =  halfRatio + cx;
+                cam->viewplane.bottom = -1.0f + cy;
+                cam->viewplane.top    =  1.0f + cy;
+            }
 
             // Sensor metadata (in METERS — Cycles defaults are 0.036 / 0.024 for FF35).
             // Not used in projection math; exposed to OSL/shader Camera Data nodes.
@@ -5962,14 +6015,15 @@ CyclesRenderer::renderToBufferWithCamera(const SceneGraph& sg,
                                           float deepMergeThreshold,
                                           float deepAlphaMergeThreshold,
                                           double lensShiftX, double lensShiftY,
-                                          double nearClip, double farClip)
+                                          double nearClip, double farClip,
+                                          const CameraPanorama* panorama)
 {
     initialize(width, height, samples);
     syncSceneWithCamera(sg, camTX, camTY, camTZ, camRX, camRY, camRZ,
                         focalLength, hAperture, vAperture, time,
                         std::vector<std::string>(), nullptr, nullptr, nullptr, nullptr,
                         nullptr, nullptr, nullptr, lensShiftX, lensShiftY,
-                        nearClip, farClip);
+                        nearClip, farClip, panorama);
 
     // Deep output: enable the film-side kernel feature and install the deep
     // driver BEFORE the render starts — PathTrace::render() syncs the deep
@@ -6070,7 +6124,8 @@ CyclesRenderer::renderToBufferWithCameraMultiPass(const SceneGraph& sg,
                                                    float deepMergeThreshold,
                                                    float deepAlphaMergeThreshold,
                                                    double lensShiftX, double lensShiftY,
-                                                   double nearClip, double farClip)
+                                                   double nearClip, double farClip,
+                                                   const CameraPanorama* panorama)
 {
     initialize(width, height, samples);
 
@@ -6168,7 +6223,7 @@ CyclesRenderer::renderToBufferWithCameraMultiPass(const SceneGraph& sg,
                         focalLength, hAperture, vAperture, time, effectiveRequested,
                         visibilityMap, activeLights, dof, motionBlur, integrator,
                         materialOverride, holdoutObjects, lensShiftX, lensShiftY,
-                        nearClip, farClip);
+                        nearClip, farClip, panorama);
 
     // Build the full list of pass names for the output driver.
     // This includes the requested standard passes plus any light group Combined passes.
@@ -6436,7 +6491,7 @@ CyclesRenderer::renderToBufferWithCameraMultiPass(const SceneGraph& sg,
                         focalLength, hAperture, vAperture, time, mattePasses,
                         visibilityMap, activeLights, dof, motionBlur, integrator,
                         materialOverride, holdoutObjects, lensShiftX, lensShiftY,
-                        nearClip, farClip);
+                        nearClip, farClip, panorama);
 
         std::map<std::string, std::vector<float>> matteBuffers;
         std::vector<std::string> matteAll;

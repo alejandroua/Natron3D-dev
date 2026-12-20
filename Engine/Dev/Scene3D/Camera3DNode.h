@@ -121,6 +121,10 @@ public:
     virtual double getCameraFStop(double time) const OVERRIDE;
     virtual double getCameraFocusDistance(double time) const OVERRIDE;
 
+    // Panoramic (VR) projection: projectionType "panoramic" + the panorama knobs.
+    // Angles are converted from the knobs' degrees to radians here.
+    virtual CameraPanorama getCameraPanorama(double time) const OVERRIDE;
+
     /** True when the Lock Transform knob is on: Translate/Rotate must not be
      *  edited (panel knobs disabled; viewport gizmo + look-through navigation
      *  check this). Protects imported/tracked animation. */
@@ -138,6 +142,9 @@ private:
     // + the project format. Called from knobChanged on aperture-knob changes,
     // and once at the end of initializeKnobs.
     void refreshAspectInfo();
+    // Show only the panorama knobs that apply to the selected projection /
+    // panorama type (secret otherwise).
+    void updatePanoramaVisibility();
     // Apply the Sensor Fit choice by deriving the non-fixed aperture from the
     // project aspect (Horizontal keeps H, Vertical keeps V; Independent no-op).
     void applySensorFit();
