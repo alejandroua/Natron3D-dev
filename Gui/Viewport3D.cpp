@@ -2142,10 +2142,6 @@ Viewport3D::paintGL()
     glMatrixMode(GL_MODELVIEW);
     glLoadMatrixf(_imp->cameraView);
 
-    // 3. Draw grid + axes (grid toggleable from the toolbar Grid button)
-    if (_imp->showGrid) drawGrid();
-    drawAxes();
-
     // 4. Scan for point cloud data
     {
         QMutexLocker lock(&_imp->cloudMutex);
@@ -2446,6 +2442,13 @@ Viewport3D::paintGL()
             glMatrixMode(GL_MODELVIEW);  glPopMatrix();
         }
     }
+
+    // 3. Draw grid + axes (grid toggleable from the toolbar Grid button).
+    // Must run AFTER the background clear above: the clear was moved below the
+    // scene-graph rebuild to avoid blanking on slow rebuilds, and drawing the
+    // grid before it wiped the grid (and axes) every frame.
+    if (_imp->showGrid) drawGrid();
+    drawAxes();
 
     // Locator screen-size math needs the base view/projection and viewport
     // height. Gather them ONCE per paint; the old per-transform glGet calls
