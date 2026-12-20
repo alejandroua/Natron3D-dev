@@ -24,7 +24,7 @@ cmax() { oiiotool "$1" --crop "$2" --printstats 2>/dev/null | grep "Stats Max" |
 close() { awk -v a="$1" -v b="$2" -v t="$3" 'BEGIN{d=a-b; if(d<0)d=-d; exit !(d<=t)}'; }
 have() { [ -n "$1" ]; }
 
-for f in blur_seam blur_mid blur_seam_flat sharpen glow expoglow depthblur lightwrap lightwrap_off ca_seam ca_seam_rot ca_identity sine_ref; do
+for f in blur_seam blur_mid blur_seam_flat sharpen glow expoglow depthblur lightwrap lightwrap_off ca_seam ca_seam_rot ca_identity sine_ref stereo_tb_blur stereo_tb_edge_blur stereo_sbs_blur stereo_tb_glow stereo_tb_ca stereo_tb_depthblur stereo_tb_lightwrap; do
   [ -s "$O/$f.exr" ] || bad "missing output $f.exr"
 done
 [ $fail = 1 ] && { echo "VRCHECK FAILED (renders missing)"; exit 1; }
@@ -104,6 +104,48 @@ for tag in ca_seam ca_seam_rot; do
   r=$(cavg "$O/$tag.exr" "1x${H}+$((W-1))+0")
   have "$l" && have "$r" || { bad "stats empty for $tag seam check"; continue; }
   close "$l" "$r" 0.02 && ok "$tag seam columns continuous ($l ~ $r)" || bad "$tag seam torn: left $l vs right $r"
+done
+
+# 10. Stereo-aware VR tools: each eye is its own equirect (own seam / poles) and
+#     nothing bleeds across the eye boundary (top-bottom / side-by-side).
+# 10a. Blur VR top-bottom, content in the top eye only: bottom eye stays black.
+tbPeak=$(cmax "$O/stereo_tb_blur.exr" "400x64+312+224")
+tbBot=$(cmax  "$O/stereo_tb_blur.exr" "1024x512+0+512")
+have "$tbPeak" && awk -v a="$tbPeak" 'BEGIN{exit !(a>0.001 && a<0.6)}' \
+  && ok "stereo TB blur spreads the top-eye band (peak $tbPeak)" || bad "stereo TB blur peak unexpected: $tbPeak"
+have "$tbBot" && awk -v b="$tbBot" 'BEGIN{exit !(b<0.001)}' \
+  && ok "stereo TB blur: bottom eye untouched (max $tbBot)" || bad "stereo TB blur bled into the bottom eye (max $tbBot)"
+
+# 10b. White strip on the top eye's own bottom edge: the vertical blur spreads up
+#      into the top eye but the bottom eye stays black (eye pole clamp).
+edgeStrip=$(cmax "$O/stereo_tb_edge_blur.exr" "64x8+480+504")
+edgeSpill=$(cavg "$O/stereo_tb_edge_blur.exr" "64x16+480+480")
+edgeBot=$(cmax   "$O/stereo_tb_edge_blur.exr" "1024x512+0+512")
+have "$edgeStrip" && awk -v v="$edgeStrip" 'BEGIN{exit !(v>0.4)}' \
+  && ok "stereo TB edge blur: strip kept at the eye pole (max $edgeStrip)" || bad "stereo TB edge blur strip vanished ($edgeStrip)"
+have "$edgeSpill" && awk -v v="$edgeSpill" 'BEGIN{exit !(v>0.05)}' \
+  && ok "stereo TB edge blur spreads inside the top eye (avg $edgeSpill)" || bad "stereo TB edge blur did not spread upward ($edgeSpill)"
+have "$edgeBot" && awk -v v="$edgeBot" 'BEGIN{exit !(v<0.001)}' \
+  && ok "stereo TB edge blur: no bleed into the bottom eye (max $edgeBot)" || bad "stereo TB edge blur leaked across the eye boundary (max $edgeBot)"
+
+# 10c. Side-by-side: band on the LEFT eye's own seam (cols 0..7 + 504..511);
+#      the right eye stays black and the blur wraps across the left eye's seam.
+sbsR=$(cmax "$O/stereo_sbs_blur.exr" "512x256+512+0")
+sbsLedge=$(cavg "$O/stereo_sbs_blur.exr" "32x256+0+0")
+sbsRedge=$(cavg "$O/stereo_sbs_blur.exr" "32x256+480+0")
+have "$sbsR" && awk -v v="$sbsR" 'BEGIN{exit !(v<0.001)}' \
+  && ok "stereo SBS blur: right eye untouched (max $sbsR)" || bad "stereo SBS blur bled into the right eye (max $sbsR)"
+close "$sbsLedge" "$sbsRedge" 0.02 \
+  && ok "stereo SBS blur wraps across the left eye seam ($sbsLedge ~ $sbsRedge)" || bad "stereo SBS left-eye seam torn ($sbsLedge vs $sbsRedge)"
+
+# 10d. Glow / ChromaticAberration / DepthBlur / LightWrap top-bottom: the bottom
+#      eye stays black (no cross-eye halo / displacement / blur / wrap bleed).
+for tag in stereo_tb_glow stereo_tb_ca stereo_tb_depthblur stereo_tb_lightwrap; do
+  top=$(cmax "$O/$tag.exr" "1024x512+0+0")
+  bot=$(cmax "$O/$tag.exr" "1024x512+0+512")
+  have "$top" && awk -v v="$top" 'BEGIN{exit !(v>0.05)}' && have "$bot" && awk -v v="$bot" 'BEGIN{exit !(v<0.001)}' \
+    && ok "$tag: top eye processed, bottom eye untouched (top max $top, bottom max $bot)" \
+    || bad "$tag: stereo isolation failed (top max $top, bottom max $bot)"
 done
 
 if [ $fail = 1 ]; then

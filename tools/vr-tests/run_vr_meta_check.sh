@@ -3,8 +3,8 @@
 # Usage (MSYS2 shell):
 #   tools/vr-tests/run_vr_meta_check.sh <path to NatronRenderer[.exe]>
 # Needs python with the OpenImageIO module and ffprobe on PATH. Renders a
-# 1024x512 fixture through the built-in Write (WriteOIIO for EXR/JPEG/TIFF and
-# selected for PNG; WriteFFmpeg for MP4/MOV) with the VR / 360 knobs on
+# 1024x512 fixture through the built-in Write (WriteOIIO for EXR/JPEG/TIFF, the
+# default WritePNG for PNG, WriteFFmpeg for MP4/MOV) with the VR / 360 knobs on
 # (stereo top-bottom) and off (negative controls), then asserts GPano / XMP /
 # ISOBMFF spherical+stereo metadata with vr_meta_analyze.py.
 set -u

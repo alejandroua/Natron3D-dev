@@ -184,9 +184,9 @@ CASES = {
     ],
 }
 
-# Spherical stereo is a Natron Camera3D knob set (Blender drives it from scene
-# multiview + camera stereo data); the Blender cross-check skips these with
-# --no-stereo.
+# Spherical stereo: Natron exposes it as Camera3D stereo knobs; Blender drives it
+# from the scene multiview views (blender_pano_ref.py writes the same case names
+# for the left / right views). --no-stereo skips these cases.
 STEREO_CASES = {
     "pano_stereo_left_far": [(stereo_u(0.5, 1000.0, True), 0.5)],
     "pano_stereo_right_far": [(stereo_u(0.5, 1000.0, False), 0.5)],

@@ -4,10 +4,13 @@ end-to-end parity reference for the Natron panoramic camera.
 Usage:
     blender --background --factory-startup --python blender_pano_ref.py -- <outdir>
 
-Writes pano_<case>.exr (512x256, 16f) for the same 12 cases the Natron test
-renders; run_blender_pano_crosscheck.sh converts them to PFM with oiiotool and
-asserts them with the SAME expected-value table (pano_camera_analyze.py) the
-Natron outputs are checked against.
+Writes pano_<case>.exr (512x256, 16f) for the same cases the Natron test
+renders (projection cases + multiview spherical stereo left/right views);
+run_blender_pano_crosscheck.sh converts them to PFM with oiiotool and asserts
+them with the SAME expected-value table (pano_camera_analyze.py) the Natron
+outputs are checked against. Blender treats the stereo convergence mode "Toe"
+like "Off-Axis" (Cycles only special-cases Parallel as convergence_distance
+infinity).
 """
 import math
 import os
@@ -240,6 +243,40 @@ place(right, 22.5, 0)
 place(up, 0, 30)
 park(extra)
 render("central_cylindrical_radius")
+
+# ---- Spherical stereo (multiview left / right eyes) -------------------------
+# Blender drives spherical stereo from the scene's multiview views: enabling
+# Stereoscopy (use_multiview) writes one _L / _R file per view; the camera's
+# stereo data supplies interocular / convergence (OFFAXIS converges at the
+# distance; PARALLEL means no convergence, like the Natron convergence mode).
+# Same expected positions as the Natron stereo knobs (left/right far,
+# left converged, left parallel).
+reset_cam()
+scene.render.use_multiview = True
+scene.render.image_settings.views_format = 'INDIVIDUAL'
+cam_data.stereo.use_spherical_stereo = True
+cam_data.stereo.convergence_mode = 'OFFAXIS'
+cam_data.stereo.interocular_distance = 0.5
+place(front, 0, 0)
+park(right)
+park(up)
+park(extra)
+
+# far convergence (near-parallel): left eye +2 px, right eye -2 px
+cam_data.stereo.convergence_distance = 1000.0
+render("stereo_far")
+os.replace(os.path.join(OUT, "pano_stereo_far_L.exr"), os.path.join(OUT, "pano_stereo_left_far.exr"))
+os.replace(os.path.join(OUT, "pano_stereo_far_R.exr"), os.path.join(OUT, "pano_stereo_right_far.exr"))
+# converged at the marker distance: both eyes centred
+cam_data.stereo.convergence_distance = 10.0
+render("stereo_conv")
+os.replace(os.path.join(OUT, "pano_stereo_conv_L.exr"), os.path.join(OUT, "pano_stereo_left_converged.exr"))
+os.remove(os.path.join(OUT, "pano_stereo_conv_R.exr"))
+# parallel convergence: no convergence (same as far)
+cam_data.stereo.convergence_mode = 'PARALLEL'
+render("stereo_par")
+os.replace(os.path.join(OUT, "pano_stereo_par_L.exr"), os.path.join(OUT, "pano_stereo_left_parallel.exr"))
+os.remove(os.path.join(OUT, "pano_stereo_par_R.exr"))
 
 print("BPANO DONE_OK")
 sys.stdout.flush()

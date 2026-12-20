@@ -49,6 +49,31 @@ def writer(node, name):
 
 renders = []
 
+def raw_writer(node, name):
+    """WriteOIIO node used directly for the stereo fixtures: their image size
+    differs from the project format, and the built-in Write wrapper frames its
+    output to the project format canvas."""
+    w = a.createNode("fr.inria.openfx.WriteOIIO")
+    w.getParam("filename").setValue(OUT + "/" + name + ".exr")
+    # formatType: 0 Input Format, 1 Project Format (default), 2 Fixed Format.
+    # The stereo fixtures have their own sizes; keep the input format so the
+    # EXR data window matches the image (no project-format canvas offset).
+    ft = w.getParam("formatType")
+    if ft is not None:
+        try:
+            ft.setValue(0)
+        except Exception:
+            pass
+    for nm, val in (("bitDepth", "16f"), ("ocioOutputSpaceIndex", "linear")):
+        p = w.getParam(nm)
+        if p is not None:
+            try:
+                p.setValue(val)
+            except Exception:
+                pass
+    w.connectInput(0, node)
+    return w
+
 def render(w, name):
     renders.append((name, w))
 
@@ -161,6 +186,93 @@ render(writer(caId, "ca_identity"), "ca_identity")
 
 # Reference: the same reader through a writer (identical colour pipeline).
 render(writer(rSine, "sine_ref"), "sine_ref")
+
+# ---- 8. Stereo-aware VR tools: Top-Bottom / Side-by-Side -------------------
+# Each eye is filtered as its own equirect: the other eye's pixels must stay
+# untouched (no blur/glow/displacement bleed across the eye boundary) and the
+# seam wrap happens inside each eye.
+
+# 8a. Blur VR Top-Bottom: only the top eye has content (mid vertical band);
+#     the bottom eye must stay black; the top eye blurs like a normal eye.
+rTbMid = reader("stereo_tb_mid.png")
+tbBlur = a.createNode("fr.inria.built-in.VRBlur")
+tbBlur.connectInput(0, rTbMid)
+setp(tbBlur, "size", 25.0)
+setp(tbBlur, "latitudeComp", True)
+setp(tbBlur, "mix", 1.0)
+setp(tbBlur, "stereoMode", 1)   # top-bottom
+render(raw_writer(tbBlur, "stereo_tb_blur"), "stereo_tb_blur")
+
+# 8b. Blur VR Top-Bottom, white strip on the top eye's own bottom edge: the
+#     vertical clamp at the eye's pole keeps the blur out of the bottom eye.
+rTbEdge = reader("stereo_tb_edge.png")
+tbEdge = a.createNode("fr.inria.built-in.VRBlur")
+tbEdge.connectInput(0, rTbEdge)
+setp(tbEdge, "size", 20.0)
+setp(tbEdge, "latitudeComp", True)
+setp(tbEdge, "mix", 1.0)
+setp(tbEdge, "stereoMode", 1)
+render(raw_writer(tbEdge, "stereo_tb_edge_blur"), "stereo_tb_edge_blur")
+
+# 8c. Blur VR Side-by-Side: white band on the LEFT eye's own seam (cols 0..7 +
+#     504..511); the right eye (cols 512..1023) must stay black and the blur
+#     must wrap across the left eye's seam.
+rSbs = reader("stereo_sbs_seam.png")
+sbsBlur = a.createNode("fr.inria.built-in.VRBlur")
+sbsBlur.connectInput(0, rSbs)
+setp(sbsBlur, "size", 25.0)
+setp(sbsBlur, "latitudeComp", True)
+setp(sbsBlur, "mix", 1.0)
+setp(sbsBlur, "stereoMode", 2)   # side-by-side
+render(raw_writer(sbsBlur, "stereo_sbs_blur"), "stereo_sbs_blur")
+
+# 8d. Glow VR Top-Bottom: top eye only; the halo must not leak into the bottom eye.
+tbGlow = a.createNode("fr.inria.built-in.VRGlow")
+tbGlow.connectInput(0, rTbMid)
+setp(tbGlow, "size", 25.0)
+setp(tbGlow, "threshold", 0.5)
+setp(tbGlow, "gain", 1.0)
+setp(tbGlow, "mix", 1.0)
+setp(tbGlow, "stereoMode", 1)
+render(raw_writer(tbGlow, "stereo_tb_glow"), "stereo_tb_glow")
+
+# 8e. ChromaticAberration VR Top-Bottom: top eye only; displacement must not
+#     pull the band across the eye boundary into the bottom eye.
+tbCa = a.createNode("fr.inria.built-in.VRChromaticAberration")
+tbCa.connectInput(0, rTbMid)
+setp(tbCa, "aberration", 12.0)
+setp(tbCa, "latitudeComp", True)
+setp(tbCa, "mix", 1.0)
+setp(tbCa, "stereoMode", 1)
+render(raw_writer(tbCa, "stereo_tb_ca"), "stereo_tb_ca")
+
+# 8f. DepthBlur VR Top-Bottom: depth input far in the top eye, near in the
+#     bottom eye; the bottom eye (black source) must stay black.
+rTbDepth = reader("stereo_tb_depth.png")
+tbDblur = a.createNode("fr.inria.built-in.VRDepthBlur")
+tbDblur.connectInput(0, rTbMid)
+tbDblur.connectInput(1, rTbDepth)
+setp(tbDblur, "depthSource", 1)  # Depth input
+setp(tbDblur, "size", 25.0)
+setp(tbDblur, "focus", 0.0)
+setp(tbDblur, "range", 1.0)
+setp(tbDblur, "mix", 1.0)
+setp(tbDblur, "stereoMode", 1)
+render(raw_writer(tbDblur, "stereo_tb_depthblur"), "stereo_tb_depthblur")
+
+# 8g. LightWrap VR Top-Bottom: transparent fg, white bg in the top eye only;
+#     the wrap light must not leak into the bottom eye.
+rTbFg = reader("stereo_tb_fg.png")
+rTbBg = reader("stereo_tb_bg.png")
+tbLw = a.createNode("fr.inria.built-in.VRLightWrap")
+tbLw.connectInput(0, rTbFg)
+tbLw.connectInput(1, rTbBg)
+setp(tbLw, "wrapAmount", 1.0)
+setp(tbLw, "wrapSize", 25.0)
+setp(tbLw, "edgeSoftness", 0.0)
+setp(tbLw, "mix", 1.0)
+setp(tbLw, "stereoMode", 1)
+render(raw_writer(tbLw, "stereo_tb_lightwrap"), "stereo_tb_lightwrap")
 
 for name, w in renders:
     log("render", name)

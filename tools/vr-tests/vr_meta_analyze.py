@@ -81,7 +81,7 @@ def check_gpano(name, attrs, require_stereo):
         fail("%s: GPano:StereoMode = %r, expected top-bottom" % (name, as_text(sm)))
         good = False
     if good:
-        ok("%s: GPano attributes%s" % (name, " (incl. StereoMode)" if sm is not None else " (StereoMode not in OIIO XMP table)"))
+        ok("%s: GPano attributes%s" % (name, " (incl. StereoMode)" if sm is not None else " (no StereoMode)"))
 
 
 def check_off(name, attrs):
@@ -136,7 +136,7 @@ def check_video(name, path, is_mov, on):
 def main():
     d = sys.argv[1] if len(sys.argv) > 1 else "."
     try:
-        for fmt, require_stereo in (("exr", True), ("png", True), ("jpg", False), ("tif", False)):
+        for fmt, require_stereo in (("exr", True), ("png", True), ("jpg", True), ("tif", True)):
             p = os.path.join(d, "vr_on." + fmt)
             if not os.path.isfile(p):
                 fail("missing " + p)
@@ -154,13 +154,15 @@ def main():
             if os.path.isfile(p):
                 data = raw(p)
                 if b"http://ns.google.com/photos/1.0/panorama/" not in data or \
-                   b'GPano:ProjectionType="equirectangular"' not in data:
-                    fail("vr_on.%s: GPano XMP block missing" % fmt)
+                   b"GPano:ProjectionType>equirectangular" not in data or \
+                   b"GPano:StereoMode>top-bottom" not in data:
+                    fail("vr_on.%s: GPano XMP block missing or incomplete (StereoMode)" % fmt)
         p_png = os.path.join(d, "vr_on.png")
         if os.path.isfile(p_png):
             data = raw(p_png)
-            if b"GPano:ProjectionType" not in data or b"top-bottom" not in data:
-                fail("vr_on.png: GPano text chunks missing")
+            if b"GPano:ProjectionType" not in data or b"top-bottom" not in data or \
+               b"XML:com.adobe.xmp" not in data:
+                fail("vr_on.png: GPano text / XMP chunks missing")
 
         # Video metadata
         for ext, on in (("mp4", True), ("mov", True), ("mp4", False)):

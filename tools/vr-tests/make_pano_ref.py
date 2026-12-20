@@ -122,6 +122,41 @@ def main():
     rows = [rgba_row(lambda x: sine_rgba(x)) for _ in range(H)]
     write_png(os.path.join(out, "sine_seam.png"), W, H, 6, rows)
 
+    # ---- Stereo layouts for the stereo-aware VR tools -------------------------
+    # Top-Bottom (over-under): 1024x1024 = two 1024x512 equirect eyes; PNG top
+    # half (rows 0..511) = left eye, bottom half (rows 512..1023) = right eye.
+    TBW, TBH = W, H * 2
+    black = gray_row(lambda x: 0.0)
+    # 1) top eye carries the mid vertical band (blur/glow/CA source); bottom eye black
+    top_mid = [gray_row(band_columns(496, 512)) for _ in range(H)]
+    bot_black = [black for _ in range(H)]
+    write_png(os.path.join(out, "stereo_tb_mid.png"), TBW, TBH, 0, top_mid + bot_black)
+    # 2) top eye has a white strip along its own bottom edge (the rows just above
+    #    the eye boundary): a stereo-aware vertical clamp keeps it out of the
+    #    bottom eye, a naive blur bleeds across the boundary
+    strip = [gray_row(lambda x: 1.0) for _ in range(8)]
+    top_edge = [black for _ in range(H - 8)] + strip
+    write_png(os.path.join(out, "stereo_tb_edge.png"), TBW, TBH, 0, top_edge + bot_black)
+    # 3) background for LightWrap: white top eye, black bottom eye
+    white = gray_row(lambda x: 1.0)
+    write_png(os.path.join(out, "stereo_tb_bg.png"), TBW, TBH, 0,
+              [white for _ in range(H)] + bot_black)
+    # 4) fully transparent RGBA foreground (wrap mask = 1 everywhere)
+    write_png(os.path.join(out, "stereo_tb_fg.png"), TBW, TBH, 6,
+              [rgba_row(lambda x: (0.0, 0.0, 0.0, 0.0)) for _ in range(TBH)])
+    # 5) depth for DepthBlur: far (1.0) in the top eye, near (0.0) in the bottom eye
+    write_png(os.path.join(out, "stereo_tb_depth.png"), TBW, TBH, 0,
+              [white for _ in range(H)] + bot_black)
+
+    # Side-by-Side: 1024x256 = two 512x256 equirect eyes; left half (cols
+    # 0..511) = left eye, right half = right eye. White band on the left eye's
+    # OWN seam (cols 0..7 and 504..511); the right eye stays black.
+    SW, SH = W, H // 2
+    def sbs_seam(x):
+        return 1.0 if (x < 8 or 504 <= x < 512) else 0.0
+    rows = [gray_row(sbs_seam) for _ in range(SH)]
+    write_png(os.path.join(out, "stereo_sbs_seam.png"), SW, SH, 0, rows)
+
     print("PANO_FIXTURES_OK " + out)
 
 

@@ -1,7 +1,8 @@
 #!/bin/bash
-# End-to-end Blender cross-check for the panoramic camera: renders the same 12
-# marker cases as pano_camera_check.py with Blender's Cycles (blender_pano_ref.py)
-# and asserts them with the SAME expected-value table (pano_camera_analyze.py).
+# End-to-end Blender cross-check for the panoramic camera: renders the same
+# marker cases as pano_camera_check.py with Blender's Cycles (blender_pano_ref.py:
+# projection cases + multiview spherical stereo left/right views) and asserts
+# them with the SAME expected-value table (pano_camera_analyze.py).
 # Usage (MSYS2 shell):
 #   tools/vr-tests/run_blender_pano_crosscheck.sh "<path to blender[.exe]>"
 # Needs oiiotool and python on PATH (same as run_vr_check.sh).
@@ -34,7 +35,7 @@ for f in "$B"/pano_*.exr; do
     || { echo "  FAIL oiiotool could not convert $f"; fail=1; }
 done
 
-python "$HERE/pano_camera_analyze.py" "$B" --no-stereo || fail=1
+python "$HERE/pano_camera_analyze.py" "$B" || fail=1
 
 if [ "$fail" = 0 ]; then
   echo "BLENDER PANO CROSSCHECK PASSED"

@@ -4,8 +4,8 @@ Run (via run_vr_meta_check.sh):
     VR_META_SRC=<input image> VR_META_OUT=<dir> NatronRenderer -t vr_meta_check.py
 
 Renders VR_META_SRC through the built-in Write node:
-  - WriteOIIO for .exr / .jpg / .tif; .png with the Encoder knob set to WriteOIIO
-    (the built-in default for .png is the dedicated WritePNG plugin, no GPano)
+  - WriteOIIO for .exr / .jpg / .tif
+  - the default .png writer (WritePNG, which carries its own VR / 360 group)
   - WriteFFmpeg for .mp4 / .mov
 with the VR / 360 knobs: writeVR360 on, vrStereoMode Top-Bottom (index 1),
 vrStitchingSoftware "NatronTest".  Writes vr_on.{exr,jpg,png,tif,mp4,mov} and
@@ -52,9 +52,6 @@ for fmt in ("exr", "jpg", "png", "tif"):
     path = OUT + "/vr_on." + fmt
     w = a.createWriter(path)
     w.connectInput(0, r)
-    if fmt == "png":
-        # 0 Default (WritePNG), 1 WritePNG, 2 WriteOIIO
-        setp(w, "encodingPluginChoice", 2)
     setp(w, "writeVR360", True)
     setp(w, "vrStereoMode", 1)   # top-bottom
     setp(w, "vrStitchingSoftware", "NatronTest")
