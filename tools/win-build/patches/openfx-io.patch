@@ -49,6 +49,253 @@ index 0b2a2a2..c16ba34 100644
  
      if (!avFrameOut->data[0]) {
          int res = av_image_alloc(avFrameOut->data, avFrameOut->linesize, avFrameOut->width, avFrameOut->height, dstPixFmt, 32);
+diff --git a/FFmpeg/WriteFFmpeg.cpp b/FFmpeg/WriteFFmpeg.cpp
+index ca74d9f..96c6e3f 100644
+--- a/FFmpeg/WriteFFmpeg.cpp
++++ b/FFmpeg/WriteFFmpeg.cpp
+@@ -73,6 +73,8 @@ extern "C" {
+ #include <libavutil/imgutils.h>
+ #include <libavutil/mathematics.h>
+ #include <libavutil/opt.h>
++#include <libavutil/spherical.h>
++#include <libavutil/stereo3d.h>
+ #include <libswscale/swscale.h>
+ }
+ #include "IOUtility.h"
+@@ -363,6 +365,31 @@ enum X26xSpeedEnum {
+ #define kParamWriteNCLCHint \
+     "Write nclc data in the colr atom of the video header. QuickTime only."
+ 
++#define kParamVR360 "writeVR360"
++#define kParamVR360Label "Write VR / 360 Spherical Metadata"
++#define kParamVR360Hint \
++    "Write spherical (equirectangular VR / 360) metadata for MP4 / MOV: native ISOBMFF spherical mapping "   \
++    "(MP4 sv3d + st3d boxes, MOV vexu) from stream side data, plus the GSpherical XMP (MOV XMP_ udta atom). " \
++    "ffprobe reports the stream side data as 'Spherical Mapping'."
++#define kParamVRProjectionType "vrProjectionType"
++#define kParamVRProjectionTypeLabel "Projection Type"
++#define kParamVRProjectionTypeHint "Projection of the VR video. Only equirectangular is supported."
++#define kParamVRProjectionTypeOptionEquirectangular "Equirectangular", "360 x 180 latitude / longitude", "equirectangular"
++#define kParamVRStereoMode "vrStereoMode"
++#define kParamVRStereoModeLabel "Stereo Mode"
++#define kParamVRStereoModeHint \
++    "Packing of the video frames for stereo VR. Monoscopic writes no 3D stereo metadata; Top-Bottom / " \
++    "Side-by-Side also write the stereo 3D side data (st3d box / GSpherical StereoMode)."
++#define kParamVRStereoModeOptionMono "Monoscopic", "Single view panorama", "mono"
++#define kParamVRStereoModeOptionTB "Top-Bottom", "Top half left eye, bottom half right eye", "top-bottom"
++#define kParamVRStereoModeOptionLR "Side-by-Side", "Left half left eye, right half right eye", "left-right"
++#define kParamVRStitched "vrStitched"
++#define kParamVRStitchedLabel "Stitched"
++#define kParamVRStitchedHint "GSpherical:Stitched flag of the XMP metadata (the panorama is already stitched)."
++#define kParamVRStitchingSoftware "vrStitchingSoftware"
++#define kParamVRStitchingSoftwareLabel "Stitching Software"
++#define kParamVRStitchingSoftwareHint "GSpherical:StitchingSoftware of the XMP metadata."
++
+ #define kParamLibraryInfo "libraryInfo"
+ #define kParamLibraryInfoLabel "FFmpeg Info...", "Display information about the underlying library."
+ 
+@@ -1151,6 +1178,13 @@ private:
+ #endif
+     BooleanParam* _fastStart;
+ 
++    // VR / 360 spherical metadata
++    BooleanParam* _writeVR360;
++    ChoiceParam*  _vrProjectionType;
++    ChoiceParam*  _vrStereoMode;
++    BooleanParam* _vrStitched;
++    StringParam*  _vrStitchingSoftware;
++
+ #if OFX_FFMPEG_SCRATCHBUFFER
+     // Used in writeVideo as a contiguous buffer. The size of the buffer remains throughout
+     // the encoding of the whole video. Since the plug-in is instanceSafe, we do not need to lock it
+@@ -1417,6 +1451,11 @@ WriteFFmpegPlugin::WriteFFmpegPlugin(OfxImageEffectHandle handle,
+     , _gopSize(nullptr)
+     , _bFrames(nullptr)
+     , _writeNCLC(nullptr)
++    , _writeVR360(nullptr)
++    , _vrProjectionType(nullptr)
++    , _vrStereoMode(nullptr)
++    , _vrStitched(nullptr)
++    , _vrStitchingSoftware(nullptr)
+ #if OFX_FFMPEG_MBDECISION
+     , _mbDecision(nullptr)
+ #endif
+@@ -1459,6 +1498,11 @@ WriteFFmpegPlugin::WriteFFmpegPlugin(OfxImageEffectHandle handle,
+     _writeTimecode = fetchBooleanParam(kParamWriteTimeCode);
+ #endif
+     _fastStart = fetchBooleanParam(kParamFastStart);
++    _writeVR360 = fetchBooleanParam(kParamVR360);
++    _vrProjectionType = fetchChoiceParam(kParamVRProjectionType);
++    _vrStereoMode = fetchChoiceParam(kParamVRStereoMode);
++    _vrStitched = fetchBooleanParam(kParamVRStitched);
++    _vrStitchingSoftware = fetchStringParam(kParamVRStitchingSoftware);
+ 
+     // finally
+     syncPrivateData();
+@@ -3928,6 +3972,86 @@ WriteFFmpegPlugin::beginEncode(const string& filename,
+         AVDictionary* header_params = nullptr;
+         av_dict_set(&header_params, "movflags", movflags.c_str(), 0);
+ 
++        // VR / 360 spherical metadata: native ISOBMFF spherical mapping (MP4
++        // sv3d + st3d, MOV vexu) from coded side data on the video stream, plus
++        // the GSpherical XMP (movenc writes the "xmp" metadata as the XMP_ udta
++        // atom for MOV). MP4 writes sv3d / st3d only when strict_std_compliance
++        // <= FF_COMPLIANCE_UNOFFICIAL (movenc.c).
++        if (_writeVR360 && _writeVR360->getValue()) {
++            const char* ofmt = _formatContext->oformat ? _formatContext->oformat->name : "";
++            const bool isMp4 = (ofmt && !strcmp(ofmt, "mp4"));
++            const bool isMov = (ofmt && !strcmp(ofmt, "mov"));
++            if (isMp4 || isMov) {
++                int stereoMode = 0;
++                if (_vrStereoMode) {
++                    _vrStereoMode->getValue(stereoMode);
++                }
++                bool stitched = true;
++                if (_vrStitched) {
++                    _vrStitched->getValue(stitched);
++                }
++                std::string stitchingSoftware = "Natron";
++                if (_vrStitchingSoftware) {
++                    _vrStitchingSoftware->getValue(stitchingSoftware);
++                }
++
++                AVStream* vst = _streamVideo.stream;
++                if (vst && vst->codecpar) {
++                    size_t sdSize = 0;
++                    AVSphericalMapping* map = av_spherical_alloc(&sdSize);
++                    if (map) {
++                        map->projection = AV_SPHERICAL_EQUIRECTANGULAR;
++                        map->yaw = map->pitch = map->roll = 0;
++                        map->bound_left = map->bound_top = map->bound_right = map->bound_bottom = 0;
++                        map->padding = 0;
++                        if (!av_packet_side_data_add(&vst->codecpar->coded_side_data,
++                                                     &vst->codecpar->nb_coded_side_data,
++                                                     AV_PKT_DATA_SPHERICAL, map, sdSize, 0)) {
++                            av_free(map);
++                        }
++                    }
++                    if (stereoMode == 1 || stereoMode == 2) {
++                        size_t stSize = 0;
++                        AVStereo3D* st = av_stereo3d_alloc_size(&stSize);
++                        if (st) {
++                            st->type = (stereoMode == 1) ? AV_STEREO3D_TOPBOTTOM : AV_STEREO3D_SIDEBYSIDE;
++                            st->flags = 0;
++                            st->view = AV_STEREO3D_VIEW_PACKED;
++                            if (!av_packet_side_data_add(&vst->codecpar->coded_side_data,
++                                                         &vst->codecpar->nb_coded_side_data,
++                                                         AV_PKT_DATA_STEREO3D, st, stSize, 0)) {
++                                av_free(st);
++                            }
++                        }
++                    }
++                }
++                if (isMp4) {
++                    _formatContext->strict_std_compliance = FF_COMPLIANCE_UNOFFICIAL;
++                }
++
++                std::string xmp =
++                    "<?xpacket begin=\"\xEF\xBB\xBF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>"
++                    "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">"
++                    "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
++                    "<rdf:Description rdf:about=\"\" xmlns:GSpherical=\"http://ns.google.com/videos/1.0/spherical/\">"
++                    "<GSpherical:Spherical>true</GSpherical:Spherical>"
++                    "<GSpherical:Stitched>";
++                xmp += stitched ? "true" : "false";
++                xmp += "</GSpherical:Stitched>";
++                if (!stitchingSoftware.empty()) {
++                    xmp += "<GSpherical:StitchingSoftware>" + stitchingSoftware + "</GSpherical:StitchingSoftware>";
++                }
++                xmp += "<GSpherical:ProjectionType>equirectangular</GSpherical:ProjectionType>";
++                if (stereoMode == 1) {
++                    xmp += "<GSpherical:StereoMode>top-bottom</GSpherical:StereoMode>";
++                } else if (stereoMode == 2) {
++                    xmp += "<GSpherical:StereoMode>left-right</GSpherical:StereoMode>";
++                }
++                xmp += "</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>";
++                av_dict_set(&_formatContext->metadata, "xmp", xmp.c_str(), 0);
++            }
++        }
++
+         error = avformat_write_header(_formatContext, NULL);
+         if (error < 0) {
+             // Report the error.
+@@ -5512,6 +5636,76 @@ WriteFFmpegPluginFactory::describeInContext(ImageEffectDescriptor& desc,
+         }
+     }
+ 
++    /////////// VR / 360 group
++    {
++        GroupParamDescriptor* group = desc.defineGroupParam("vr360");
++        group->setLabel("VR / 360");
++        group->setOpen(false);
++        if (page) {
++            page->addChild(*group);
++        }
++
++        {
++            BooleanParamDescriptor* param = desc.defineBooleanParam(kParamVR360);
++            param->setLabel(kParamVR360Label);
++            param->setHint(kParamVR360Hint);
++            param->setDefault(false);
++            param->setAnimates(false);
++            param->setParent(*group);
++            if (page) {
++                page->addChild(*param);
++            }
++        }
++        {
++            ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamVRProjectionType);
++            param->setLabel(kParamVRProjectionTypeLabel);
++            param->setHint(kParamVRProjectionTypeHint);
++            param->appendOption(kParamVRProjectionTypeOptionEquirectangular);
++            param->setDefault(0);
++            param->setAnimates(false);
++            param->setParent(*group);
++            if (page) {
++                page->addChild(*param);
++            }
++        }
++        {
++            ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamVRStereoMode);
++            param->setLabel(kParamVRStereoModeLabel);
++            param->setHint(kParamVRStereoModeHint);
++            param->appendOption(kParamVRStereoModeOptionMono);
++            param->appendOption(kParamVRStereoModeOptionTB);
++            param->appendOption(kParamVRStereoModeOptionLR);
++            param->setDefault(0);
++            param->setAnimates(false);
++            param->setParent(*group);
++            if (page) {
++                page->addChild(*param);
++            }
++        }
++        {
++            BooleanParamDescriptor* param = desc.defineBooleanParam(kParamVRStitched);
++            param->setLabel(kParamVRStitchedLabel);
++            param->setHint(kParamVRStitchedHint);
++            param->setDefault(true);
++            param->setAnimates(false);
++            param->setParent(*group);
++            if (page) {
++                page->addChild(*param);
++            }
++        }
++        {
++            StringParamDescriptor* param = desc.defineStringParam(kParamVRStitchingSoftware);
++            param->setLabel(kParamVRStitchingSoftwareLabel);
++            param->setHint(kParamVRStitchingSoftwareHint);
++            param->setDefault("Natron");
++            param->setAnimates(false);
++            param->setParent(*group);
++            if (page) {
++                page->addChild(*param);
++            }
++        }
++    }
++
+     /////////// Advanced group
+     {
+         GroupParamDescriptor* group = desc.defineGroupParam(kParamAdvanced);
 diff --git a/IOSupport/GenericOCIO.cpp b/IOSupport/GenericOCIO.cpp
 index 30ffb3b..fd0addd 100644
 --- a/IOSupport/GenericOCIO.cpp
@@ -549,10 +796,67 @@ index 8e1eec6..d920b1c 100644
      // teardown is dangerous if there are other users
      ImageCache::destroy(sharedcache);
 diff --git a/OIIO/WriteOIIO.cpp b/OIIO/WriteOIIO.cpp
-index 801a9a4..96208e6 100644
+index 801a9a4..50ca723 100644
 --- a/OIIO/WriteOIIO.cpp
 +++ b/OIIO/WriteOIIO.cpp
-@@ -935,7 +935,7 @@ WriteOIIOPlugin::beginEncodeParts(void* user_data,
+@@ -229,6 +229,23 @@ enum EParamTileSize {
+     eParamTileSize512
+ };
+ 
++#define kParamVR360 "writeVR360"
++#define kParamVR360Label "Write VR / 360 Spherical Metadata"
++#define kParamVR360Hint \
++    "Write GPano spherical panorama metadata with each image: ProjectionType (equirectangular), "        \
++    "UsePanoramaViewer, FullPano / CroppedArea pixel sizes, StereoMode and StitchingSoftware. EXR: "    \
++    "header attributes; JPEG / TIFF: XMP (OIIO's XMP encoder; StereoMode is not in its table so it "   \
++    "lands only as an EXR attribute); PNG: tEXt chunks."
++#define kParamVRStereoMode "vrStereoMode"
++#define kParamVRStereoModeLabel "Stereo Mode"
++#define kParamVRStereoModeHint "Stereo packing of the panorama frames (GPano StereoMode)."
++#define kParamVRStereoModeOptionMono "Monoscopic", "Single view panorama", "monoscopic"
++#define kParamVRStereoModeOptionTB "Top-Bottom", "Top half left eye, bottom half right eye", "top-bottom"
++#define kParamVRStereoModeOptionLR "Side-by-Side", "Left half left eye, right half right eye", "left-right"
++#define kParamVRStitchingSoftware "vrStitchingSoftware"
++#define kParamVRStitchingSoftwareLabel "Stitching Software"
++#define kParamVRStitchingSoftwareHint "GPano StitchingSoftware. Empty: attribute not written."
++
+ #define kParamProcessAllLayers "processAllLayers"
+ #define kParamProcessAllLayersLabel "All Layers"
+ #define kParamProcessAllLayersHint "When checked, all layers will be written to the file"
+@@ -378,6 +395,10 @@ private:
+     ChoiceParam* _views;
+     std::list<string> _currentInputComponents;
+     std::list<string> _availableViews;
++    // VR / 360 spherical metadata (GPano)
++    BooleanParam* _writeVR360;
++    ChoiceParam* _vrStereoMode;
++    StringParam* _vrStitchingSoftware;
+ };
+ 
+ WriteOIIOPlugin::WriteOIIOPlugin(OfxImageEffectHandle handle,
+@@ -395,6 +416,9 @@ WriteOIIOPlugin::WriteOIIOPlugin(OfxImageEffectHandle handle,
+     , _views(NULL)
+     , _currentInputComponents()
+     , _availableViews()
++    , _writeVR360(NULL)
++    , _vrStereoMode(NULL)
++    , _vrStitchingSoftware(NULL)
+ {
+ 
+     _bitDepth = fetchChoiceParam(kParamBitDepth);
+@@ -420,6 +444,11 @@ WriteOIIOPlugin::WriteOIIOPlugin(OfxImageEffectHandle handle,
+     string filename;
+     _fileParam->getValue(filename);
+     refreshParamsVisibility(filename);
++
++    _writeVR360 = fetchBooleanParam(kParamVR360);
++    _vrStereoMode = fetchChoiceParam(kParamVRStereoMode);
++    _vrStitchingSoftware = fetchStringParam(kParamVRStitchingSoftware);
++
+     initOIIOThreads();
+ }
+ 
+@@ -935,7 +964,7 @@ WriteOIIOPlugin::beginEncodeParts(void* user_data,
          return;
      }
  
@@ -561,6 +865,98 @@ index 801a9a4..96208e6 100644
      // size_t sizeOfChannel = 0;
      int bitsPerSample = 0;
      int finalBitDepth_i;
+@@ -1157,6 +1186,39 @@ WriteOIIOPlugin::beginEncodeParts(void* user_data,
+         spec.attribute("PixelAspectRatio", pixelAspectRatio);
+     }
+ 
++    // VR / 360 spherical panorama metadata (GPano). Plain GPano:* attributes
++    // are what OIIO serializes: EXR keeps them as header attributes, JPEG and
++    // TIFF encode the known ones into XMP (tiffutils encode_xmp), PNG stores
++    // them as tEXt chunks (OIIO 3.1.15 does not emit PNG XMP iTXt).
++    bool writeVR360 = false;
++    if (_writeVR360) {
++        _writeVR360->getValue(writeVR360);
++    }
++    if (writeVR360) {
++        int vrStereo = 0;
++        if (_vrStereoMode) {
++            _vrStereoMode->getValue(vrStereo);
++        }
++        std::string stitchingSoftware;
++        if (_vrStitchingSoftware) {
++            _vrStitchingSoftware->getValue(stitchingSoftware);
++        }
++        const std::string w = std::to_string(spec.width);
++        const std::string h = std::to_string(spec.height);
++        spec.attribute("GPano:ProjectionType", "equirectangular");
++        spec.attribute("GPano:UsePanoramaViewer", "True");
++        spec.attribute("GPano:FullPanoWidthPixels", w);
++        spec.attribute("GPano:FullPanoHeightPixels", h);
++        spec.attribute("GPano:CroppedAreaImageWidthPixels", w);
++        spec.attribute("GPano:CroppedAreaImageHeightPixels", h);
++        spec.attribute("GPano:CroppedAreaLeftPixels", "0");
++        spec.attribute("GPano:CroppedAreaTopPixels", "0");
++        spec.attribute("GPano:StereoMode", vrStereo == 1 ? "top-bottom" : (vrStereo == 2 ? "left-right" : "monoscopic"));
++        if (!stitchingSoftware.empty()) {
++            spec.attribute("GPano:StitchingSoftware", stitchingSoftware);
++        }
++    }
++
+     if (data->output->supports("tiles")) {
+         spec.x = bounds.x1;
+         spec.y = bounds.y1;
+@@ -1762,6 +1824,51 @@ WriteOIIOPluginFactory::describeInContext(ImageEffectDescriptor& desc,
+             }
+         }
+     }
++    /////////// VR / 360 group (GPano spherical panorama metadata)
++    {
++        GroupParamDescriptor* group = desc.defineGroupParam("vr360");
++        group->setLabel("VR / 360");
++        group->setOpen(false);
++        if (page) {
++            page->addChild(*group);
++        }
++        {
++            BooleanParamDescriptor* param = desc.defineBooleanParam(kParamVR360);
++            param->setLabel(kParamVR360Label);
++            param->setHint(kParamVR360Hint);
++            param->setDefault(false);
++            param->setAnimates(false);
++            param->setParent(*group);
++            if (page) {
++                page->addChild(*param);
++            }
++        }
++        {
++            ChoiceParamDescriptor* param = desc.defineChoiceParam(kParamVRStereoMode);
++            param->setLabel(kParamVRStereoModeLabel);
++            param->setHint(kParamVRStereoModeHint);
++            param->appendOption(kParamVRStereoModeOptionMono);
++            param->appendOption(kParamVRStereoModeOptionTB);
++            param->appendOption(kParamVRStereoModeOptionLR);
++            param->setDefault(0);
++            param->setAnimates(false);
++            param->setParent(*group);
++            if (page) {
++                page->addChild(*param);
++            }
++        }
++        {
++            StringParamDescriptor* param = desc.defineStringParam(kParamVRStitchingSoftware);
++            param->setLabel(kParamVRStitchingSoftwareLabel);
++            param->setHint(kParamVRStitchingSoftwareHint);
++            param->setDefault("Natron");
++            param->setAnimates(false);
++            param->setParent(*group);
++            if (page) {
++                page->addChild(*param);
++            }
++        }
++    }
+     {
+         PushButtonParamDescriptor* param = desc.definePushButtonParam(kParamLibraryInfo);
+         param->setLabelAndHint(kParamLibraryInfoLabel);
 diff --git a/PNG/ReadPNG.cpp b/PNG/ReadPNG.cpp
 index 5b1991f..fbc7ae5 100644
 --- a/PNG/ReadPNG.cpp
