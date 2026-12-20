@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cctype>
+#include <cfloat>
 #include <cstdlib>
 #include <atomic>
 #include <cstring>
@@ -3693,16 +3694,21 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
                 cam->set_fisheye_polynomial_k4((float)panorama->polyK[4]);
                 cam->set_central_cylindrical_range_u_min((float)panorama->cylUMin);
                 cam->set_central_cylindrical_range_u_max((float)panorama->cylUMax);
-                cam->set_central_cylindrical_range_v_min((float)panorama->cylVMin);
-                cam->set_central_cylindrical_range_v_max((float)panorama->cylVMax);
+                // Blender's central_cylindrical_radius divides the V range
+                // before it reaches the Cycles sockets.
+                const double cylRadius = (panorama->cylRadius > 1e-9) ? panorama->cylRadius : 1.0;
+                cam->set_central_cylindrical_range_v_min((float)(panorama->cylVMin / cylRadius));
+                cam->set_central_cylindrical_range_v_max((float)(panorama->cylVMax / cylRadius));
 
                 // Spherical stereo: eye offset + convergence + pole merge (the
                 // kernel only applies the offset when stereo_eye != NONE, i.e.
-                // interocular_offset != 0).
+                // interocular_offset != 0). Parallel convergence = FLT_MAX (no D
+                // modification in spherical_stereo_transform).
                 const int eye = std::max(0, std::min(2, panorama->stereoEye));
                 cam->set_stereo_eye((ccl::Camera::StereoEye)eye);
                 cam->set_interocular_distance((float)panorama->interocular);
-                cam->set_convergence_distance((float)panorama->convergence);
+                cam->set_convergence_distance(panorama->convergenceMode == 1 ? FLT_MAX
+                                                                              : (float)panorama->convergence);
                 cam->set_use_pole_merge(panorama->poleMerge);
                 cam->set_pole_merge_angle_from((float)panorama->poleMergeFrom);
                 cam->set_pole_merge_angle_to((float)panorama->poleMergeTo);
