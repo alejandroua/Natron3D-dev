@@ -81,6 +81,11 @@ struct Camera3DNodePrivate
     KnobDoubleWPtr panoramaLongitudeMin, panoramaLongitudeMax;
     KnobDoubleWPtr panoramaK0, panoramaK1, panoramaK2, panoramaK3, panoramaK4;
     KnobDoubleWPtr panoramaCylUMin, panoramaCylUMax, panoramaCylVMin, panoramaCylVMax;
+    // Panorama stereo (Cycles spherical stereo; visible when panoramic)
+    KnobChoiceWPtr panoramaStereoEye;
+    KnobDoubleWPtr panoramaInterocular, panoramaConvergence;
+    KnobBoolWPtr panoramaPoleMerge;
+    KnobDoubleWPtr panoramaPoleMergeFrom, panoramaPoleMergeTo;
 
     // Depth of Field (F-Stop on Lens page; other DOF params on CyclesRender)
     KnobDoubleWPtr fStop;
@@ -443,6 +448,33 @@ Camera3DNode::initializeKnobs()
     _imp->panoramaCylVMax = mkPanoDouble("panoramaCylVMax", tr("Cylindrical V Max"), 1.0, -10.0, 10.0,
         tr("Central cylindrical maximum vertical coordinate (Cycles central_cylindrical_range_v_max; z / horizontal distance)."));
     {
+        KnobChoicePtr k = AppManager::createKnob<KnobChoice>(this, tr("Stereo Eye"));
+        k->setName("panoramaStereoEye");
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("none", "None", "No stereo offset (mono panorama)"));
+        entries.push_back(ChoiceOption("left", "Left", "Left eye of the spherical stereo pair"));
+        entries.push_back(ChoiceOption("right", "Right", "Right eye of the spherical stereo pair"));
+        k->populateChoices(entries);
+        k->setDefaultValue(0);
+        k->setHintToolTip(tr("Spherical stereo eye rendered by Cycles. Left / Right shift the panorama ray origin by half the interocular distance and converge at the convergence distance."));
+        lensPage->addKnob(k); _imp->panoramaStereoEye = k;
+    }
+    _imp->panoramaInterocular = mkPanoDouble("panoramaInterocular", tr("Interocular Distance"), 0.065, 0.0, 100.0,
+        tr("Eye separation in scene units for spherical stereo (Cycles interocular_distance)."));
+    _imp->panoramaConvergence = mkPanoDouble("panoramaConvergence", tr("Convergence Distance"), 1.95, 0.0001, 1000.0,
+        tr("Distance where the left/right panorama views converge (Cycles convergence_distance)."));
+    {
+        KnobBoolPtr k = AppManager::createKnob<KnobBool>(this, tr("Pole Merge"));
+        k->setName("panoramaPoleMerge");
+        k->setDefaultValue(false);
+        k->setHintToolTip(tr("Fade the spherical stereo offset to zero near the poles (Cycles use_pole_merge)."));
+        lensPage->addKnob(k); _imp->panoramaPoleMerge = k;
+    }
+    _imp->panoramaPoleMergeFrom = mkPanoDouble("panoramaPoleMergeFrom", tr("Pole Merge From (deg)"), 60.0, 0.0, 90.0,
+        tr("Latitude above which the stereo offset starts fading to zero (Cycles pole_merge_angle_from)."));
+    _imp->panoramaPoleMergeTo = mkPanoDouble("panoramaPoleMergeTo", tr("Pole Merge To (deg)"), 75.0, 0.0, 90.0,
+        tr("Latitude where the stereo offset reaches zero (Cycles pole_merge_angle_to)."));
+    {
         KnobDoublePtr k = AppManager::createKnob<KnobDouble>(this, tr("F-Stop"));
         k->setName("fStop");
         k->setDefaultValue(2.8);
@@ -751,6 +783,12 @@ Camera3DNode::knobChanged(KnobI* k, ValueChangedReasonEnum reason,
             return true;
         }
     }
+    if (KnobIPtr poleK = _imp->panoramaPoleMerge.lock()) {
+        if (k == poleK.get()) {
+            updatePanoramaVisibility();
+            return true;
+        }
+    }
 
     return false;
 }
@@ -789,6 +827,23 @@ Camera3DNode::updatePanoramaVisibility()
     if (KnobDoublePtr k = _imp->panoramaCylUMax.lock()) k->setSecret(!showCyl);
     if (KnobDoublePtr k = _imp->panoramaCylVMin.lock()) k->setSecret(!showCyl);
     if (KnobDoublePtr k = _imp->panoramaCylVMax.lock()) k->setSecret(!showCyl);
+
+    // Spherical stereo knobs (all panorama types; pole-merge angles only when on).
+    bool showPoleAngles = pano;
+    if (KnobBoolPtr k = _imp->panoramaPoleMerge.lock()) showPoleAngles = pano && k->getValue();
+    if (KnobChoicePtr k = _imp->panoramaStereoEye.lock()) k->setSecret(!pano);
+    if (KnobDoublePtr k = _imp->panoramaInterocular.lock()) k->setSecret(!pano);
+    if (KnobDoublePtr k = _imp->panoramaConvergence.lock()) k->setSecret(!pano);
+    if (KnobBoolPtr k = _imp->panoramaPoleMerge.lock()) k->setSecret(!pano);
+    if (KnobDoublePtr k = _imp->panoramaPoleMergeFrom.lock()) k->setSecret(!showPoleAngles);
+    if (KnobDoublePtr k = _imp->panoramaPoleMergeTo.lock()) k->setSecret(!showPoleAngles);
+
+    // Perspective-only lens knobs: hidden while panoramic (the panorama kernels
+    // ignore focal length and lens shift; the apertures stay — the fisheye
+    // sensor fit uses them).
+    if (KnobDoublePtr k = _imp->focalLength.lock()) k->setSecret(pano);
+    if (KnobDoublePtr k = _imp->lensShiftX.lock()) k->setSecret(pano);
+    if (KnobDoublePtr k = _imp->lensShiftY.lock()) k->setSecret(pano);
 }
 
 void
@@ -1129,6 +1184,13 @@ Camera3DNode::getCameraPanorama(double time) const
     if (KnobDoublePtr k = _imp->panoramaCylUMax.lock()) p.cylUMax = k->getValueAtTime(time) * deg2rad;
     if (KnobDoublePtr k = _imp->panoramaCylVMin.lock()) p.cylVMin = k->getValueAtTime(time);
     if (KnobDoublePtr k = _imp->panoramaCylVMax.lock()) p.cylVMax = k->getValueAtTime(time);
+    if (KnobChoicePtr k = _imp->panoramaStereoEye.lock())
+        p.stereoEye = std::max(0, std::min(2, (int)k->getValue()));
+    if (KnobDoublePtr k = _imp->panoramaInterocular.lock()) p.interocular = k->getValueAtTime(time);
+    if (KnobDoublePtr k = _imp->panoramaConvergence.lock()) p.convergence = k->getValueAtTime(time);
+    if (KnobBoolPtr k = _imp->panoramaPoleMerge.lock()) p.poleMerge = k->getValue();
+    if (KnobDoublePtr k = _imp->panoramaPoleMergeFrom.lock()) p.poleMergeFrom = k->getValueAtTime(time) * deg2rad;
+    if (KnobDoublePtr k = _imp->panoramaPoleMergeTo.lock()) p.poleMergeTo = k->getValueAtTime(time) * deg2rad;
     return p;
 }
 

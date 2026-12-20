@@ -55,6 +55,15 @@ struct CameraPanorama
     double cylUMax = M_PI;
     double cylVMin = -1.0;
     double cylVMax = 1.0;
+
+    // Spherical stereo (Cycles panoramic stereo). stereoEye: 0 none, 1 left,
+    // 2 right (Cycles Camera::STEREO_NONE/STEREO_LEFT/STEREO_RIGHT).
+    int stereoEye = 0;
+    double interocular = 0.065;          // eye separation (scene units)
+    double convergence = 1.95;           // convergence distance = 30 * 0.065
+    bool poleMerge = false;
+    double poleMergeFrom = M_PI / 3.0;          // 60 deg
+    double poleMergeTo = 5.0 * M_PI / 12.0;     // 75 deg
 };
 
 /**

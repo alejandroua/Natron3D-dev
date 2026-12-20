@@ -1182,6 +1182,10 @@ CyclesRender::render(const RenderActionArgs& args)
             for (int i = 0; i < 5; ++i) hashFloat(pano.polyK[i]);
             hashFloat(pano.cylUMin); hashFloat(pano.cylUMax);
             hashFloat(pano.cylVMin); hashFloat(pano.cylVMax);
+            sceneHash = hashCombine(sceneHash, (U64)pano.stereoEye);
+            hashFloat(pano.interocular); hashFloat(pano.convergence);
+            sceneHash = hashCombine(sceneHash, pano.poleMerge ? 1ULL : 0ULL);
+            hashFloat(pano.poleMergeFrom); hashFloat(pano.poleMergeTo);
         }
 
         // Settings

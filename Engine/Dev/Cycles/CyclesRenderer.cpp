@@ -3696,6 +3696,18 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
                 cam->set_central_cylindrical_range_v_min((float)panorama->cylVMin);
                 cam->set_central_cylindrical_range_v_max((float)panorama->cylVMax);
 
+                // Spherical stereo: eye offset + convergence + pole merge (the
+                // kernel only applies the offset when stereo_eye != NONE, i.e.
+                // interocular_offset != 0).
+                const int eye = std::max(0, std::min(2, panorama->stereoEye));
+                cam->set_stereo_eye((ccl::Camera::StereoEye)eye);
+                cam->set_interocular_distance((float)panorama->interocular);
+                cam->set_convergence_distance((float)panorama->convergence);
+                cam->set_use_pole_merge(panorama->poleMerge);
+                cam->set_pole_merge_angle_from((float)panorama->poleMergeFrom);
+                cam->set_pole_merge_angle_to((float)panorama->poleMergeTo);
+                cam->set_use_spherical_stereo(eye != 0);
+
                 // Panorama sampling reads rastertocamera directly as (u,v) in
                 // [0,1]^2, so full-frame viewplane/borders (Cycles' panorama
                 // default) are required regardless of the render resolution.
