@@ -1,4 +1,4 @@
-﻿/* ***** BEGIN LICENSE BLOCK *****
+/* ***** BEGIN LICENSE BLOCK *****
  * This file is part of Natron <https://natrongithub.github.io/>,
  * (C) 2018-2023 The Natron developers
  *
@@ -49,6 +49,7 @@ struct VRLightWrapPrivate
     KnobDoubleWPtr wrapSize;
     KnobDoubleWPtr edgeSoftness;
     KnobChoiceWPtr combine;
+    KnobChoiceWPtr stereoMode;
     KnobDoubleWPtr mix;
 };
 
@@ -194,6 +195,18 @@ VRLightWrap::initializeKnobs()
                              "composite (1)."));
         page->addKnob(k); _imp->mix = k;
     }
+    {
+        KnobChoicePtr k = AppManager::createKnob<KnobChoice>(this, tr("Stereo Mode"));
+        k->setName("stereoMode");
+        std::vector<ChoiceOption> opts;
+        opts.push_back(ChoiceOption("mono", "Mono", "Single equirectangular image (full frame)."));
+        opts.push_back(ChoiceOption("top-bottom", "Top-Bottom (Over-Under)", "Two equirect eyes stacked vertically: top half = left eye, bottom half = right eye."));
+        opts.push_back(ChoiceOption("side-by-side", "Side-by-Side", "Two equirect eyes side by side: left half = left eye, right half = right eye."));
+        k->populateChoices(opts);
+        k->setDefaultValue(0);
+        k->setHintToolTip(tr("Stereo layout of the input. Stereo modes filter each eye as an independent equirectangular map: the seam wraps inside each eye and the poles clamp at the eye's own top/bottom rows, so nothing bleeds across the boundary between the eyes."));
+        page->addKnob(k); _imp->stereoMode = k;
+    }
 }
 
 StatusEnum
@@ -220,6 +233,7 @@ VRLightWrap::render(const RenderActionArgs& args)
     const double softnessVal = std::max(0.0, _imp->edgeSoftness.lock()->getValueAtTime(args.time));
     const int    combine     = _imp->combine.lock()->getValue();
     const double mixVal      = _imp->mix.lock()->getValueAtTime(args.time);
+    const int    stereoVal   = _imp->stereoMode.lock() ? _imp->stereoMode.lock()->getValue() : 0;
 
     const RectI srcBounds = srcImg->getBounds();
     const RectI outBounds = outImg->getBounds();
@@ -312,71 +326,77 @@ VRLightWrap::render(const RenderActionArgs& args)
         }
     }
 
-    // Blurred background light (seam-safe).
-    std::vector<float> bgWrapped((size_t)W * H * kBufCh);
-    if (wrapSizeVal > 1e-4) {
-        VRFilterCore::BlurParams bp;
-        bp.sigmaX = wrapSizeVal * pxScale;
-        bp.sigmaY = wrapSizeVal * pxScale;
-        bp.sizeXFactor = 1.0;
-        bp.quality = 2;
-        bp.latitudeComp = true;
-        bp.width = W;
-        bp.height = H;
-        VRFilterCore::wrapBlur(&bg[0], &bgWrapped[0], W, H, kBufCh, bp,
-                               std::function<bool()>( [this]() { return aborted(); } ));
-    } else {
-        std::memcpy(&bgWrapped[0], &bg[0], (size_t)W * H * kBufCh * sizeof(float));
-    }
-    if ( aborted() ) return eStatusOK;
+    // Per eye of the stereo layout (mono = whole frame): blur the background
+    // light, build the foreground edge band and composite the wrap. Each eye
+    // keeps its own seam and poles, so nothing bleeds across the eye boundary.
+    const float fAmount = (float)amountVal;
+    const float fMix = (float)mixVal;
+    const float invMix = 1.0f - fMix;
+    std::vector<VRFilterCore::EyeRect> eyes;
+    VRFilterCore::stereoEyes(W, H, stereoVal, eyes);
+    std::vector<float> dstFull((size_t)W * H * nComp, 0.0f);
+    for (std::size_t ei = 0; ei < eyes.size(); ++ei) {
+        const VRFilterCore::EyeRect& er = eyes[ei];
+        const int w = er.w;
+        const int h = er.h;
+        std::vector<float> eyeSrc((size_t)w * h * kBufCh);
+        std::vector<float> eyeBg((size_t)w * h * kBufCh);
+        VRFilterCore::extractEye(&src[0], W, H, kBufCh, er, &eyeSrc[0]);
+        VRFilterCore::extractEye(&bg[0], W, H, kBufCh, er, &eyeBg[0]);
 
-    // Edge band from the source alpha: band = max(0, blur(1-a) - (1-a)) puts the wrap on
-    // the foreground edge; softness = 0 keeps the classic (1-a) mask.
-    std::vector<float> band((size_t)W * H);
-    {
-        for (size_t i = 0; i < (size_t)W * H; ++i) {
-            const float a = src[i * kBufCh + 3];
-            band[i] = 1.0f - a;
-        }
-        if (softnessVal > 1e-4) {
-            std::vector<float> blurredBand((size_t)W * H);
+        // Blurred background light (seam-safe).
+        std::vector<float> bgWrapped((size_t)w * h * kBufCh);
+        if (wrapSizeVal > 1e-4) {
             VRFilterCore::BlurParams bp;
-            bp.sigmaX = softnessVal * pxScale;
-            bp.sigmaY = softnessVal * pxScale;
+            bp.sigmaX = wrapSizeVal * pxScale;
+            bp.sigmaY = wrapSizeVal * pxScale;
             bp.sizeXFactor = 1.0;
             bp.quality = 2;
             bp.latitudeComp = true;
-            bp.width = W;
-            bp.height = H;
-            VRFilterCore::wrapBlur(&band[0], &blurredBand[0], W, H, 1, bp,
+            bp.width = w;
+            bp.height = h;
+            VRFilterCore::wrapBlur(&eyeBg[0], &bgWrapped[0], w, h, kBufCh, bp,
                                    std::function<bool()>( [this]() { return aborted(); } ));
-            for (size_t i = 0; i < (size_t)W * H; ++i) {
-                float b = blurredBand[i] - band[i];
-                band[i] = b > 0.0f ? b : 0.0f;
+        } else {
+            std::memcpy(&bgWrapped[0], &eyeBg[0], (size_t)w * h * kBufCh * sizeof(float));
+        }
+        if ( aborted() ) return eStatusOK;
+
+        // Edge band from the source alpha: band = max(0, blur(1-a) - (1-a)) puts the wrap on
+        // the foreground edge; softness = 0 keeps the classic (1-a) mask.
+        std::vector<float> band((size_t)w * h);
+        {
+            for (size_t i = 0; i < (size_t)w * h; ++i) {
+                const float a = eyeSrc[i * kBufCh + 3];
+                band[i] = 1.0f - a;
+            }
+            if (softnessVal > 1e-4) {
+                std::vector<float> blurredBand((size_t)w * h);
+                VRFilterCore::BlurParams bp;
+                bp.sigmaX = softnessVal * pxScale;
+                bp.sigmaY = softnessVal * pxScale;
+                bp.sizeXFactor = 1.0;
+                bp.quality = 2;
+                bp.latitudeComp = true;
+                bp.width = w;
+                bp.height = h;
+                VRFilterCore::wrapBlur(&band[0], &blurredBand[0], w, h, 1, bp,
+                                       std::function<bool()>( [this]() { return aborted(); } ));
+                for (size_t i = 0; i < (size_t)w * h; ++i) {
+                    float b = blurredBand[i] - band[i];
+                    band[i] = b > 0.0f ? b : 0.0f;
+                }
             }
         }
-    }
-    if ( aborted() ) return eStatusOK;
+        if ( aborted() ) return eStatusOK;
 
-    // Composite and wrap.
-    {
-        Image::WriteAccess wa(outImg.get());
-        const float fAmount = (float)amountVal;
-        const float fMix = (float)mixVal;
-        const float invMix = 1.0f - fMix;
-        for (int y = outBounds.y1; y < outBounds.y2; ++y) {
-            const int by = y - srcBounds.y1;
-            for (int x = outBounds.x1; x < outBounds.x2; ++x) {
-                float* dst = (float*)wa.pixelAt(x, y);
-                if (!dst) continue;
-                const int bx = x - srcBounds.x1;
-                if (bx < 0 || bx >= W || by < 0 || by >= H) {
-                    for (int c = 0; c < nComp; ++c) dst[c] = 0.0f;
-                    continue;
-                }
-                const size_t pixIdx = (size_t)by * W + bx;
-                const float* srcPix = &src[pixIdx * kBufCh];
-                const float* bgPix = &bg[pixIdx * kBufCh];
+        // Composite and wrap.
+        std::vector<float> eyeOut((size_t)w * h * nComp, 0.0f);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const size_t pixIdx = (size_t)y * w + x;
+                const float* srcPix = &eyeSrc[pixIdx * kBufCh];
+                const float* bgPix = &eyeBg[pixIdx * kBufCh];
                 const float* wrapPix = &bgWrapped[pixIdx * kBufCh];
                 const float sa = srcPix[3];
                 const float ba = bgPix[3];
@@ -389,20 +409,21 @@ VRLightWrap::render(const RenderActionArgs& args)
                 comp[3] = sa + (1.0f - sa) * ba;
 
                 // Wrapped light, masked to the edge band.
-                const float w = band[pixIdx] * fAmount;
+                const float wgt = band[pixIdx] * fAmount;
                 float result[4];
                 for (int c = 0; c < kBufCh; ++c) result[c] = comp[c];
                 if (combine == eCombineScreen) {
                     for (int c = 0; c < 3; ++c) {
-                        const float g = wrapPix[c] * w;
+                        const float g = wrapPix[c] * wgt;
                         result[c] = comp[c] + g - comp[c] * g;
                     }
                 } else { // plus
                     for (int c = 0; c < 3; ++c) {
-                        result[c] = comp[c] + wrapPix[c] * w;
+                        result[c] = comp[c] + wrapPix[c] * wgt;
                     }
                 }
 
+                float* dst = &eyeOut[pixIdx * nComp];
                 if (fMix < 1.0f) {
                     for (int c = 0; c < nComp; ++c) {
                         dst[c] = result[c] * fMix + comp[c] * invMix;
@@ -410,6 +431,26 @@ VRLightWrap::render(const RenderActionArgs& args)
                 } else {
                     for (int c = 0; c < nComp; ++c) dst[c] = result[c];
                 }
+            }
+        }
+        VRFilterCore::depositEye(&eyeOut[0], w, h, nComp, er, &dstFull[0], W, H);
+    }
+
+    // Write the requested region.
+    {
+        Image::WriteAccess wa(outImg.get());
+        for (int y = outBounds.y1; y < outBounds.y2; ++y) {
+            const int by = y - srcBounds.y1;
+            for (int x = outBounds.x1; x < outBounds.x2; ++x) {
+                float* dst = (float*)wa.pixelAt(x, y);
+                if (!dst) continue;
+                const int bx = x - srcBounds.x1;
+                if (bx < 0 || bx >= W || by < 0 || by >= H) {
+                    for (int c = 0; c < nComp; ++c) dst[c] = 0.0f;
+                    continue;
+                }
+                const float* p = &dstFull[((size_t)by * W + bx) * nComp];
+                for (int c = 0; c < nComp; ++c) dst[c] = p[c];
             }
         }
     }

@@ -43,6 +43,7 @@ struct VRSharpenPrivate
     KnobDoubleWPtr sizeXFactor;
     KnobChoiceWPtr quality;
     KnobBoolWPtr   latitudeComp;
+    KnobChoiceWPtr stereoMode;
     KnobDoubleWPtr mix;
 };
 
@@ -153,6 +154,18 @@ VRSharpen::initializeKnobs()
         k->setHintToolTip(tr("Blend between original (0) and fully sharpened (1) output."));
         page->addKnob(k); _imp->mix = k;
     }
+    {
+        KnobChoicePtr k = AppManager::createKnob<KnobChoice>(this, tr("Stereo Mode"));
+        k->setName("stereoMode");
+        std::vector<ChoiceOption> opts;
+        opts.push_back(ChoiceOption("mono", "Mono", "Single equirectangular image (full frame)."));
+        opts.push_back(ChoiceOption("top-bottom", "Top-Bottom (Over-Under)", "Two equirect eyes stacked vertically: top half = left eye, bottom half = right eye."));
+        opts.push_back(ChoiceOption("side-by-side", "Side-by-Side", "Two equirect eyes side by side: left half = left eye, right half = right eye."));
+        k->populateChoices(opts);
+        k->setDefaultValue(0);
+        k->setHintToolTip(tr("Stereo layout of the input. Stereo modes filter each eye as an independent equirectangular map: the seam wraps inside each eye and the poles clamp at the eye's own top/bottom rows, so nothing bleeds across the boundary between the eyes."));
+        page->addKnob(k); _imp->stereoMode = k;
+    }
 }
 
 StatusEnum
@@ -173,6 +186,7 @@ VRSharpen::render(const RenderActionArgs& args)
     const int    quality      = std::max(1, _imp->quality.lock()->getValue() + 1);
     const bool   latitudeComp = _imp->latitudeComp.lock()->getValue() != 0;
     const double mixVal       = _imp->mix.lock()->getValueAtTime(args.time);
+    const int    stereoVal    = _imp->stereoMode.lock() ? _imp->stereoMode.lock()->getValue() : 0;
 
     const RectI srcBounds = srcImg->getBounds();
     const RectI outBounds = outImg->getBounds();
@@ -196,7 +210,7 @@ VRSharpen::render(const RenderActionArgs& args)
     p.height = H;
 
     std::vector<float> bufA((size_t)W * H * nComp);
-    std::vector<float> bufB((size_t)W * H * nComp);
+    std::vector<float> bufB((size_t)W * H * nComp, 0.0f);
     {
         Image::ReadAccess ra(srcImg.get());
         for (int y = 0; y < H; ++y) {
@@ -211,8 +225,15 @@ VRSharpen::render(const RenderActionArgs& args)
     }
 
     // Blur the source; detail = src - blurred; out = src + amount * detail.
-    VRFilterCore::wrapBlur(&bufA[0], &bufB[0], W, H, nComp, p,
-                           std::function<bool()>( [this]() { return aborted(); } ));
+    // Each eye of a stereo layout is blurred independently (mono = whole frame).
+    VRFilterCore::forEachEye(&bufA[0], &bufB[0], W, H, nComp, stereoVal,
+        [&](const float* eyeSrc, float* eyeDst, int w, int h) {
+            VRFilterCore::BlurParams ep = p;
+            ep.width = w;
+            ep.height = h;
+            VRFilterCore::wrapBlur(eyeSrc, eyeDst, w, h, nComp, ep,
+                                   std::function<bool()>( [this]() { return aborted(); } ));
+        });
 
     {
         Image::ReadAccess ra(srcImg.get());

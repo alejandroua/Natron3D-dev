@@ -84,6 +84,7 @@ struct VRChromaticAberrationPrivate
     KnobDoubleWPtr mult[3]; // red, green, blue
     KnobDoubleWPtr blur[3]; // red, green, blue
     KnobBoolWPtr   latitudeComp;
+    KnobChoiceWPtr stereoMode;
     KnobDoubleWPtr mix;
 };
 
@@ -274,6 +275,18 @@ VRChromaticAberration::initializeKnobs()
         k->setHintToolTip(tr("Blend between original (0) and fully aberrated (1) output."));
         page->addKnob(k); _imp->mix = k;
     }
+    {
+        KnobChoicePtr k = AppManager::createKnob<KnobChoice>(this, tr("Stereo Mode"));
+        k->setName("stereoMode");
+        std::vector<ChoiceOption> opts;
+        opts.push_back(ChoiceOption("mono", "Mono", "Single equirectangular image (full frame)."));
+        opts.push_back(ChoiceOption("top-bottom", "Top-Bottom (Over-Under)", "Two equirect eyes stacked vertically: top half = left eye, bottom half = right eye."));
+        opts.push_back(ChoiceOption("side-by-side", "Side-by-Side", "Two equirect eyes side by side: left half = left eye, right half = right eye."));
+        k->populateChoices(opts);
+        k->setDefaultValue(0);
+        k->setHintToolTip(tr("Stereo layout of the input. Stereo modes filter each eye as an independent equirectangular map: the seam wraps inside each eye and the poles clamp at the eye's own top/bottom rows, so nothing bleeds across the boundary between the eyes."));
+        page->addKnob(k); _imp->stereoMode = k;
+    }
 }
 
 StatusEnum
@@ -298,6 +311,7 @@ VRChromaticAberration::render(const RenderActionArgs& args)
     const double mixVal      = _imp->mix.lock()->getValueAtTime(args.time);
     const double centerX     = _imp->centerX.lock()->getValueAtTime(args.time);
     const double centerY     = _imp->centerY.lock()->getValueAtTime(args.time);
+    const int    stereoVal   = _imp->stereoMode.lock() ? _imp->stereoMode.lock()->getValue() : 0;
 
     const RectI srcBounds = srcImg->getBounds();
     const RectI outBounds = outImg->getBounds();
@@ -374,9 +388,114 @@ VRChromaticAberration::render(const RenderActionArgs& args)
         }
     }
 
-    if (offsetsIdentity) {
-        // Identity offsets: the source is the result before the per-channel blur.
-        std::vector<float> bufB(bufA);
+    // Per-pixel filter, applied per eye of the stereo layout (mono = whole
+    // frame): each eye is an independent equirectangular map (its own seam,
+    // poles and normalized Center), so nothing bleeds across the eye boundary.
+    std::vector<float> dstFull((size_t)W * H * nComp, 0.0f);
+    const double radAmt = aberration * pxScale;
+    const float invMix = 1.0f - fMix;
+
+    auto processEye = [&](const float* eyeSrc, float* eyeDst, int w, int h) {
+        const size_t nPix = (size_t)w * h;
+        // Result buffer (displaced + per-channel blurred), RGBA interleaved like src.
+        std::vector<float> result(eyeSrc, eyeSrc + nPix * nComp);
+
+        if (!offsetsIdentity) {
+            const double cx = centerX * (double)w;
+            const double cy = centerY * (double)h;
+            const double rNormH = 0.5 * (double)h;
+            // Spherical direction field: the radial split follows the great
+            // circle from the Center, so the direction is continuous across the
+            // 0/360 seam. The tangent t = (C x P) x P has |t| = sin(theta), so
+            // the offset fades smoothly to zero at the antipode instead of
+            // jumping direction there.
+            const double lonC = (cx / (double)w - 0.5) * 2.0 * kPi;
+            const double latC = (cy / (double)h - 0.5) * kPi;
+            const double cosLatC = std::cos(latC);
+            const double sinLatC = std::sin(latC);
+            const double Cx = cosLatC * std::cos(lonC);
+            const double Cy = cosLatC * std::sin(lonC);
+            const double Cz = sinLatC;
+            std::vector<double> colSinLon((size_t)w), colCosLon((size_t)w);
+            for (int x = 0; x < w; ++x) {
+                const double lon = (((double)x + 0.5) / (double)w - 0.5) * 2.0 * kPi;
+                colSinLon[x] = std::sin(lon);
+                colCosLon[x] = std::cos(lon);
+            }
+
+            auto processRow = [&](int y) {
+                const double latScale = latitudeComp ? latitudeOffsetMult(y, h, 8.0) : 1.0;
+                const float* srcRow = eyeSrc + (size_t)y * w * nComp;
+                float* dstRow = &result[(size_t)y * w * nComp];
+                const double py = (double)y + 0.5;
+                const double qy = py - cy;
+                const double dy = qy;
+                const double lat = (((double)y + 0.5) / (double)h - 0.5) * kPi;
+                const double sinLat = std::sin(lat);
+                const double cosLat = std::cos(lat);
+                const double Pz = sinLat;
+                for (int x = 0; x < w; ++x) {
+                    const double px = (double)x + 0.5;
+                    const double qx = px - cx;
+                    const double dx = qx;
+                    const double r = std::sqrt(dx * dx + dy * dy);
+                    const double wgt = falloffWeight(r / rNormH, fStart, fEnd);
+
+                    // Unit point P on the sphere, then the great-circle tangent
+                    // at P pointing away from the Center.
+                    const double Px = cosLat * colCosLon[x];
+                    const double Py = cosLat * colSinLon[x];
+                    const double nx = Cy * Pz - Cz * Py;
+                    const double ny = Cz * Px - Cx * Pz;
+                    const double nz = Cx * Py - Cy * Px;
+                    const double tx = ny * Pz - nz * Py;
+                    const double ty = nz * Px - nx * Pz;
+                    const double tz = nx * Py - ny * Px;
+                    // Tangent components in the local east/north frame. Their
+                    // magnitude already carries the sin(theta) antipode fade.
+                    const double eastComp = -tx * colSinLon[x] + ty * colCosLon[x];
+                    const double northComp = -sinLat * (tx * colCosLon[x] + ty * colSinLon[x])
+                                             + tz * cosLat;
+
+                    const float* srcPix = srcRow + (size_t)x * nComp;
+                    float* dstPix = dstRow + (size_t)x * nComp;
+                    float samp[4];
+                    for (int c = 0; c < nComp; ++c) {
+                        if (c >= nColor) {
+                            dstPix[c] = srcPix[c]; // alpha (and any extra channel) untouched
+                            continue;
+                        }
+                        // The Rotation knob turns the per-channel split
+                        // direction, not the sampling grid, so it cannot tear
+                        // the seam either.
+                        const double radX = eastComp * radAmt * mult[c] * wgt;
+                        const double radY = -northComp * radAmt * mult[c] * wgt;
+                        const double rotX = radX * cosR[c] - radY * sinR[c];
+                        const double rotY = radX * sinR[c] + radY * cosR[c];
+                        const double offX = (rotX + shiftXc[c]) * latScale;
+                        const double offY = rotY + shiftYc[c];
+                        const double sx = px + offX - 0.5;
+                        const double sy = py + offY - 0.5;
+                        VRFilterCore::wrapBilinearSample(eyeSrc, w, h, nComp, sx, sy, samp);
+                        dstPix[c] = samp[c];
+                    }
+                }
+            };
+
+            // Batched parallel rows; abort lives in the render thread's TLS, so the poll
+            // runs between batches (same pattern as VRFilterCore / SphericalTransform).
+            const int kBatchRows = 64;
+            for (int batchY = 0; batchY < h; batchY += kBatchRows) {
+                if (aborted()) return;
+                const int batchEnd = std::min(batchY + kBatchRows, h);
+                std::vector<int> rows;
+                rows.reserve(batchEnd - batchY);
+                for (int y = batchY; y < batchEnd; ++y) rows.push_back(y);
+                QtConcurrent::blockingMap(rows, processRow);
+            }
+        }
+
+        // Per-channel blur (the gizmo's per-channel blur), seam-safe within the eye.
         for (int c = 0; c < nColor; ++c) {
             if (blurS[c] < 1e-4) continue;
             VRFilterCore::BlurParams p;
@@ -384,184 +503,36 @@ VRChromaticAberration::render(const RenderActionArgs& args)
             p.sigmaY = blurS[c];
             p.quality = 2; // medium: kernel extent 3*sigma
             p.latitudeComp = latitudeComp;
-            p.width = W;
-            p.height = H;
-            std::vector<float> monoA((size_t)W * H);
-            std::vector<float> monoB((size_t)W * H);
-            for (int y = 0; y < H; ++y) {
-                const float* srow = &bufB[(size_t)y * W * nComp];
-                float* drow = &monoA[(size_t)y * W];
-                for (int x = 0; x < W; ++x) drow[x] = srow[(size_t)x * nComp + c];
+            p.width = w;
+            p.height = h;
+            std::vector<float> monoA(nPix);
+            std::vector<float> monoB(nPix);
+            for (int y = 0; y < h; ++y) {
+                const float* srow = &result[(size_t)y * w * nComp];
+                float* drow = &monoA[(size_t)y * w];
+                for (int x = 0; x < w; ++x) drow[x] = srow[(size_t)x * nComp + c];
             }
-            VRFilterCore::wrapBlur(&monoA[0], &monoB[0], W, H, 1, p,
+            VRFilterCore::wrapBlur(&monoA[0], &monoB[0], w, h, 1, p,
                                    std::function<bool()>( [this]() { return aborted(); } ));
-            for (int y = 0; y < H; ++y) {
-                const float* srow = &monoB[(size_t)y * W];
-                float* drow = &bufB[(size_t)y * W * nComp];
-                for (int x = 0; x < W; ++x) drow[(size_t)x * nComp + c] = srow[x];
+            for (int y = 0; y < h; ++y) {
+                const float* srow = &monoB[(size_t)y * w];
+                float* drow = &result[(size_t)y * w * nComp];
+                for (int x = 0; x < w; ++x) drow[(size_t)x * nComp + c] = srow[x];
             }
         }
 
-        // Write the requested region, mixing against the source.
-        Image::ReadAccess ra(srcImg.get());
-        Image::WriteAccess wa(outImg.get());
-        const float invMix = 1.0f - fMix;
-        for (int y = outBounds.y1; y < outBounds.y2; ++y) {
-            const int by = y - srcBounds.y1;
-            for (int x = outBounds.x1; x < outBounds.x2; ++x) {
-                float* dst = (float*)wa.pixelAt(x, y);
-                if (!dst) continue;
-                const int bx = x - srcBounds.x1;
-                if (bx < 0 || bx >= W || by < 0 || by >= H) {
-                    for (int c = 0; c < nComp; ++c) dst[c] = 0.0f;
-                    continue;
-                }
-                const float* srcPix = (const float*)ra.pixelAt(x, y);
-                const float* filPix = &bufB[((size_t)by * W + bx) * nComp];
-                if (fMix >= 1.0f) {
-                    for (int c = 0; c < nComp; ++c) dst[c] = filPix[c];
-                } else {
-                    for (int c = 0; c < nComp; ++c) {
-                        dst[c] = filPix[c] * fMix + (srcPix ? srcPix[c] : 0.0f) * invMix;
-                    }
-                }
-            }
-        }
-        return eStatusOK;
-    }
-
-    // Displace each color channel with the per-pixel offset field.
-    const double radAmt = aberration * pxScale;
-    const double cx = centerX * (double)W;
-    const double cy = centerY * (double)H;
-    const double rNormH = 0.5 * (double)H;
-    std::vector<float> bufB((size_t)W * H * nComp);
-
-    // Spherical direction field: the radial split follows the great circle
-    // from the Center, so the direction is continuous across the 0/360 seam.
-    // The tangent t = (C x P) x P has |t| = sin(theta), so the offset fades
-    // smoothly to zero at the antipode (the seam for a centered aberration)
-    // instead of jumping direction there. Longitude trig is per column;
-    // latitude trig per row.
-    const double lonC = (cx / (double)W - 0.5) * 2.0 * kPi;
-    const double latC = (cy / (double)H - 0.5) * kPi;
-    const double cosLatC = std::cos(latC);
-    const double sinLatC = std::sin(latC);
-    const double Cx = cosLatC * std::cos(lonC);
-    const double Cy = cosLatC * std::sin(lonC);
-    const double Cz = sinLatC;
-    std::vector<double> colSinLon((size_t)W), colCosLon((size_t)W);
-    for (int x = 0; x < W; ++x) {
-        const double lon = (((double)x + 0.5) / (double)W - 0.5) * 2.0 * kPi;
-        colSinLon[x] = std::sin(lon);
-        colCosLon[x] = std::cos(lon);
-    }
-
-    auto processRow = [&](int y) {
-        const double latScale = latitudeComp ? latitudeOffsetMult(y, H, 8.0) : 1.0;
-        const float* srcRow = &bufA[(size_t)y * W * nComp];
-        float* dstRow = &bufB[(size_t)y * W * nComp];
-        const double py = (double)y + 0.5;
-        const double qy = py - cy;
-        const double dy = qy;
-        const double lat = (((double)y + 0.5) / (double)H - 0.5) * kPi;
-        const double sinLat = std::sin(lat);
-        const double cosLat = std::cos(lat);
-        const double Pz = sinLat;
-        for (int x = 0; x < W; ++x) {
-            const double px = (double)x + 0.5;
-            const double qx = px - cx;
-            const double dx = qx;
-            const double r = std::sqrt(dx * dx + dy * dy);
-            const double w = falloffWeight(r / rNormH, fStart, fEnd);
-
-            // Unit point P on the sphere, then the great-circle tangent at P
-            // pointing away from the Center.
-            const double Px = cosLat * colCosLon[x];
-            const double Py = cosLat * colSinLon[x];
-            const double nx = Cy * Pz - Cz * Py;
-            const double ny = Cz * Px - Cx * Pz;
-            const double nz = Cx * Py - Cy * Px;
-            const double tx = ny * Pz - nz * Py;
-            const double ty = nz * Px - nx * Pz;
-            const double tz = nx * Py - ny * Px;
-            // Tangent components in the local east/north frame. Their
-            // magnitude already carries the sin(theta) antipode fade.
-            const double eastComp = -tx * colSinLon[x] + ty * colCosLon[x];
-            const double northComp = -sinLat * (tx * colCosLon[x] + ty * colSinLon[x])
-                                     + tz * cosLat;
-
-            const float* srcPix = srcRow + (size_t)x * nComp;
-            float* dstPix = dstRow + (size_t)x * nComp;
-            float samp[4];
-            for (int c = 0; c < nComp; ++c) {
-                if (c >= nColor) {
-                    dstPix[c] = srcPix[c]; // alpha (and any extra channel) untouched
-                    continue;
-                }
-                // The Rotation knob turns the per-channel split direction, not
-                // the sampling grid, so it cannot tear the seam either.
-                const double radX = eastComp * radAmt * mult[c] * w;
-                const double radY = -northComp * radAmt * mult[c] * w;
-                const double rotX = radX * cosR[c] - radY * sinR[c];
-                const double rotY = radX * sinR[c] + radY * cosR[c];
-                const double offX = (rotX + shiftXc[c]) * latScale;
-                const double offY = rotY + shiftYc[c];
-                // px/py are pixel centres at +0.5; the sampler's integer
-                // coordinates are pixel centres, hence the -0.5.
-                const double sx = px + offX - 0.5;
-                const double sy = py + offY - 0.5;
-                VRFilterCore::wrapBilinearSample(&bufA[0], W, H, nComp, sx, sy, samp);
-                dstPix[c] = samp[c];
-            }
+        const size_t nFloats = nPix * (size_t)nComp;
+        for (size_t i = 0; i < nFloats; ++i) {
+            eyeDst[i] = (fMix >= 1.0f) ? result[i] : (result[i] * fMix + eyeSrc[i] * invMix);
         }
     };
 
-    // Batched parallel rows; abort lives in the render thread's TLS, so the poll runs
-    // between batches (same pattern as VRFilterCore / SphericalTransform).
-    {
-        const int kBatchRows = 64;
-        for (int batchY = 0; batchY < H; batchY += kBatchRows) {
-            if (aborted()) return eStatusFailed;
-            const int batchEnd = std::min(batchY + kBatchRows, H);
-            std::vector<int> rows;
-            rows.reserve(batchEnd - batchY);
-            for (int y = batchY; y < batchEnd; ++y) rows.push_back(y);
-            QtConcurrent::blockingMap(rows, processRow);
-        }
-    }
+    VRFilterCore::forEachEye(&bufA[0], &dstFull[0], W, H, nComp, stereoVal, processEye);
+    if (aborted()) return eStatusFailed;
 
-    // Per-channel blur (the gizmo's per-channel blur), seam-safe via wrapBlur.
-    for (int c = 0; c < nColor; ++c) {
-        if (blurS[c] < 1e-4) continue;
-        VRFilterCore::BlurParams p;
-        p.sigmaX = blurS[c];
-        p.sigmaY = blurS[c];
-        p.quality = 2; // medium: kernel extent 3*sigma
-        p.latitudeComp = latitudeComp;
-        p.width = W;
-        p.height = H;
-        std::vector<float> monoA((size_t)W * H);
-        std::vector<float> monoB((size_t)W * H);
-        for (int y = 0; y < H; ++y) {
-            const float* srow = &bufB[(size_t)y * W * nComp];
-            float* drow = &monoA[(size_t)y * W];
-            for (int x = 0; x < W; ++x) drow[x] = srow[(size_t)x * nComp + c];
-        }
-        VRFilterCore::wrapBlur(&monoA[0], &monoB[0], W, H, 1, p,
-                               std::function<bool()>( [this]() { return aborted(); } ));
-        for (int y = 0; y < H; ++y) {
-            const float* srow = &monoB[(size_t)y * W];
-            float* drow = &bufB[(size_t)y * W * nComp];
-            for (int x = 0; x < W; ++x) drow[(size_t)x * nComp + c] = srow[x];
-        }
-    }
-
-    // Write the requested region, mixing against the source.
+    // Write the requested region.
     {
-        Image::ReadAccess ra(srcImg.get());
         Image::WriteAccess wa(outImg.get());
-        const float invMix = 1.0f - fMix;
         for (int y = outBounds.y1; y < outBounds.y2; ++y) {
             const int by = y - srcBounds.y1;
             for (int x = outBounds.x1; x < outBounds.x2; ++x) {
@@ -572,15 +543,8 @@ VRChromaticAberration::render(const RenderActionArgs& args)
                     for (int c = 0; c < nComp; ++c) dst[c] = 0.0f;
                     continue;
                 }
-                const float* srcPix = (const float*)ra.pixelAt(x, y);
-                const float* filPix = &bufB[((size_t)by * W + bx) * nComp];
-                if (fMix >= 1.0f) {
-                    for (int c = 0; c < nComp; ++c) dst[c] = filPix[c];
-                } else {
-                    for (int c = 0; c < nComp; ++c) {
-                        dst[c] = filPix[c] * fMix + (srcPix ? srcPix[c] : 0.0f) * invMix;
-                    }
-                }
+                const float* p = &dstFull[((size_t)by * W + bx) * nComp];
+                for (int c = 0; c < nComp; ++c) dst[c] = p[c];
             }
         }
     }

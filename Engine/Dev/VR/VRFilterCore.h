@@ -142,6 +142,50 @@ void upsampleAccumulateWrap(const float* src, int sw, int sh, float* dst, int dw
 std::vector<std::vector<float> > buildPyramid(const float* src, int W, int H, int nComp,
                                               int maxLevels, std::vector<std::pair<int, int> >* sizes);
 
+// --- Stereo-aware processing -------------------------------------------------
+//
+// Stereo VR layouts pack two independent equirectangular eyes into one image:
+//   Mono (0):          one full-frame equirect.
+//   Top-Bottom (1):    over-under; top half = left eye, bottom half = right eye.
+//   Side-by-Side (2):  left half = left eye, right half = right eye.
+// Every eye is its own equirectangular map: its horizontal seam is the eye's
+// own left/right edge and its poles are the eye's own top/bottom rows. Filtering
+// each eye independently (instead of the whole packed image) keeps the seam
+// wrap inside the eye and stops blurs / glows / displacement from bleeding
+// across the boundary between the two eyes.
+enum StereoMode {
+    eStereoMono = 0,
+    eStereoTopBottom = 1,
+    eStereoLeftRight = 2
+};
+
+// Eye rectangle in image coordinates: x = first column, y = first ROW in the
+// bottom-up buffer convention used here (row 0 = bottom image row), w x h size.
+struct EyeRect {
+    int x;
+    int y;
+    int w;
+    int h;
+};
+
+// Eye rectangles for a W x H image (bottom-up rows). Mono returns the full
+// frame; Top-Bottom returns the bottom half first (right eye) then the top half
+// (left eye); Side-by-Side returns the left half then the right half. Odd sizes
+// give the extra row/column to the top/right eye.
+void stereoEyes(int W, int H, int stereoMode, std::vector<EyeRect>& eyes);
+
+// Copy one eye rectangle out of (into) a full W*H*nComp interleaved buffer.
+void extractEye(const float* src, int W, int H, int nComp, const EyeRect& e, float* eyeOut);
+void depositEye(const float* eyeIn, int w, int h, int nComp, const EyeRect& e,
+                float* dst, int W, int H);
+
+// Run fn(eyeSrc, eyeDst, w, h) once per eye of the stereo layout. src/dst are
+// full W*H*nComp interleaved buffers; each eye is gathered into a contiguous
+// w*h*nComp buffer, processed by fn and deposited back into dst. With Mono the
+// call is a straight full-frame pass (same as before stereo support).
+void forEachEye(const float* src, float* dst, int W, int H, int nComp, int stereoMode,
+                const std::function<void(const float* eyeSrc, float* eyeDst, int w, int h)>& fn);
+
 } // namespace VRFilterCore
 
 #endif // NATRON_ENGINE_DEV_VR_VRFILTERCORE_H

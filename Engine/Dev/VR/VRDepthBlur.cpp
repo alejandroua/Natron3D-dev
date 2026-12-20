@@ -1,4 +1,4 @@
-﻿/* ***** BEGIN LICENSE BLOCK *****
+/* ***** BEGIN LICENSE BLOCK *****
  * This file is part of Natron <https://natrongithub.github.io/>,
  * (C) 2018-2023 The Natron developers
  *
@@ -126,6 +126,7 @@ struct VRDepthBlurPrivate
     KnobDoubleWPtr range;
     KnobChoiceWPtr quality;
     KnobBoolWPtr   latitudeComp;
+    KnobChoiceWPtr stereoMode;
     KnobDoubleWPtr mix;
 };
 
@@ -344,6 +345,18 @@ VRDepthBlur::initializeKnobs()
         k->setHintToolTip(tr("Blend between original (0) and fully blurred (1) output."));
         page->addKnob(k); _imp->mix = k;
     }
+    {
+        KnobChoicePtr k = AppManager::createKnob<KnobChoice>(this, tr("Stereo Mode"));
+        k->setName("stereoMode");
+        std::vector<ChoiceOption> opts;
+        opts.push_back(ChoiceOption("mono", "Mono", "Single equirectangular image (full frame)."));
+        opts.push_back(ChoiceOption("top-bottom", "Top-Bottom (Over-Under)", "Two equirect eyes stacked vertically: top half = left eye, bottom half = right eye."));
+        opts.push_back(ChoiceOption("side-by-side", "Side-by-Side", "Two equirect eyes side by side: left half = left eye, right half = right eye."));
+        k->populateChoices(opts);
+        k->setDefaultValue(0);
+        k->setHintToolTip(tr("Stereo layout of the input. Stereo modes filter each eye as an independent equirectangular map: the seam wraps inside each eye and the poles clamp at the eye's own top/bottom rows, so nothing bleeds across the boundary between the eyes."));
+        page->addKnob(k); _imp->stereoMode = k;
+    }
 }
 
 bool
@@ -458,6 +471,7 @@ VRDepthBlur::render(const RenderActionArgs& args)
     const int    quality    = std::max(1, _imp->quality.lock()->getValue() + 1);
     const bool   latitudeComp = _imp->latitudeComp.lock()->getValue() != 0;
     const double mixVal     = _imp->mix.lock()->getValueAtTime(args.time);
+    const int    stereoVal  = _imp->stereoMode.lock() ? _imp->stereoMode.lock()->getValue() : 0;
 
     const RectI srcBounds = srcImg->getBounds();
     const RectI outBounds = outImg->getBounds();
@@ -548,64 +562,63 @@ VRDepthBlur::render(const RenderActionArgs& args)
     }
 
     // ---- slice compositing: blurred copies at nSlices discrete sigmas (half res),
-    // per-pixel blended by the depth factor.
+    // per-pixel blended by the depth factor. Done per eye of the stereo layout
+    // (mono = whole frame) so each eye keeps its own seam and poles.
     const int nSlices = 6;
-    const int hw = std::max(1, W / 2);
-    const int hh = std::max(1, H / 2);
+    const float fMix = (float)mixVal;
+    const float invMix = 1.0f - fMix;
+    const float lastSlice = (float)(nSlices - 1);
+    std::vector<VRFilterCore::EyeRect> eyes;
+    VRFilterCore::stereoEyes(W, H, stereoVal, eyes);
+    std::vector<float> dstFull((size_t)W * H * nComp, 0.0f);
+    for (std::size_t ei = 0; ei < eyes.size(); ++ei) {
+        const VRFilterCore::EyeRect& er = eyes[ei];
+        const int w = er.w;
+        const int h = er.h;
+        std::vector<float> eyeSrc((size_t)w * h * nComp);
+        std::vector<float> eyeDepth((size_t)w * h);
+        std::vector<float> eyeOut((size_t)w * h * nComp, 0.0f);
+        VRFilterCore::extractEye(&src[0], W, H, nComp, er, &eyeSrc[0]);
+        VRFilterCore::extractEye(&depthNorm[0], W, H, 1, er, &eyeDepth[0]);
 
-    // Half-res source (wrap-aware downsample).
-    std::vector<float> srcHalf((size_t)hw * hh * nComp);
-    {
-        int gw = 0, gh = 0;
-        VRFilterCore::downsample2xWrap(&src[0], &srcHalf[0], W, H, nComp, &gw, &gh);
-    }
+        const int hw = std::max(1, w / 2);
+        const int hh = std::max(1, h / 2);
+        std::vector<float> srcHalf((size_t)hw * hh * nComp);
+        {
+            int gw = 0, gh = 0;
+            VRFilterCore::downsample2xWrap(&eyeSrc[0], &srcHalf[0], w, h, nComp, &gw, &gh);
+        }
+        std::vector<std::vector<float> > slices(nSlices);
+        VRFilterCore::BlurParams bp;
+        bp.sizeXFactor = 1.0;
+        bp.quality = quality;
+        bp.latitudeComp = latitudeComp;
+        bp.width = hw;
+        bp.height = hh;
+        for (int s = 1; s < nSlices; ++s) {
+            if ( aborted() ) return eStatusOK;
+            const double sigmaFull = sizeVal * pxScale * (double)s / (double)(nSlices - 1);
+            slices[s].assign((size_t)hw * hh * nComp, 0.0f);
+            bp.sigmaX = sigmaFull * 0.5;  // half-res pixels
+            bp.sigmaY = sigmaFull * 0.5;
+            VRFilterCore::wrapBlur(&srcHalf[0], &slices[s][0], hw, hh, nComp, bp,
+                                   std::function<bool()>( [this]() { return aborted(); } ));
+        }
 
-    std::vector<std::vector<float> > slices(nSlices);
-    VRFilterCore::BlurParams bp;
-    bp.sizeXFactor = 1.0;
-    bp.quality = quality;
-    bp.latitudeComp = latitudeComp;
-    bp.width = hw;
-    bp.height = hh;
-    for (int s = 1; s < nSlices; ++s) {
-        if ( aborted() ) return eStatusOK;
-        const double sigmaFull = sizeVal * pxScale * (double)s / (double)(nSlices - 1);
-        slices[s].assign((size_t)hw * hh * nComp, 0.0f);
-        bp.sigmaX = sigmaFull * 0.5;  // half-res pixels
-        bp.sigmaY = sigmaFull * 0.5;
-        VRFilterCore::wrapBlur(&srcHalf[0], &slices[s][0], hw, hh, nComp, bp,
-                               std::function<bool()>( [this]() { return aborted(); } ));
-    }
-
-    // Combine: per-pixel lerp between adjacent slices.
-    {
-        Image::WriteAccess wa(outImg.get());
-        const float fMix = (float)mixVal;
-        const float invMix = 1.0f - fMix;
-        const float lastSlice = (float)(nSlices - 1);
-        for (int y = outBounds.y1; y < outBounds.y2; ++y) {
-            const int by = y - srcBounds.y1;
-            for (int x = outBounds.x1; x < outBounds.x2; ++x) {
-                float* dst = (float*)wa.pixelAt(x, y);
-                if (!dst) continue;
-                const int bx = x - srcBounds.x1;
-                if (bx < 0 || bx >= W || by < 0 || by >= H) {
-                    for (int c = 0; c < nComp; ++c) dst[c] = 0.0f;
-                    continue;
-                }
-                const size_t pixIdx = (size_t)by * W + bx;
-                const float t = depthNorm[pixIdx] * lastSlice;
+        // Per-pixel lerp between adjacent slices.
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const size_t pixIdx = (size_t)y * w + x;
+                const float t = eyeDepth[pixIdx] * lastSlice;
                 int s0 = (int)t;
                 if (s0 > nSlices - 1) s0 = nSlices - 1;
                 const int s1 = std::min(s0 + 1, nSlices - 1);
                 const float frac = t - (float)s0;
-
-                // Half-res coords for the blurred slices.
-                const int hx = std::min(hw - 1, bx >> 1);
-                const int hy = std::min(hh - 1, by >> 1);
+                const int hx = std::min(hw - 1, x >> 1);
+                const int hy = std::min(hh - 1, y >> 1);
                 const size_t halfIdx = ((size_t)hy * hw + hx) * nComp;
-
-                const float* srcPix = &src[pixIdx * nComp];
+                const float* srcPix = &eyeSrc[pixIdx * nComp];
+                float* dst = &eyeOut[pixIdx * nComp];
                 for (int c = 0; c < nComp; ++c) {
                     float blurred;
                     if (s0 == 0) {
@@ -618,6 +631,25 @@ VRDepthBlur::render(const RenderActionArgs& args)
                     }
                     dst[c] = blurred * fMix + srcPix[c] * invMix;
                 }
+            }
+        }
+        VRFilterCore::depositEye(&eyeOut[0], w, h, nComp, er, &dstFull[0], W, H);
+    }
+
+    {
+        Image::WriteAccess wa(outImg.get());
+        for (int y = outBounds.y1; y < outBounds.y2; ++y) {
+            const int by = y - srcBounds.y1;
+            for (int x = outBounds.x1; x < outBounds.x2; ++x) {
+                float* dst = (float*)wa.pixelAt(x, y);
+                if (!dst) continue;
+                const int bx = x - srcBounds.x1;
+                if (bx < 0 || bx >= W || by < 0 || by >= H) {
+                    for (int c = 0; c < nComp; ++c) dst[c] = 0.0f;
+                    continue;
+                }
+                const float* p = &dstFull[((size_t)by * W + bx) * nComp];
+                for (int c = 0; c < nComp; ++c) dst[c] = p[c];
             }
         }
     }

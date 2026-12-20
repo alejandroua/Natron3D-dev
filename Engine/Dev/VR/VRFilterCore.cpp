@@ -628,4 +628,61 @@ buildPyramid(const float* src, int W, int H, int nComp,
     return levels;
 }
 
+// --- Stereo-aware processing -------------------------------------------------
+
+void stereoEyes(int W, int H, int stereoMode, std::vector<EyeRect>& eyes)
+{
+    eyes.clear();
+    if (W <= 0 || H <= 0) return;
+    if (stereoMode == eStereoTopBottom && H >= 2) {
+        const int hBot = H / 2;
+        const int hTop = H - hBot;
+        eyes.push_back(EyeRect{ 0, 0, W, hBot });      // bottom half = right eye
+        eyes.push_back(EyeRect{ 0, hBot, W, hTop });   // top half = left eye
+    } else if (stereoMode == eStereoLeftRight && W >= 2) {
+        const int wL = W / 2;
+        const int wR = W - wL;
+        eyes.push_back(EyeRect{ 0, 0, wL, H });        // left half = left eye
+        eyes.push_back(EyeRect{ wL, 0, wR, H });       // right half = right eye
+    } else {
+        eyes.push_back(EyeRect{ 0, 0, W, H });
+    }
+}
+
+void extractEye(const float* src, int W, int H, int nComp, const EyeRect& e, float* eyeOut)
+{
+    (void)H;
+    const size_t rowFloats = (size_t)e.w * nComp;
+    for (int y = 0; y < e.h; ++y) {
+        const float* srow = src + ((size_t)(e.y + y) * W + e.x) * nComp;
+        std::memcpy(eyeOut + (size_t)y * rowFloats, srow, rowFloats * sizeof(float));
+    }
+}
+
+void depositEye(const float* eyeIn, int w, int h, int nComp, const EyeRect& e,
+                float* dst, int W, int H)
+{
+    (void)w; (void)h; (void)H;
+    const size_t rowFloats = (size_t)e.w * nComp;
+    for (int y = 0; y < e.h; ++y) {
+        float* drow = dst + ((size_t)(e.y + y) * W + e.x) * nComp;
+        std::memcpy(drow, eyeIn + (size_t)y * rowFloats, rowFloats * sizeof(float));
+    }
+}
+
+void forEachEye(const float* src, float* dst, int W, int H, int nComp, int stereoMode,
+                const std::function<void(const float* eyeSrc, float* eyeDst, int w, int h)>& fn)
+{
+    std::vector<EyeRect> eyes;
+    stereoEyes(W, H, stereoMode, eyes);
+    for (std::size_t i = 0; i < eyes.size(); ++i) {
+        const EyeRect& e = eyes[i];
+        std::vector<float> eyeSrc((size_t)e.w * e.h * nComp);
+        std::vector<float> eyeDst((size_t)e.w * e.h * nComp, 0.0f);
+        extractEye(src, W, H, nComp, e, &eyeSrc[0]);
+        fn(&eyeSrc[0], &eyeDst[0], e.w, e.h);
+        depositEye(&eyeDst[0], e.w, e.h, nComp, e, dst, W, H);
+    }
+}
+
 } // namespace VRFilterCore

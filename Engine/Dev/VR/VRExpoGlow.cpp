@@ -1,4 +1,4 @@
-﻿/* ***** BEGIN LICENSE BLOCK *****
+/* ***** BEGIN LICENSE BLOCK *****
  * This file is part of Natron <https://natrongithub.github.io/>,
  * (C) 2018-2023 The Natron developers
  *
@@ -46,6 +46,7 @@ struct VRExpoGlowPrivate
     KnobDoubleWPtr gain;
     KnobChoiceWPtr combine;
     KnobBoolWPtr   glowOnly;
+    KnobChoiceWPtr stereoMode;
     KnobDoubleWPtr mix;
 };
 
@@ -194,6 +195,18 @@ VRExpoGlow::initializeKnobs()
         k->setHintToolTip(tr("Blend between original (0) and fully glowed (1) output."));
         page->addKnob(k); _imp->mix = k;
     }
+    {
+        KnobChoicePtr k = AppManager::createKnob<KnobChoice>(this, tr("Stereo Mode"));
+        k->setName("stereoMode");
+        std::vector<ChoiceOption> opts;
+        opts.push_back(ChoiceOption("mono", "Mono", "Single equirectangular image (full frame)."));
+        opts.push_back(ChoiceOption("top-bottom", "Top-Bottom (Over-Under)", "Two equirect eyes stacked vertically: top half = left eye, bottom half = right eye."));
+        opts.push_back(ChoiceOption("side-by-side", "Side-by-Side", "Two equirect eyes side by side: left half = left eye, right half = right eye."));
+        k->populateChoices(opts);
+        k->setDefaultValue(0);
+        k->setHintToolTip(tr("Stereo layout of the input. Stereo modes filter each eye as an independent equirectangular map: the seam wraps inside each eye and the poles clamp at the eye's own top/bottom rows, so nothing bleeds across the boundary between the eyes."));
+        page->addKnob(k); _imp->stereoMode = k;
+    }
 }
 
 StatusEnum
@@ -217,6 +230,7 @@ VRExpoGlow::render(const RenderActionArgs& args)
     const int    combine    = _imp->combine.lock()->getValue();
     const bool   glowOnly   = _imp->glowOnly.lock()->getValue() != 0;
     const double mixVal     = _imp->mix.lock()->getValueAtTime(args.time);
+    const int    stereoVal  = _imp->stereoMode.lock() ? _imp->stereoMode.lock()->getValue() : 0;
 
     const RectI srcBounds = srcImg->getBounds();
     const RectI outBounds = outImg->getBounds();
@@ -247,49 +261,49 @@ VRExpoGlow::render(const RenderActionArgs& args)
         }
     }
 
-    // Threshold the highlights into the glow source.
-    std::vector<float> glowSrc((size_t)W * H * nComp);
-    VRFilterCore::thresholdGain(&src[0], &glowSrc[0], (size_t)W * H, nComp,
-                                (float)threshold, (float)softness, 1.0f);
-
-    // Base pre-blur: Size/4 sigma, seam-safe (cheap via the core's own pyramid path).
-    if (sizeVal > 1e-4) {
-        std::vector<float> blurred((size_t)W * H * nComp);
-        VRFilterCore::BlurParams bp;
-        bp.sigmaX = sizeVal * pxScale * 0.25;
-        bp.sigmaY = sizeVal * pxScale * 0.25;
-        bp.sizeXFactor = 1.0;
-        bp.quality = 2;
-        bp.latitudeComp = true;
-        bp.width = W;
-        bp.height = H;
-        VRFilterCore::wrapBlur(&glowSrc[0], &blurred[0], W, H, nComp, bp,
-                               std::function<bool()>( [this]() { return aborted(); } ));
-        glowSrc.swap(blurred);
-    }
-    if ( aborted() ) return eStatusOK;
-
-    // Exponential cascade: levels 1..iterations of the pyramid, weight falloff^level.
-    const int maxLevels = iterations + 1;
-    std::vector<std::pair<int, int> > sizes;
-    std::vector<std::vector<float> > levels =
-        VRFilterCore::buildPyramid(&glowSrc[0], W, H, nComp, maxLevels, &sizes);
-    const int nLevels = (int)levels.size();
-
+    // Glow field, computed per eye of the stereo layout (mono = whole frame):
+    // threshold highlights, Size/4 seam-safe pre-blur, exponential pyramid
+    // cascade weighted falloff^level.
     std::vector<float> glow((size_t)W * H * nComp, 0.0f);
-    double weightSum = 0.0;
-    for (int i = 1; i < nLevels && i <= iterations; ++i) {
-        weightSum += std::pow(falloffVal, (double)(i - 1));
-    }
-    if (weightSum < 1e-6) weightSum = 1.0;
-
-    for (int i = 1; i < nLevels && i <= iterations; ++i) {
-        const float weight = (float)(std::pow(falloffVal, (double)(i - 1)) / weightSum);
-        const int lw = sizes[i].first;
-        const int lh = sizes[i].second;
-        VRFilterCore::upsampleAccumulateWrap(&levels[i][0], lw, lh, &glow[0], W, H, nComp, weight);
-        if ( aborted() ) return eStatusOK;
-    }
+    VRFilterCore::forEachEye(&src[0], &glow[0], W, H, nComp, stereoVal,
+        [&](const float* eyeSrc, float* eyeDst, int w, int h) {
+            std::vector<float> glowSrc((size_t)w * h * nComp);
+            VRFilterCore::thresholdGain(eyeSrc, &glowSrc[0], (size_t)w * h, nComp,
+                                        (float)threshold, (float)softness, 1.0f);
+            if (sizeVal > 1e-4) {
+                std::vector<float> blurred((size_t)w * h * nComp);
+                VRFilterCore::BlurParams bp;
+                bp.sigmaX = sizeVal * pxScale * 0.25;
+                bp.sigmaY = sizeVal * pxScale * 0.25;
+                bp.sizeXFactor = 1.0;
+                bp.quality = 2;
+                bp.latitudeComp = true;
+                bp.width = w;
+                bp.height = h;
+                VRFilterCore::wrapBlur(&glowSrc[0], &blurred[0], w, h, nComp, bp,
+                                       std::function<bool()>( [this]() { return aborted(); } ));
+                glowSrc.swap(blurred);
+            }
+            if ( aborted() ) return;
+            const int maxLevels = iterations + 1;
+            std::vector<std::pair<int, int> > sizes;
+            std::vector<std::vector<float> > levels =
+                VRFilterCore::buildPyramid(&glowSrc[0], w, h, nComp, maxLevels, &sizes);
+            const int nl = (int)levels.size();
+            double weightSum = 0.0;
+            for (int i = 1; i < nl && i <= iterations; ++i) {
+                weightSum += std::pow(falloffVal, (double)(i - 1));
+            }
+            if (weightSum < 1e-6) weightSum = 1.0;
+            for (int i = 1; i < nl && i <= iterations; ++i) {
+                const float weight = (float)(std::pow(falloffVal, (double)(i - 1)) / weightSum);
+                const int lw = sizes[i].first;
+                const int lh = sizes[i].second;
+                VRFilterCore::upsampleAccumulateWrap(&levels[i][0], lw, lh, eyeDst, w, h, nComp, weight);
+                if ( aborted() ) return;
+            }
+        });
+    if ( aborted() ) return eStatusOK;
 
     // Combine.
     {
