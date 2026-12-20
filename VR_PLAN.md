@@ -188,6 +188,16 @@ near/far peaks, light-wrap edge brightening + band confinement. 12/12 PASS (DONE
 The old Part 2/3 notes (VRBlur/VRGlow first cut) are superseded by the above; the knob
 philosophy (rows mirroring the stock Blur node) carried over into the six-node family.
 
+**Stereo-aware VR tools (2026-12-20):** all seven VR tool nodes gained a **Stereo Mode**
+knob (Mono / Top-Bottom over-under / Side-by-Side). In the stereo modes
+`VRFilterCore::forEachEye` splits the image into its eye rectangles and filters each eye
+as an independent equirectangular map — its own horizontal seam wrap and its own pole
+clamp — so no blur / glow / displacement / wrap bleeds across the eye boundary (Blur VR,
+Sharpen VR, Glow VR, ExpoGlow VR, DepthBlur VR, LightWrap VR, ChromaticAberration VR;
+ChromaticAberration's normalized Center applies per eye). `tools/vr-tests/make_pano_ref.py`
+generates the stereo fixtures (`stereo_tb_*`, `stereo_sbs_seam`) and `run_vr_check.sh`
+asserts top-bottom / side-by-side isolation and the per-eye seam wrap (26/26 checks).
+
 ## Part 4a — WriteFFmpeg spherical metadata (video)
 
 **Where:** `openfx-io/FFmpeg/WriteFFmpeg.cpp` + `FFmpegFile.h` key defines.
@@ -244,14 +254,16 @@ attributes. Setting `GPano:*` attributes emits them via `encode_xmp` into XMP fo
 JPEG (APP1) and TIFF (tag 700), as `tEXt` chunks for PNG (no XMP iTXt in this OIIO
 build), and as plain header attributes for EXR; a standalone `xmp` spec attribute is
 ignored by the JPEG/TIFF writers. OIIO's XMP tag table omits `GPano:StereoMode`, so
-StereoMode lands in EXR/PNG only (JPEG/TIFF omit it).
+WriteOIIO replaces the XMP packet of JPEG (APP1) and TIFF (tag 700) after writing with
+a complete GPano XMP that includes StereoMode.
 Knobs on WriteOIIO ("VR / 360" group): `writeVR360`, `vrStereoMode` (Monoscopic /
 Top-Bottom / Side-by-Side), `vrStitchingSoftware` (default "Natron"); writes
 ProjectionType, UsePanoramaViewer, FullPanoWidthPixels/HeightPixels = image size,
-CroppedArea{Left,Top}=0 + Image{Width,Height}, StereoMode, StitchingSoftware. Note:
-the built-in Write node's default writer for .png is the separate WritePNG plugin —
-select WriteOIIO with the Encoder knob for PNG GPano. `tools/vr-tests/run_vr_meta_check.sh`
-covers EXR / JPEG / PNG / TIFF + negative control.
+CroppedArea{Left,Top}=0 + Image{Width,Height}, StereoMode, StitchingSoftware. The
+built-in Write node's default .png writer is the separate WritePNG plugin, which now
+carries the same VR / 360 group and writes the GPano fields as `tEXt` chunks plus an
+XMP `iTXt` packet (`XML:com.adobe.xmp`); WriteOIIO PNG uses `tEXt` chunks.
+`tools/vr-tests/run_vr_meta_check.sh` covers EXR / JPEG / PNG / TIFF + negative control.
 
 ## Docs + workflow
 

@@ -1277,7 +1277,26 @@ int 1), `cycles:use_pole_merge` (bool), `cycles:pole_merge_angle_from/to` (rad).
 Angles convert to the Camera3D degree knobs. Without the attribute a prim stays
 perspective/orthographic as before. Fixture `usd_camera_lights.usda` PanoCam +
 `usd_camlight_test.py` DONE_OK (rebuild the native helper with
-`tools/usdhelper/native/build-msvc.ps1`).
+`tools/usdhelper/native/build-msvc.ps1`). Example prim:
+
+```usda
+def Camera "PanoCam"
+{
+    custom token cycles:panorama_type = "fisheye_equidistant"
+    custom float cycles:fisheye_fov = 3.1415927          # radians
+    custom float cycles:latitude_min = -1.5707963
+    custom float cycles:latitude_max = 1.5707963
+    custom float cycles:longitude_min = -3.1415927
+    custom float cycles:longitude_max = 3.1415927
+    # optional spherical stereo:
+    #   custom float cycles:interocular_distance = 0.065
+    #   custom float cycles:convergence_distance = 1.95
+    #   custom token cycles:convergence_mode = "parallel"   (or "offaxis")
+    #   custom bool  cycles:use_pole_merge = 1
+    #   custom float cycles:pole_merge_angle_from = 1.0471976
+    #   custom float cycles:pole_merge_angle_to = 1.308997
+}
+```
 
 ### Verification harness
 
