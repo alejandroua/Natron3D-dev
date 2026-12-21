@@ -49,6 +49,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+class ViewerPlusGL;
+
 /**
  *@class ViewerGL
  *@brief The main viewport. This class is part of the ViewerTab GUI and handles all
@@ -57,6 +59,7 @@ NATRON_NAMESPACE_ENTER
 class ViewerGL
     : public QOpenGLWidget, public OpenGLViewerI
 {
+    friend class ViewerPlusGL;
 GCC_DIAG_SUGGEST_OVERRIDE_OFF
     Q_OBJECT
 GCC_DIAG_SUGGEST_OVERRIDE_ON
@@ -123,12 +126,12 @@ public:
     /**
      *@returns Returns the current zoom factor that is applied to the display.
      **/
-    double getZoomFactor() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    double getZoomFactor() const OVERRIDE WARN_UNUSED_RETURN;
 
     /**
      * @brief Returns the rectangle of the image displayed by the viewer
      **/
-    virtual RectI getImageRectangleDisplayed(const RectI & imageRoD, const double par, unsigned int mipmapLevel) OVERRIDE FINAL;
+    virtual RectI getImageRectangleDisplayed(const RectI & imageRoD, const double par, unsigned int mipmapLevel) OVERRIDE;
     virtual RectI getExactImageRectangleDisplayed(int texIndex, const RectD & rod, const double par, unsigned int mipmapLevel) OVERRIDE FINAL;
     virtual RectI getImageRectangleDisplayedRoundedToTileSize(int texIndex, const RectD & rod, const double par, unsigned int mipmapLevel, std::vector<RectI>* tiles, std::vector<RectI>* tilesRounded, int *tileSize, RectI* roiNotRounded) OVERRIDE FINAL WARN_UNUSED_RETURN;
     /**
@@ -141,7 +144,7 @@ public:
      *@brief Handy function that zoom automatically the viewer so it fit
      * the displayWindow  entirely in the viewer
      **/
-    virtual void fitImageToFormat() OVERRIDE FINAL;
+    virtual void fitImageToFormat() OVERRIDE;
 
     /**
      *@brief Turns on the overlays on the viewer.
@@ -245,7 +248,7 @@ public Q_SLOTS:
     void setRegionOfDefinition(const RectD & rod, double par, int textureIndex);
     void setFormat(const std::string& formatName, const RectD& format, double par, int textureIndex);
 
-    virtual void updateColorPicker(int textureIndex, int x = std::numeric_limits<int>::max(), int y = std::numeric_limits<int>::max()) OVERRIDE FINAL;
+    virtual void updateColorPicker(int textureIndex, int x = std::numeric_limits<int>::max(), int y = std::numeric_limits<int>::max()) OVERRIDE;
 
     void clearColorBuffer(double r = 0., double g = 0., double b = 0., double a = 1.);
 
@@ -490,16 +493,18 @@ Q_SIGNALS:
 
     void selectionCleared();
 
-private:
+protected:
     /**
      *@brief The paint function. That's where all the drawing is done.
      **/
-    virtual void paintGL() OVERRIDE FINAL;
-    virtual void mousePressEvent(QMouseEvent* e) OVERRIDE FINAL;
+    virtual void paintGL() OVERRIDE;
+    virtual void mousePressEvent(QMouseEvent* e) OVERRIDE;
+    virtual void mouseReleaseEvent(QMouseEvent* e) OVERRIDE;
+    virtual void mouseMoveEvent(QMouseEvent* e) OVERRIDE;
+    virtual void wheelEvent(QWheelEvent* e) OVERRIDE;
+
+private:
     virtual void mouseDoubleClickEvent(QMouseEvent* e) OVERRIDE FINAL;
-    virtual void mouseReleaseEvent(QMouseEvent* e) OVERRIDE FINAL;
-    virtual void mouseMoveEvent(QMouseEvent* e) OVERRIDE FINAL;
-    virtual void wheelEvent(QWheelEvent* e) OVERRIDE FINAL;
     virtual void focusInEvent(QFocusEvent* e) OVERRIDE FINAL;
     virtual void focusOutEvent(QFocusEvent* e) OVERRIDE FINAL;
     virtual void enterEvent(QtCompat::QEnterEvent* e) OVERRIDE FINAL;

@@ -509,6 +509,9 @@ GuiAppInstance::createNodeGui(const NodePtr &node,
             // of the 2D viewer tab — same createNodeGui hook, same project-load
             // path, one pane per node.
             _imp->_gui->createVRViewerGui(node);
+        } else if (node->getPluginID() == PLUGINID_NATRON_VIEWERPLUS) {
+            // ViewerPlus: the unified 2D / VR viewer pane.
+            _imp->_gui->createViewerPlusGui(node);
         } else {
             _imp->_gui->createViewerGui(node);
         }

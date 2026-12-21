@@ -1070,6 +1070,7 @@ isEntitledForInspector(Plugin* plugin,
 {
     if ( ( plugin->getPluginID() == QString::fromUtf8(PLUGINID_NATRON_VIEWER) ) ||
          ( plugin->getPluginID() == QString::fromUtf8(PLUGINID_NATRON_VRVIEWER) ) ||
+         ( plugin->getPluginID() == QString::fromUtf8(PLUGINID_NATRON_VIEWERPLUS) ) ||
          ( plugin->getPluginID() == QString::fromUtf8(PLUGINID_NATRON_ROTOPAINT) ) ||
          ( plugin->getPluginID() == QString::fromUtf8(PLUGINID_NATRON_ROTO) ) ) {
         return true;

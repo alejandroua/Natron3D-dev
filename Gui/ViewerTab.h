@@ -49,6 +49,7 @@ struct ViewerTabPrivate;
 class ViewerTab
     : public QWidget, public PanelWidget
 {
+    friend class ViewerPlusTab;
 GCC_DIAG_SUGGEST_OVERRIDE_OFF
     Q_OBJECT
 GCC_DIAG_SUGGEST_OVERRIDE_ON
@@ -465,8 +466,8 @@ private:
 
     void manageSlotsForInfoWidget(int textureIndex, bool connect);
 
-    virtual bool eventFilter(QObject *target, QEvent* e) OVERRIDE FINAL;
-    virtual void keyPressEvent(QKeyEvent* e) OVERRIDE FINAL;
+    virtual bool eventFilter(QObject *target, QEvent* e) OVERRIDE;
+    virtual void keyPressEvent(QKeyEvent* e) OVERRIDE;
     virtual void keyReleaseEvent(QKeyEvent* e) OVERRIDE FINAL;
     virtual void enterEvent(QtCompat::QEnterEvent* e) OVERRIDE FINAL;
     virtual void leaveEvent(QEvent* e) OVERRIDE FINAL;

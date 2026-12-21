@@ -38,6 +38,7 @@
 #include <QPalette>
 
 #include "Engine/Node.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/OutputSchedulerThread.h" // RenderEngine
 #include "Engine/Project.h"
@@ -60,6 +61,7 @@
 #include "Gui/SpinBox.h"
 #include "Gui/TimeLineGui.h"
 #include "Gui/ViewerGL.h"
+#include "Gui/ViewerPlusGL.h"
 
 
 NATRON_NAMESPACE_ENTER
@@ -595,8 +597,12 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
 
     }
 
-    // Viewer
-    _imp->viewer = new ViewerGL(this);
+    // Viewer (ViewerPlus nodes get the extended GL canvas)
+    if (node->getNode()->getPluginID() == PLUGINID_NATRON_VIEWERPLUS) {
+        _imp->viewer = new ViewerPlusGL(this);
+    } else {
+        _imp->viewer = new ViewerGL(this);
+    }
 
     // Init viewer to project format
     {

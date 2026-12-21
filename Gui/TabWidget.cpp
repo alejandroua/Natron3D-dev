@@ -439,6 +439,7 @@ TabWidget::createMenu()
     menu.addAction( tr("New histogram"), this, SLOT(newHistogramHere()) );
     menu.addAction( tr("New 3D viewport"), this, SLOT(newViewport3DHere()) );
     menu.addAction( tr("New VR viewer"), this, SLOT(newViewportVRHere()) );
+    menu.addAction( tr("New ViewerPlus"), this, SLOT(newViewerPlusHere()) );
     menu.addAction( tr("Node graph here"), this, SLOT(moveNodeGraphHere()) );
     menu.addAction( tr("Curve Editor here"), this, SLOT(moveCurveEditorHere()) );
     menu.addAction( tr("Dope Sheet Editor here"), this, SLOT(moveDopeSheetEditorHere()) );
@@ -813,6 +814,25 @@ TabWidget::newViewportVRHere()
     _imp->gui->getApp()->createNode(args);
 }
 
+void
+TabWidget::newViewerPlusHere()
+{
+    // Same as "New viewer": create a ViewerPlus node in the graph; the
+    // createNodeGui hook opens the ViewerPlus pane bound to it, placed in this
+    // pane via the next-viewer anchor.
+    _imp->gui->setNextViewerAnchor(this);
+
+    NodeGraph* lastFocusedGraph = _imp->gui->getLastSelectedGraph();
+    NodeGraph* graph = lastFocusedGraph ? lastFocusedGraph : _imp->gui->getNodeGraph();
+    if (!graph) {
+        graph = _imp->gui->getNodeGraph();
+    }
+    if (!graph) {
+        return;
+    }
+    CreateNodeArgs args(PLUGINID_NATRON_VIEWERPLUS, graph->getGroup() );
+    _imp->gui->getApp()->createNode(args);
+}
 /*Get the header name of the tab at index "index".*/
 QString
 TabWidget::getTabLabel(int index) const

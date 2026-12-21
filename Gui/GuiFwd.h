@@ -234,6 +234,8 @@ class TrackerPanelV1;
 class VerticalColorBar;
 class ViewerGL;
 class ViewerTab;
+class ViewerPlusTab;
+class ViewerPlusGL;
 class Viewport3D;
 class Viewport3DTab;
 class ViewportVR;

@@ -248,6 +248,7 @@
 #include "Dev/Scene3D/DevStamp.h"
 #include "Dev/Scene3D/CyclesRenderPass.h"
 #include "Dev/VR/VRViewer.h"
+#include "Dev/ViewerPlus/ViewerPlusNode.h"
 #include "Dev/VR/VRBlur.h"
 #include "Dev/VR/VRSharpen.h"
 #include "Dev/VR/VRGlow.h"
@@ -1719,6 +1720,8 @@ AppManager::loadBuiltinNodePlugins(IOPluginsMap* /*readersMap*/,
 
     if ( !isBackground() ) {
         registerBuiltInPlugin<ViewerInstance>(QString::fromUtf8(NATRON_IMAGES_PATH "viewer_icon.png"), false, false);
+        // ViewerPlus: the unified 2D / VR / 3D viewer node (ViewportPlus project).
+        registerBuiltInPlugin<ViewerPlusNode>(QString::fromUtf8(NATRON_IMAGES_PATH "viewer_icon.png"), false, false);
     }
 
     // Dev nodes — Deep Compositing

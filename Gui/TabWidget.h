@@ -300,6 +300,8 @@ public Q_SLOTS:
 
     void newViewportVRHere();
 
+    void newViewerPlusHere();
+
     void movePropertiesBinHere();
 
     void moveScriptEditorHere();

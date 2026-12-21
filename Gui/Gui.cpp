@@ -55,11 +55,14 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/GuiPrivate.h"
 #include "Gui/Menu.h"
 #include "Gui/NodeGraph.h"
+#include "Gui/NodeGui.h"
 #include "Gui/ProjectGui.h"
 #include "Gui/TabWidget.h"
 #include "Gui/ToolButton.h"
 #include "Gui/RenderStatsDialog.h"
 #include "Gui/ViewportVRTab.h"
+#include "Gui/ViewerPlusTab.h"
+#include "Gui/ViewerGL.h"
 #include "Gui/ViewerTab.h"
 
 NATRON_NAMESPACE_ENTER
@@ -414,6 +417,76 @@ Gui::createVRViewerGui(NodePtr node)
     ViewportVRTab* tab = addNewViewportVR(node);
     assert(tab);
     where->appendTab(tab, tab);
+}
+
+void
+Gui::createViewerPlusGui(NodePtr node)
+{
+    TabWidget* where = _imp->_nextViewerTabPlace;
+    if (!where) {
+        where = getAnchor();
+    } else {
+        _imp->_nextViewerTabPlace = NULL;
+    }
+    assert(where);
+    if (!where) {
+        return;
+    }
+
+    ViewerInstance* v = node->isEffectViewer();
+    assert(v);
+    if (!v) {
+        return;
+    }
+
+    NodesGuiList activeNodeViewerUi, nodeViewerUi;
+    NodeCollectionPtr group = node->getGroup();
+    if (group) {
+        if ( !_imp->_viewerTabs.empty() ) {
+            ( *_imp->_viewerTabs.begin() )->getNodesViewerInterface(&nodeViewerUi, &activeNodeViewerUi);
+        } else {
+            NodeGraph* graph0 = dynamic_cast<NodeGraph*>( group->getNodeGraph() );
+            if (!graph0) {
+                graph0 = _imp->_nodeGraphArea;
+            }
+            if (graph0) {
+                const NodesGuiList & allNodes = graph0->getAllActiveNodes();
+                std::set<std::string> activeNodesPluginID;
+                for (NodesGuiList::const_iterator it = allNodes.begin(); it != allNodes.end(); ++it) {
+                    nodeViewerUi.push_back(*it);
+                    std::string pluginID = (*it)->getNode()->getPluginID();
+                    std::set<std::string>::iterator found = activeNodesPluginID.find(pluginID);
+                    if ( found == activeNodesPluginID.end() ) {
+                        activeNodesPluginID.insert(pluginID);
+                        activeNodeViewerUi.push_back(*it);
+                    }
+                }
+            }
+        }
+    }
+
+    ViewerPlusTab* tab = new ViewerPlusTab(nodeViewerUi, activeNodeViewerUi, this, v, where);
+    QObject::connect( tab->getViewer(), SIGNAL(imageChanged(int,bool)), this, SLOT(onViewerImageChanged(int,bool)) );
+    {
+        QMutexLocker l(&_imp->_viewerTabsMutex);
+        _imp->_viewerTabs.push_back(tab);
+    }
+    where->appendTab(tab, tab);
+    Q_EMIT viewersChanged();
+
+    NodeGraph* graph = 0;
+    NodeCollectionPtr collection = node->getGroup();
+    NodeGroup* isGrp = dynamic_cast<NodeGroup*>( collection.get() );
+    if (isGrp) {
+        NodeGraphI* graph_i = isGrp->getNodeGraph();
+        assert(graph_i);
+        graph = dynamic_cast<NodeGraph*>(graph_i);
+    } else {
+        graph = _imp->_nodeGraphArea;
+    }
+    if (graph) {
+        graph->setLastSelectedViewer(tab);
+    }
 }
 
 const NodesGuiList &

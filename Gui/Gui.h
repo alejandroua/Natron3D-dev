@@ -100,6 +100,9 @@ public:
 
     void createViewerGui(NodePtr viewer);
 
+    /** A ViewerPlus node was created: open a ViewerPlus pane (2D + VR) bound to it. */
+    void createViewerPlusGui(NodePtr viewer);
+
     /** A Viewer VR node was created: open a VR viewport pane bound to it
      *  (the VR counterpart of createViewerGui). */
     void createVRViewerGui(NodePtr node);
