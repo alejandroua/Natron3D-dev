@@ -44,6 +44,7 @@
 #include "Gui/CurveEditor.h"
 #include "Gui/DockablePanel.h"
 #include "Gui/DopeSheetEditor.h"
+#include "Gui/GeometryGraphPane.h"
 #include "Gui/FloatingWidget.h"
 #include "Gui/Histogram.h"
 #include "Gui/NodeGraph.h"
@@ -99,6 +100,7 @@ Gui::createDefaultLayout1()
     TabWidget::moveTab(_imp->_nodeGraphArea, _imp->_nodeGraphArea, workshopPane);
     TabWidget::moveTab(_imp->_curveEditor, _imp->_curveEditor, workshopPane);
     TabWidget::moveTab(_imp->_dopeSheetEditor, _imp->_dopeSheetEditor, workshopPane);
+    TabWidget::moveTab(_imp->_geometryGraphPane, _imp->_geometryGraphPane, workshopPane);
     TabWidget::moveTab(_imp->_propertiesBin, _imp->_propertiesBin, propertiesPane);
 
     {
@@ -121,7 +123,9 @@ Gui::createDefaultLayout1()
 
 static void
 restoreTabWidget(TabWidget* pane,
-                 const PaneLayout & serialization)
+                 const PaneLayout & serialization,
+                 bool layoutHasGeometryGraph,
+                 bool& geometryGraphPlaced)
 {
     ///Find out if the name is already used
     QString availableName = pane->getGui()->getAvailablePaneName( QString::fromUtf8( serialization.name.c_str() ) );
@@ -129,12 +133,23 @@ restoreTabWidget(TabWidget* pane,
     pane->setObjectName_mt_safe(availableName);
     pane->setAsAnchor(serialization.isAnchor);
     const RegisteredTabs & tabs = pane->getGui()->getRegisteredTabs();
+    bool hasNodeGraph = false;
     for (std::list<std::string>::const_iterator it = serialization.tabs.begin(); it != serialization.tabs.end(); ++it) {
         RegisteredTabs::const_iterator found = tabs.find(*it);
 
         ///If the tab exists in the current project, move it
         if ( found != tabs.end() ) {
             TabWidget::moveTab(found->second.first, found->second.second, pane);
+            if (*it == kNodeGraphObjectName) {
+                hasNodeGraph = true;
+            }
+        }
+    }
+    if (!layoutHasGeometryGraph && hasNodeGraph && !geometryGraphPlaced) {
+        RegisteredTabs::const_iterator found = tabs.find(kGeometryGraphObjectName);
+        if (found != tabs.end()) {
+            TabWidget::moveTab(found->second.first, found->second.second, pane);
+            geometryGraphPlaced = true;
         }
     }
     pane->makeCurrentTab(serialization.currentIndex);
@@ -164,7 +179,9 @@ collectLayoutTabs(const SplitterSerialization & splitter,
 static void
 restoreSplitterRecursive(Gui* gui,
                          Splitter* splitter,
-                         const SplitterSerialization & serialization)
+                         const SplitterSerialization & serialization,
+                         bool layoutHasGeometryGraph,
+                         bool& geometryGraphPlaced)
 {
     Qt::Orientation qO;
     OrientationEnum nO = (OrientationEnum)serialization.orientation;
@@ -191,13 +208,15 @@ restoreSplitterRecursive(Gui* gui,
         if ( (*it)->child_asSplitter ) {
             Splitter* child = new Splitter(splitter);
             splitter->addWidget_mt_safe(child);
-            restoreSplitterRecursive( gui, child, *( (*it)->child_asSplitter ) );
+            restoreSplitterRecursive( gui, child, *( (*it)->child_asSplitter ),
+                                      layoutHasGeometryGraph, geometryGraphPlaced );
         } else {
             assert( (*it)->child_asPane );
             TabWidget* pane = new TabWidget(gui, splitter);
             gui->registerPane(pane);
             splitter->addWidget_mt_safe(pane);
-            restoreTabWidget( pane, *( (*it)->child_asPane ) );
+            restoreTabWidget( pane, *( (*it)->child_asPane ),
+                              layoutHasGeometryGraph, geometryGraphPlaced );
         }
     }
 
@@ -224,6 +243,7 @@ Gui::restoreLayout(bool wipePrevious,
         ///its pane comes up empty. Project loads pre-create these from the
         ///project file; layout import / default-layout loading does not, so
         ///recreate the missing ones here.
+        bool layoutHasGeometryGraph = false;
         {
             std::list<std::string> layoutTabs;
             for (std::list<ApplicationWindowSerialization*>::const_iterator it = layoutSerialization._windows.begin();
@@ -232,6 +252,12 @@ Gui::restoreLayout(bool wipePrevious,
                     collectLayoutTabs(*( (*it)->child_asPane ), layoutTabs);
                 } else if ( (*it)->child_asSplitter ) {
                     collectLayoutTabs(*( (*it)->child_asSplitter ), layoutTabs);
+                }
+            }
+            for (std::list<std::string>::const_iterator it = layoutTabs.begin(); it != layoutTabs.end(); ++it) {
+                if (*it == kGeometryGraphObjectName) {
+                    layoutHasGeometryGraph = true;
+                    break;
                 }
             }
             static const std::string kViewport3DPrefix("viewport3d");
@@ -256,6 +282,7 @@ Gui::restoreLayout(bool wipePrevious,
         }
 
         std::list<ApplicationWindowSerialization*> floatingDockablePanels;
+        bool geometryGraphPlaced = false;
         QScreen* desktop = QGuiApplication::primaryScreen();
         QRect screen = desktop->availableGeometry();
 
@@ -268,13 +295,15 @@ Gui::restoreLayout(bool wipePrevious,
             if ( (*it)->child_asPane ) {
                 TabWidget* centralWidget = new TabWidget(this);
                 registerPane(centralWidget);
-                restoreTabWidget(centralWidget, *(*it)->child_asPane);
+                restoreTabWidget(centralWidget, *(*it)->child_asPane,
+                                 layoutHasGeometryGraph, geometryGraphPlaced);
                 mainWidget = centralWidget;
             }
             ///The window contains a splitter as central widget
             else if ( (*it)->child_asSplitter ) {
                 Splitter* centralWidget = new Splitter(this);
-                restoreSplitterRecursive(this, centralWidget, *(*it)->child_asSplitter);
+                restoreSplitterRecursive(this, centralWidget, *(*it)->child_asSplitter,
+                                         layoutHasGeometryGraph, geometryGraphPlaced);
                 mainWidget = centralWidget;
             }
             ///The child is a dockable panel, restore it later

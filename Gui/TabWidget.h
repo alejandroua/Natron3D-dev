@@ -292,6 +292,8 @@ public Q_SLOTS:
 
     void moveDopeSheetEditorHere();
 
+    void moveGeometryGraphHere();
+
     void newHistogramHere();
 
     void newViewport3DHere();

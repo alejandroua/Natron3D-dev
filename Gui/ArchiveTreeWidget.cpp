@@ -32,6 +32,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
@@ -88,9 +89,11 @@ ArchiveTreeWidget::ArchiveTreeWidget(EffectInstance* archive, QWidget* parent)
     , _provider(archive ? dynamic_cast<ArchiveProvider*>(archive) : NULL)
     , _search(nullptr)
     , _tree(nullptr)
-, _suppressItemChanged(false)
-, _applyingExcluded(false)
-, _modeVisible(true)
+    , _body(nullptr)
+    , _toggle(nullptr)
+    , _suppressItemChanged(false)
+    , _applyingExcluded(false)
+    , _modeVisible(true)
 {
     QVBoxLayout* mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(2, 4, 2, 2);
@@ -98,16 +101,28 @@ ArchiveTreeWidget::ArchiveTreeWidget(EffectInstance* archive, QWidget* parent)
     // The tree is the widget's body — let the whole widget expand with it.
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
 
-    // Toolbar: label + buttons
+    _toggle = new QToolButton(this);
+    _toggle->setText(tr("Archive Contents"));
+    _toggle->setCheckable(true);
+    _toggle->setChecked(false);
+    _toggle->setArrowType(Qt::RightArrow);
+    _toggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    _toggle->setAutoRaise(true);
+    QFont headingFont = _toggle->font();
+    headingFont.setBold(true);
+    _toggle->setFont(headingFont);
+    mainLayout->addWidget(_toggle, 0, Qt::AlignLeft | Qt::AlignTop);
+    QObject::connect(_toggle, &QToolButton::toggled, this, &ArchiveTreeWidget::setExpanded);
+
+    _body = new QWidget(this);
+    QVBoxLayout* bodyLayout = new QVBoxLayout(_body);
+    bodyLayout->setContentsMargins(0, 0, 0, 0);
+    bodyLayout->setSpacing(4);
+
+    // Toolbar + body (search and tree) are hidden while collapsed.
     QHBoxLayout* toolbar = new QHBoxLayout();
     toolbar->setContentsMargins(0, 0, 0, 0);
     toolbar->setSpacing(4);
-
-    QLabel* heading = new QLabel(tr("Archive Contents"), this);
-    QFont f = heading->font();
-    f.setBold(true);
-    heading->setFont(f);
-    toolbar->addWidget(heading);
     toolbar->addStretch();
 
     QPushButton* refreshBtn = new QPushButton(tr("Refresh"), this);
@@ -123,14 +138,14 @@ ArchiveTreeWidget::ArchiveTreeWidget(EffectInstance* archive, QWidget* parent)
     QObject::connect(uncheckAllBtn, &QPushButton::clicked, this, &ArchiveTreeWidget::onUncheckAllClicked);
     toolbar->addWidget(uncheckAllBtn);
 
-    mainLayout->addLayout(toolbar);
+    bodyLayout->addLayout(toolbar);
 
     // Search bar
     _search = new QLineEdit(this);
     _search->setPlaceholderText(tr("Filter by name..."));
     _search->setClearButtonEnabled(true);
     QObject::connect(_search, &QLineEdit::textChanged, this, &ArchiveTreeWidget::onSearchTextChanged);
-    mainLayout->addWidget(_search);
+    bodyLayout->addWidget(_search);
 
     // Tree
     _tree = new QTreeWidget(this);
@@ -202,7 +217,8 @@ ArchiveTreeWidget::ArchiveTreeWidget(EffectInstance* archive, QWidget* parent)
     QObject::connect(_tree, &QTreeWidget::customContextMenuRequested,
                      this, &ArchiveTreeWidget::onTreeContextMenuRequested);
 
-    mainLayout->addWidget(_tree);
+    bodyLayout->addWidget(_tree);
+    mainLayout->addWidget(_body);
 
     // Live refresh - when the archive reloads (filename change, Reload click,
     // filter knob change), the tree rebuilds automatically. Both archive nodes
@@ -217,6 +233,35 @@ ArchiveTreeWidget::ArchiveTreeWidget(EffectInstance* archive, QWidget* parent)
     if (_modeVisible) {
         rebuildFromArchive();
     }
+    setExpanded(false);
+}
+
+void
+ArchiveTreeWidget::setExpanded(bool expanded)
+{
+    if (_toggle && _toggle->isChecked() != expanded) {
+        _toggle->setChecked(expanded);
+    }
+    if (_body) {
+        _body->setVisible(expanded);
+    }
+    if (_toggle) {
+        _toggle->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
+    }
+    setSizePolicy(QSizePolicy::Preferred,
+                  expanded ? QSizePolicy::Expanding : QSizePolicy::Fixed);
+    if (QWidget* parent = parentWidget()) {
+        if (QLayout* layout = parent->layout()) {
+            layout->setAlignment(this, expanded ? Qt::Alignment() : Qt::AlignTop);
+        }
+    }
+    updateGeometry();
+}
+
+bool
+ArchiveTreeWidget::isExpanded() const
+{
+    return _toggle && _toggle->isChecked();
 }
 
 ArchiveTreeWidget::~ArchiveTreeWidget()

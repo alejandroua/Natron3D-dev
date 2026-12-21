@@ -25,6 +25,7 @@ CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 class QLineEdit;
+class QToolButton;
 class QTreeWidget;
 class QTreeWidgetItem;
 
@@ -39,6 +40,8 @@ class EffectInstance;
  * Lives in the node's settings panel (added by NodeSettingsPanel::initializeExtraGui
  * when the node implements ArchiveProvider). Displays the archive's full hierarchy
  * with type/vertex/sample columns and checkboxes for selective import.
+ * Starts collapsed behind an "Archive Contents" header; call setExpanded(true)
+ * to reveal the toolbar and tree.
  *
  * State persistence: each checkbox toggle rewrites the archive's hidden
  * `excludedPaths` KnobString (one path per line of unchecked items). The archive's
@@ -57,6 +60,10 @@ public:
      *  declare an archiveReloaded() signal (both archive nodes do). Not owned. */
     ArchiveTreeWidget(EffectInstance* archive, QWidget* parent = nullptr);
     virtual ~ArchiveTreeWidget();
+
+    /** @brief Expand or collapse the contents (header row stays visible). */
+    void setExpanded(bool expanded);
+    bool isExpanded() const;
 
 public Q_SLOTS:
     /** @brief Rebuild the tree from the archive's current parsed hierarchy.
@@ -88,6 +95,8 @@ private:
     class ArchiveProvider* _provider; // the archive's ArchiveProvider interface (not owned)
     QLineEdit* _search;
     QTreeWidget* _tree;
+    QWidget* _body;
+    QToolButton* _toggle;
     bool _suppressItemChanged;        // prevent recursion while we build the tree
     bool _applyingExcluded;           // writing excludedPaths → skip the self-induced
                                       // archiveReloaded rebuild (would delete the item

@@ -119,6 +119,7 @@ Gui::setupUi()
     _imp->createNodeGraphGui();
     _imp->createCurveEditorGui();
     _imp->createDopeSheetGui();
+    _imp->createGeometryGraphGui();
     _imp->createScriptEditorGui();
     _imp->createProgressPanelGui();
     ///Must be absolutely called once _nodeGraphArea has been initialized.

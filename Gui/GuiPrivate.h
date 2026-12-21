@@ -185,6 +185,9 @@ public:
     // The dope sheet
     DopeSheetEditor *_dopeSheetEditor;
 
+    /// Central archive hierarchy browser for archive-capable nodes
+    GeometryGraphPane *_geometryGraphPane;
+
     ///the left toolbar
     QToolBar* _toolBox;
 
@@ -289,6 +292,8 @@ public:
     void createCurveEditorGui();
 
     void createDopeSheetGui();
+
+    void createGeometryGraphGui();
 
     void createScriptEditorGui();
 

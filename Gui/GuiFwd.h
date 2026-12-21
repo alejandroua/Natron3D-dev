@@ -124,6 +124,7 @@ class ColoredFrame;
 class ComboBox;
 class ComboBoxMenuNode;
 class CurveEditor;
+class GeometryGraphPane;
 class CurveGui;
 class CurveSelection;
 class CurveWidget;
