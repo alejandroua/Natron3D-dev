@@ -227,6 +227,27 @@ CyclesRender::initializeKnobs()
                              "node's own Samples / Device / Denoise, Integrator, Depth of Field and Motion Blur are hidden."));
         page->addKnob(k); _imp->settingsInfo = k;
     }
+    // Camera selector: "Auto" or any CameraProvider reachable upstream through
+    // the scene input (Scene3D / Group3D included). Kept at the top of the
+    // Settings page, above Samples.
+    {
+        KnobChoicePtr k = AppManager::createKnob<KnobChoice>(this, tr("Camera"));
+        k->setName("camera");
+        std::vector<ChoiceOption> o;
+        o.push_back(ChoiceOption(kCyclesCameraInputOptionId,
+                                 "Auto (cam input / scene camera)",
+                                 "Use the camera connected to the cam input (slot 2), else the "
+                                 "first camera reachable upstream through the scene input."));
+        k->populateChoices(o);
+        k->setDefaultValue(0);
+        k->setAnimationEnabled(false);
+        k->setHintToolTip(tr("Camera used for the render. \"Auto\" uses the camera on input "
+                             "slot 2 when connected, otherwise the first camera reachable "
+                             "upstream from the scene input (including cameras connected to "
+                             "a Scene3D / Group3D). Pick a specific camera from the list to "
+                             "override."));
+        page->addKnob(k); _imp->cameraSelect = k;
+    }
 
     {
         KnobIntPtr k = AppManager::createKnob<KnobInt>(this, tr("Samples"));
@@ -328,26 +349,6 @@ CyclesRender::initializeKnobs()
     // upstream input metadata (which used to leak texture-Read sizes through
     // the geometry chain). Set these to match your plate, or drop a Reformat
     // upstream and match here.
-    // Camera selector: "Camera input" (slot 2) or any CameraProvider reachable
-    // upstream through the scene input (Scene3D / Group3D included).
-    {
-        KnobChoicePtr k = AppManager::createKnob<KnobChoice>(this, tr("Camera"));
-        k->setName("camera");
-        std::vector<ChoiceOption> o;
-        o.push_back(ChoiceOption(kCyclesCameraInputOptionId,
-                                 "Auto (cam input / scene camera)",
-                                 "Use the camera connected to the cam input (slot 2), else the "
-                                 "first camera reachable upstream through the scene input."));
-        k->populateChoices(o);
-        k->setDefaultValue(0);
-        k->setAnimationEnabled(false);
-        k->setHintToolTip(tr("Camera used for the render. \"Auto\" uses the camera on input "
-                             "slot 2 when connected, otherwise the first camera reachable "
-                             "upstream from the scene input (including cameras connected to "
-                             "a Scene3D / Group3D). Pick a specific camera from the list to "
-                             "override."));
-        page->addKnob(k); _imp->cameraSelect = k;
-    }
     {
         KnobIntPtr k = AppManager::createKnob<KnobInt>(this, tr("Width"));
         k->setName("outputWidth"); k->setDefaultValue(1920);
