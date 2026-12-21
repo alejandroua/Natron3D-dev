@@ -364,7 +364,7 @@ public:
     NodeGraph* getNodeGraph() const;
     CurveEditor* getCurveEditor() const;
     DopeSheetEditor * getDopeSheetEditor() const;
-    GeometryGraphPane * getGeometryGraphPane() const;
+    GeometrySheetPane * getGeometrySheetPane() const;
     ScriptEditor* getScriptEditor() const;
     ProgressPanel* getProgressPanel() const;
     QVBoxLayout* getPropertiesLayout() const;

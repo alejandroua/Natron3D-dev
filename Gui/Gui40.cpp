@@ -548,10 +548,10 @@ Gui::getDopeSheetEditor() const
     return _imp->_dopeSheetEditor;
 }
 
-GeometryGraphPane*
-Gui::getGeometryGraphPane() const
+GeometrySheetPane*
+Gui::getGeometrySheetPane() const
 {
-    return _imp ? _imp->_geometryGraphPane : nullptr;
+    return _imp ? _imp->_geometrySheetPane : nullptr;
 }
 
 ScriptEditor*

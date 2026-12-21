@@ -83,7 +83,7 @@ makeTypeIcon(bool isMesh, bool isInstancer = false, bool isPrototype = false)
     return QIcon(pix);
 }
 
-ArchiveTreeWidget::ArchiveTreeWidget(EffectInstance* archive, QWidget* parent)
+ArchiveTreeWidget::ArchiveTreeWidget(EffectInstance* archive, QWidget* parent, bool showHeader)
     : QWidget(parent)
     , _archive(archive)
     , _provider(archive ? dynamic_cast<ArchiveProvider*>(archive) : NULL)
@@ -199,15 +199,16 @@ ArchiveTreeWidget::ArchiveTreeWidget(EffectInstance* archive, QWidget* parent)
         h->resizeSection(3, 70);
         h->resizeSection(4, 80);
         // The name column takes the leftover width so long paths stay readable.
+        // The other columns are interactive so the pane can be narrowed freely.
         h->setSectionResizeMode(0, QHeaderView::Stretch);
-        h->setSectionResizeMode(1, QHeaderView::Fixed);
-        h->setSectionResizeMode(2, QHeaderView::Fixed);
-        h->setSectionResizeMode(3, QHeaderView::Fixed);
-        h->setSectionResizeMode(4, QHeaderView::Fixed);
+        h->setSectionResizeMode(1, QHeaderView::Interactive);
+        h->setSectionResizeMode(2, QHeaderView::Interactive);
+        h->setSectionResizeMode(3, QHeaderView::Interactive);
+        h->setSectionResizeMode(4, QHeaderView::Interactive);
     }
-    // Enough room to actually navigate large hierarchies (the archive
-    // contents view is the main tool on this panel — give it the space).
-    _tree->setMinimumHeight(360);
+    // Let the tree shrink with its pane; the Geometry Sheet must stay resizable
+    // like any other pane (no large minimum height here).
+    _tree->setMinimumSize(0, 0);
     _tree->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
     QObject::connect(_tree, &QTreeWidget::itemChanged, this, &ArchiveTreeWidget::onItemChanged);
@@ -233,7 +234,12 @@ ArchiveTreeWidget::ArchiveTreeWidget(EffectInstance* archive, QWidget* parent)
     if (_modeVisible) {
         rebuildFromArchive();
     }
-    setExpanded(false);
+    if (showHeader) {
+        setExpanded(false);
+    } else {
+        _toggle->hide();
+        setExpanded(true);
+    }
 }
 
 void
@@ -262,6 +268,12 @@ bool
 ArchiveTreeWidget::isExpanded() const
 {
     return _toggle && _toggle->isChecked();
+}
+
+bool
+ArchiveTreeWidget::isEmpty() const
+{
+    return !_tree || _tree->topLevelItemCount() == 0;
 }
 
 ArchiveTreeWidget::~ArchiveTreeWidget()

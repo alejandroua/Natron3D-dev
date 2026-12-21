@@ -57,13 +57,16 @@ GCC_DIAG_SUGGEST_OVERRIDE_ON
 
 public:
     /** @param archive The archive node — must implement ArchiveProvider and
-     *  declare an archiveReloaded() signal (both archive nodes do). Not owned. */
-    ArchiveTreeWidget(EffectInstance* archive, QWidget* parent = nullptr);
+     *  declare an archiveReloaded() signal (both archive nodes do). Not owned.
+     *  @param showHeader Show the collapsible "Archive Contents" heading; false
+     *  keeps the body always visible (used by the Geometry Sheet pane). */
+    ArchiveTreeWidget(EffectInstance* archive, QWidget* parent = nullptr, bool showHeader = true);
     virtual ~ArchiveTreeWidget();
 
     /** @brief Expand or collapse the contents (header row stays visible). */
     void setExpanded(bool expanded);
     bool isExpanded() const;
+    bool isEmpty() const;
 
 public Q_SLOTS:
     /** @brief Rebuild the tree from the archive's current parsed hierarchy.

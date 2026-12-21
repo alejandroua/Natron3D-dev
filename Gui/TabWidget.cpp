@@ -61,7 +61,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Gui/Button.h"
 #include "Gui/CurveEditor.h"
 #include "Gui/DopeSheetEditor.h"
-#include "Gui/GeometryGraphPane.h"
+#include "Gui/GeometrySheetPane.h"
 #include "Gui/FloatingWidget.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
@@ -442,7 +442,7 @@ TabWidget::createMenu()
     menu.addAction( tr("Node graph here"), this, SLOT(moveNodeGraphHere()) );
     menu.addAction( tr("Curve Editor here"), this, SLOT(moveCurveEditorHere()) );
     menu.addAction( tr("Dope Sheet Editor here"), this, SLOT(moveDopeSheetEditorHere()) );
-    menu.addAction( tr("Geometry Graph here"), this, SLOT(moveGeometryGraphHere()) );
+    menu.addAction( tr("Geometry Sheet here"), this, SLOT(moveGeometrySheetHere()) );
     menu.addAction( tr("Properties bin here"), this, SLOT(movePropertiesBinHere()) );
     menu.addAction( tr("Script editor here"), this, SLOT(moveScriptEditorHere()) );
     menu.addAction( tr("Progress Panel here"), this, SLOT(moveProgressPanelHere()) );
@@ -765,9 +765,9 @@ TabWidget::moveDopeSheetEditorHere()
 }
 
 void
-TabWidget::moveGeometryGraphHere()
+TabWidget::moveGeometrySheetHere()
 {
-    GeometryGraphPane* pane = _imp->gui->getGeometryGraphPane();
+    GeometrySheetPane* pane = _imp->gui->getGeometrySheetPane();
     if (pane) {
         moveTab(pane, pane, this);
     }

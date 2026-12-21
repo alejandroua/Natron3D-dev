@@ -101,7 +101,7 @@ typedef OfxRangeD RangeD;
 #define kNodeGraphObjectName "nodeGraph"
 #define kCurveEditorObjectName "curveEditor"
 #define kDopeSheetEditorObjectName "dopeSheetEditor"
-#define kGeometryGraphObjectName "geometryGraph"
+#define kGeometrySheetObjectName "geometrySheet"
 
 #define kCurveEditorMoveMultipleKeysCommandCompressionID 2
 #define kKnobUndoChangeCommandCompressionID 3

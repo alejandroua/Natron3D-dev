@@ -292,7 +292,7 @@ public Q_SLOTS:
 
     void moveDopeSheetEditorHere();
 
-    void moveGeometryGraphHere();
+    void moveGeometrySheetHere();
 
     void newHistogramHere();
 

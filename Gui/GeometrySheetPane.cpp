@@ -21,7 +21,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "GeometryGraphPane.h"
+#include "GeometrySheetPane.h"
 
 #include <vector>
 
@@ -38,6 +38,7 @@ CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/EffectInstance.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Project.h"
 #include "Engine/Dev/Scene3D/ArchiveProvider.h"
@@ -95,9 +96,20 @@ collectArchiveEntries(Gui* gui)
     return entries;
 }
 
+std::string
+archiveInfoString(const EffectInstancePtr& effect)
+{
+    if (!effect) return std::string();
+    KnobIPtr k = effect->getKnobByName("info");
+    if (KnobString* s = dynamic_cast<KnobString*>(k.get())) {
+        return s->getValue();
+    }
+    return std::string();
+}
+
 } // namespace
 
-struct GeometryGraphPane::GeometryGraphPanePrivate
+struct GeometrySheetPane::GeometrySheetPanePrivate
 {
     QComboBox* nodeSelector;
     QPushButton* refreshButton;
@@ -108,9 +120,10 @@ struct GeometryGraphPane::GeometryGraphPanePrivate
     ArchiveTreeWidget* tree;
     QStringList lastKeys;
     std::weak_ptr<EffectInstance> boundArchive;
+    std::string lastArchiveInfo;
     bool updatingSelector;
 
-    GeometryGraphPanePrivate()
+    GeometrySheetPanePrivate()
         : nodeSelector(nullptr)
         , refreshButton(nullptr)
         , treeContainer(nullptr)
@@ -120,15 +133,16 @@ struct GeometryGraphPane::GeometryGraphPanePrivate
         , tree(nullptr)
         , lastKeys()
         , boundArchive()
+        , lastArchiveInfo()
         , updatingSelector(false)
     {
     }
 };
 
-GeometryGraphPane::GeometryGraphPane(Gui* gui)
+GeometrySheetPane::GeometrySheetPane(Gui* gui)
     : QWidget(gui)
     , PanelWidget(this, gui)
-    , _imp(new GeometryGraphPanePrivate())
+    , _imp(new GeometrySheetPanePrivate())
 {
     QVBoxLayout* mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(4, 4, 4, 4);
@@ -141,7 +155,7 @@ GeometryGraphPane::GeometryGraphPane(Gui* gui)
     QLabel* selectorLabel = new QLabel(tr("Archive node:"), this);
     _imp->nodeSelector = new QComboBox(this);
     _imp->nodeSelector->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    _imp->nodeSelector->setMinimumContentsLength(24);
+    _imp->nodeSelector->setMinimumContentsLength(12);
     _imp->nodeSelector->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     _imp->nodeSelector->setToolTip(tr("Select an archive-capable node in this project."));
     selectorLabel->setBuddy(_imp->nodeSelector);
@@ -169,42 +183,66 @@ GeometryGraphPane::GeometryGraphPane(Gui* gui)
 
     QObject::connect(_imp->nodeSelector,
                      QOverload<int>::of(&QComboBox::currentIndexChanged),
-                     this, &GeometryGraphPane::onSelectionChanged);
+                     this, &GeometrySheetPane::onSelectionChanged);
     QObject::connect(_imp->refreshButton, &QPushButton::clicked,
-                     this, &GeometryGraphPane::onRefreshClicked);
+                     this, &GeometrySheetPane::onRefreshClicked);
 
     _imp->syncTimer = new QTimer(this);
     _imp->syncTimer->setInterval(1500);
     QObject::connect(_imp->syncTimer, &QTimer::timeout,
-                     this, &GeometryGraphPane::onSyncTimeout);
+                     this, &GeometrySheetPane::onSyncTimeout);
     _imp->syncTimer->start();
 
     refreshNodeList(true);
 }
 
-GeometryGraphPane::~GeometryGraphPane()
+GeometrySheetPane::~GeometrySheetPane()
 {
     delete _imp;
     _imp = nullptr;
 }
 
 void
-GeometryGraphPane::onPanelMadeCurrent()
+GeometrySheetPane::onPanelMadeCurrent()
 {
     refreshNodeList(false);
+    syncBoundTree();
 }
 
 void
-GeometryGraphPane::onSyncTimeout()
+GeometrySheetPane::onSyncTimeout()
 {
     if (!isVisible()) {
         return;
     }
     refreshNodeList(false);
+    syncBoundTree();
 }
 
 void
-GeometryGraphPane::onSelectionChanged(int /*index*/)
+GeometrySheetPane::syncBoundTree()
+{
+    if (!_imp->tree) return;
+    EffectInstancePtr effect = _imp->boundArchive.lock();
+    if (!effect) return;
+
+    const std::string info = archiveInfoString(effect);
+    if (info != _imp->lastArchiveInfo) {
+        _imp->lastArchiveInfo = info;
+        _imp->tree->refresh();
+        return;
+    }
+    if (_imp->tree->isEmpty()) {
+        if (ArchiveProvider* provider = dynamic_cast<ArchiveProvider*>(effect.get())) {
+            if (!provider->getEntryTree().empty()) {
+                _imp->tree->refresh();
+            }
+        }
+    }
+}
+
+void
+GeometrySheetPane::onSelectionChanged(int /*index*/)
 {
     if (_imp->updatingSelector) {
         return;
@@ -213,27 +251,26 @@ GeometryGraphPane::onSelectionChanged(int /*index*/)
 }
 
 void
-GeometryGraphPane::onRefreshClicked()
+GeometrySheetPane::onRefreshClicked()
 {
     refreshNodeList(true);
-    if (_imp->tree) {
-        _imp->tree->refresh();
-    }
 }
 
 void
-GeometryGraphPane::clearTree()
+GeometrySheetPane::clearTree()
 {
     if (_imp->tree) {
         _imp->tree->hide();
+        _imp->treeLayout->removeWidget(_imp->tree);
         _imp->tree->deleteLater();
         _imp->tree = nullptr;
     }
     _imp->boundArchive.reset();
+    _imp->lastArchiveInfo.clear();
 }
 
 void
-GeometryGraphPane::rebuildTreeForCurrent()
+GeometrySheetPane::rebuildTreeForCurrent()
 {
     clearTree();
 
@@ -253,18 +290,18 @@ GeometryGraphPane::rebuildTreeForCurrent()
         return;
     }
 
-    ArchiveTreeWidget* tree = new ArchiveTreeWidget(chosen->effect.get(), _imp->treeContainer);
+    ArchiveTreeWidget* tree = new ArchiveTreeWidget(chosen->effect.get(), _imp->treeContainer, false);
     tree->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    tree->setExpanded(true);
     _imp->treeLayout->addWidget(tree);
     _imp->tree = tree;
     _imp->boundArchive = chosen->effect;
+    _imp->lastArchiveInfo = archiveInfoString(chosen->effect);
     _imp->placeholder->hide();
     tree->show();
 }
 
 void
-GeometryGraphPane::refreshNodeList(bool force)
+GeometrySheetPane::refreshNodeList(bool force)
 {
     if (!_imp) {
         return;

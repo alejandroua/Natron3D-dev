@@ -44,7 +44,7 @@
 #include "Gui/CurveEditor.h"
 #include "Gui/DockablePanel.h"
 #include "Gui/DopeSheetEditor.h"
-#include "Gui/GeometryGraphPane.h"
+#include "Gui/GeometrySheetPane.h"
 #include "Gui/FloatingWidget.h"
 #include "Gui/Histogram.h"
 #include "Gui/NodeGraph.h"
@@ -100,7 +100,7 @@ Gui::createDefaultLayout1()
     TabWidget::moveTab(_imp->_nodeGraphArea, _imp->_nodeGraphArea, workshopPane);
     TabWidget::moveTab(_imp->_curveEditor, _imp->_curveEditor, workshopPane);
     TabWidget::moveTab(_imp->_dopeSheetEditor, _imp->_dopeSheetEditor, workshopPane);
-    TabWidget::moveTab(_imp->_geometryGraphPane, _imp->_geometryGraphPane, workshopPane);
+    TabWidget::moveTab(_imp->_geometrySheetPane, _imp->_geometrySheetPane, workshopPane);
     TabWidget::moveTab(_imp->_propertiesBin, _imp->_propertiesBin, propertiesPane);
 
     {
@@ -124,8 +124,8 @@ Gui::createDefaultLayout1()
 static void
 restoreTabWidget(TabWidget* pane,
                  const PaneLayout & serialization,
-                 bool layoutHasGeometryGraph,
-                 bool& geometryGraphPlaced)
+                 bool layoutHasGeometrySheet,
+                 bool& geometrySheetPlaced)
 {
     ///Find out if the name is already used
     QString availableName = pane->getGui()->getAvailablePaneName( QString::fromUtf8( serialization.name.c_str() ) );
@@ -145,11 +145,11 @@ restoreTabWidget(TabWidget* pane,
             }
         }
     }
-    if (!layoutHasGeometryGraph && hasNodeGraph && !geometryGraphPlaced) {
-        RegisteredTabs::const_iterator found = tabs.find(kGeometryGraphObjectName);
+    if (!layoutHasGeometrySheet && hasNodeGraph && !geometrySheetPlaced) {
+        RegisteredTabs::const_iterator found = tabs.find(kGeometrySheetObjectName);
         if (found != tabs.end()) {
             TabWidget::moveTab(found->second.first, found->second.second, pane);
-            geometryGraphPlaced = true;
+            geometrySheetPlaced = true;
         }
     }
     pane->makeCurrentTab(serialization.currentIndex);
@@ -180,8 +180,8 @@ static void
 restoreSplitterRecursive(Gui* gui,
                          Splitter* splitter,
                          const SplitterSerialization & serialization,
-                         bool layoutHasGeometryGraph,
-                         bool& geometryGraphPlaced)
+                         bool layoutHasGeometrySheet,
+                         bool& geometrySheetPlaced)
 {
     Qt::Orientation qO;
     OrientationEnum nO = (OrientationEnum)serialization.orientation;
@@ -209,14 +209,14 @@ restoreSplitterRecursive(Gui* gui,
             Splitter* child = new Splitter(splitter);
             splitter->addWidget_mt_safe(child);
             restoreSplitterRecursive( gui, child, *( (*it)->child_asSplitter ),
-                                      layoutHasGeometryGraph, geometryGraphPlaced );
+                                      layoutHasGeometrySheet, geometrySheetPlaced );
         } else {
             assert( (*it)->child_asPane );
             TabWidget* pane = new TabWidget(gui, splitter);
             gui->registerPane(pane);
             splitter->addWidget_mt_safe(pane);
             restoreTabWidget( pane, *( (*it)->child_asPane ),
-                              layoutHasGeometryGraph, geometryGraphPlaced );
+                              layoutHasGeometrySheet, geometrySheetPlaced );
         }
     }
 
@@ -243,7 +243,7 @@ Gui::restoreLayout(bool wipePrevious,
         ///its pane comes up empty. Project loads pre-create these from the
         ///project file; layout import / default-layout loading does not, so
         ///recreate the missing ones here.
-        bool layoutHasGeometryGraph = false;
+        bool layoutHasGeometrySheet = false;
         {
             std::list<std::string> layoutTabs;
             for (std::list<ApplicationWindowSerialization*>::const_iterator it = layoutSerialization._windows.begin();
@@ -255,8 +255,8 @@ Gui::restoreLayout(bool wipePrevious,
                 }
             }
             for (std::list<std::string>::const_iterator it = layoutTabs.begin(); it != layoutTabs.end(); ++it) {
-                if (*it == kGeometryGraphObjectName) {
-                    layoutHasGeometryGraph = true;
+                if (*it == kGeometrySheetObjectName) {
+                    layoutHasGeometrySheet = true;
                     break;
                 }
             }
@@ -282,7 +282,7 @@ Gui::restoreLayout(bool wipePrevious,
         }
 
         std::list<ApplicationWindowSerialization*> floatingDockablePanels;
-        bool geometryGraphPlaced = false;
+        bool geometrySheetPlaced = false;
         QScreen* desktop = QGuiApplication::primaryScreen();
         QRect screen = desktop->availableGeometry();
 
@@ -296,14 +296,14 @@ Gui::restoreLayout(bool wipePrevious,
                 TabWidget* centralWidget = new TabWidget(this);
                 registerPane(centralWidget);
                 restoreTabWidget(centralWidget, *(*it)->child_asPane,
-                                 layoutHasGeometryGraph, geometryGraphPlaced);
+                                 layoutHasGeometrySheet, geometrySheetPlaced);
                 mainWidget = centralWidget;
             }
             ///The window contains a splitter as central widget
             else if ( (*it)->child_asSplitter ) {
                 Splitter* centralWidget = new Splitter(this);
                 restoreSplitterRecursive(this, centralWidget, *(*it)->child_asSplitter,
-                                         layoutHasGeometryGraph, geometryGraphPlaced);
+                                         layoutHasGeometrySheet, geometrySheetPlaced);
                 mainWidget = centralWidget;
             }
             ///The child is a dockable panel, restore it later

@@ -17,8 +17,8 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-#ifndef NATRON_GUI_GEOMETRYGRAPHPANE_H
-#define NATRON_GUI_GEOMETRYGRAPHPANE_H
+#ifndef NATRON_GUI_GEOMETRYSHEETPANE_H
+#define NATRON_GUI_GEOMETRYSHEETPANE_H
 
 // ***** BEGIN PYTHON BLOCK *****
 #include <Python.h>
@@ -47,7 +47,7 @@ NATRON_NAMESPACE_ENTER
  * selected node's hierarchy is shown in the shared ArchiveTreeWidget, with
  * the same search / check / context-menu actions as the node settings panel.
  */
-class GeometryGraphPane
+class GeometrySheetPane
     : public QWidget
     , public PanelWidget
 {
@@ -56,8 +56,8 @@ GCC_DIAG_SUGGEST_OVERRIDE_OFF
 GCC_DIAG_SUGGEST_OVERRIDE_ON
 
 public:
-    GeometryGraphPane(Gui* gui);
-    virtual ~GeometryGraphPane();
+    GeometrySheetPane(Gui* gui);
+    virtual ~GeometrySheetPane();
 
     virtual void onPanelMadeCurrent() OVERRIDE;
 
@@ -71,11 +71,12 @@ private Q_SLOTS:
 private:
     void rebuildTreeForCurrent();
     void clearTree();
+    void syncBoundTree();
 
-    struct GeometryGraphPanePrivate;
-    GeometryGraphPanePrivate* _imp;
+    struct GeometrySheetPanePrivate;
+    GeometrySheetPanePrivate* _imp;
 };
 
 NATRON_NAMESPACE_EXIT
 
-#endif // NATRON_GUI_GEOMETRYGRAPHPANE_H
+#endif // NATRON_GUI_GEOMETRYSHEETPANE_H

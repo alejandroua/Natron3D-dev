@@ -88,7 +88,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/CurveWidget.h"
 #include "Gui/DockablePanel.h"
 #include "Gui/DopeSheetEditor.h"
-#include "Gui/GeometryGraphPane.h"
+#include "Gui/GeometrySheetPane.h"
 #include "Gui/FloatingWidget.h"
 #include "Gui/QtEnumConvert.h"
 #include "Gui/Gui.h"
@@ -207,7 +207,7 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , _curveEditor(0)
     , _progressPanel(0)
     , _dopeSheetEditor(0)
-    , _geometryGraphPane(0)
+    , _geometrySheetPane(0)
     , _toolBox(0)
     , _propertiesBin(0)
     , _propertiesScrollArea(0)
@@ -427,13 +427,13 @@ GuiPrivate::createDopeSheetGui()
 }
 
 void
-GuiPrivate::createGeometryGraphGui()
+GuiPrivate::createGeometrySheetGui()
 {
-    _geometryGraphPane = new GeometryGraphPane(_gui);
-    _geometryGraphPane->setScriptName(kGeometryGraphObjectName);
-    _geometryGraphPane->setLabel( tr("Geometry Graph").toStdString() );
-    _geometryGraphPane->setVisible(false);
-    _gui->registerTab(_geometryGraphPane, _geometryGraphPane);
+    _geometrySheetPane = new GeometrySheetPane(_gui);
+    _geometrySheetPane->setScriptName(kGeometrySheetObjectName);
+    _geometrySheetPane->setLabel( tr("Geometry Sheet").toStdString() );
+    _geometrySheetPane->setVisible(false);
+    _gui->registerTab(_geometrySheetPane, _geometrySheetPane);
 }
 
 void
