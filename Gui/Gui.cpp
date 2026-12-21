@@ -167,7 +167,7 @@ Gui::setLeftToolBarVisible(bool visible)
 bool
 Gui::closeProject()
 {
-    bool ret = abortProject(true, true, true);
+    bool ret = abortProject(false, true, true);
 
     ///When closing a project we can remove the ViewerCache from memory and put it on disk
     ///since we're not sure it will be used right away

@@ -2762,15 +2762,6 @@ Viewport3D::paintGL()
         ImGuizmo::SetOrthographic(false);
         ImGuizmo::SetGizmoSizeClipSpace(0.2f); // 2x default size
 
-        // Debug overlay
-        ImGui::GetForegroundDrawList()->AddText(ImVec2(10, 10), 0xFFFFFFFF, "Viewport3D");
-        ImGui::GetForegroundDrawList()->AddText(ImVec2(10, 30), 0xFFFFFFFF,
-            _imp->selectedNodeName.empty() ? "No selection" : _imp->selectedNodeName.c_str());
-        char dbg[128];
-        snprintf(dbg, sizeof(dbg), "Mouse: %d, %d  Size: %d x %d",
-                 _imp->lastMouseX, _imp->lastMouseY, _imp->viewW, _imp->viewH);
-        ImGui::GetForegroundDrawList()->AddText(ImVec2(10, 50), 0xFFFFFFFF, dbg);
-
         // Box selection rectangle
         if (_imp->boxSelecting) {
             ImVec2 p1((float)_imp->boxStartX, (float)_imp->boxStartY);
