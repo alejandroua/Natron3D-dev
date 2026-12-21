@@ -346,6 +346,23 @@ Mirror BlenderSync:
 - Long-term: is an in-process Hydra scene/render delegate worth it versus a
   retained Natron SceneGraph?
 
+## 11.1 Merged-UV fallback gate and UV-chain dedupe (2026-12-21)
+
+- Helper 0.30.0 canonicalises UV chains (UV set default `"st"` + optional
+  `UsdTransform2d`, missing/null = identity) and dedupes them: the primary
+  diffuse chain maps to the engine's primary `uvs` (`uvLayer = ""`), other
+  chains share `UVL<mat>_<slot>_<ordinal>`. MooreLane drops from 634 named
+  layers / 2.2 GB archive to 28 names / 1.34 GB.
+- `ReadGeo::loadSceneGeo` estimates the single-mesh dense UV cost
+  (`distinct names x merged corners x 8 bytes`, budget 512 MiB, override
+  `NATRON_USD_MERGED_UV_MAX_MB`). When over budget it disables
+  `outputSingleMesh` and falls back to hierarchy mode (single-part selections
+  and sequences are exempt). MooreLane: 8.00 GB -> hierarchy (~0.5 s warm,
+  2.7 s cold) instead of a multi-GB materialisation / OOM.
+- `runNativeHelperStream` reads the helper pipe on a blocking reader thread
+  instead of `PeekNamedPipe` + `Sleep(20)`, which throttled streaming to ~1
+  MiB per OS tick.
+
 ## 12. References
 
 - Blender USD importer: `source/blender/io/usd/intern/usd_reader_stage.cc`,

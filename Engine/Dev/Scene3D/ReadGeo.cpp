@@ -4180,6 +4180,8 @@ ReadGeo::loadSceneGeo(const std::string& path, const std::function<bool(double)>
     // Pavillon: 20,726 meshes / 49M verts / 45.7M faces -> progress + cancel.
     std::size_t totalVerts = 0;
     std::size_t totalFaces = 0;
+    std::size_t mergedCorners = 0;
+    std::set<std::string> mergedUvLayerNames;
     for (std::size_t i = 0; i < _imp->meshEntries.size(); ++i) {
         const GeoArchiveNodeData& nd = data.nodes[_imp->meshEntries[i]];
         if (nd.meshIndex < 0 || nd.meshIndex >= (int)data.meshes.size()) {
@@ -4191,6 +4193,12 @@ ReadGeo::loadSceneGeo(const std::string& path, const std::function<bool(double)>
         }
         totalVerts += md.mesh->numVertices;
         totalFaces += md.mesh->numFaces;
+        mergedCorners += md.mesh->faceIndices.size();
+        for (std::size_t li = 0; li < md.mesh->uvLayers.size(); ++li) {
+            const MeshUvLayer& l = md.mesh->uvLayers[li];
+            if (!l.name.empty() && !l.uvs.empty())
+                mergedUvLayerNames.insert(l.name);
+        }
     }
     totalVerts += instVerts;
     totalFaces += instFaces;
@@ -4216,6 +4224,44 @@ ReadGeo::loadSceneGeo(const std::string& path, const std::function<bool(double)>
         if (chosenIdx < 0 || (std::size_t)chosenIdx >= _imp->partLabels.size()) {
             chosenIdx = 0;
             objKnob->setValue(0);
+        }
+    }
+
+    // Merged single-mesh build materialises EVERY distinct named UV layer as
+    // a dense per-corner channel over the whole merged geometry (padding
+    // meshes that lack the layer). USD assemblies with per-map UV transforms
+    // can carry dozens of layer names over tens of millions of corners, which
+    // is gigabytes of extra float data and stalls/OOMs the merge. When that
+    // layer cost exceeds the budget, switch to the hierarchy (multi-emit)
+    // path - every per-map layer is read at its source mesh, no dense merged
+    // padding. A single part selection does not merge, so it keeps the
+    // single-mesh path. Sequences keep the single-mesh pipeline;
+    // NATRON_USD_MERGED_UV_MAX_MB overrides the 512 MiB default.
+    if (chosenIdx == 0 && !mergedUvLayerNames.empty() && mergedCorners > 0 &&
+        !_imp->seq.isSequence) {
+        const double estUvBytes =
+            (double)mergedUvLayerNames.size() * (double)mergedCorners *
+            (double)(2 * sizeof(float));
+        double uvBudget = 512.0 * 1024.0 * 1024.0;
+        if (const char* mv = std::getenv("NATRON_USD_MERGED_UV_MAX_MB")) {
+            const double d = std::atof(mv);
+            if (d > 0.0) uvBudget = d * 1024.0 * 1024.0;
+        }
+        if (uvBudget > 0.0 && estUvBytes > uvBudget) {
+            if (std::getenv("NATRON_DEBUG_GEOIO")) {
+                std::fprintf(stderr,
+                    "[GEOIO] merged UV layers: %zu names x %zu corners = "
+                    "%.2f GB > %.0f MB budget -> hierarchy mode\n",
+                    mergedUvLayerNames.size(), mergedCorners,
+                    estUvBytes / (1024.0 * 1024.0 * 1024.0),
+                    uvBudget / (1024.0 * 1024.0));
+            }
+            if (KnobBoolPtr single = _imp->outputSingleMesh.lock()) {
+                single->setValue(false);   // knobChanged is muted by isLoading
+            }
+            applyModeVisibility();
+            finishArchiveGeo(path);
+            return;
         }
     }
 

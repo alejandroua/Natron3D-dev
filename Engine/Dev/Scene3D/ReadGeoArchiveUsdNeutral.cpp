@@ -453,38 +453,31 @@ runNativeHelperStream(const std::string& native,
     if (ok) {
         bool cancelled = false;
         DWORD exitCode = 1;
-        std::vector<unsigned char> chunk(1u << 20);
-        // The helper writes its stream header immediately and then may pause
-        // while converting a large mesh, so poll the pipe instead of blocking:
-        // cancellation and GUI progress stay responsive between live chunks.
-        while (!cancelled) {
-            DWORD avail = 0;
-            if (!PeekNamedPipe(rd, NULL, 0, NULL, &avail, NULL)) break;
-            if (avail > 0) {
-                const DWORD want = (avail < (DWORD)chunk.size())
-                    ? avail : (DWORD)chunk.size();
-                DWORD got = 0;
-                if (!ReadFile(rd, chunk.data(), want, &got, NULL) || got == 0)
-                    break;
+        // Blocking reads on a reader thread: polling PeekNamedPipe + Sleep
+        // is throttled by the OS timer tick (~15.6 ms per wakeup -> one
+        // 1 MiB chunk each, ~20-40 s for a 1.3 GB stream). The main thread
+        // still polls the process for cancellation/progress; on abnormal
+        // exit the write handles close and ReadFile returns 0.
+        std::thread reader([&rd, &out]() {
+            std::vector<unsigned char> chunk(1u << 20);
+            DWORD got = 0;
+            while (ReadFile(rd, chunk.data(), (DWORD)chunk.size(), &got, NULL) &&
+                   got > 0) {
                 out.insert(out.end(), chunk.data(), chunk.data() + got);
-                if (progress && !(*progress)(0.05)) {
-                    cancelled = true;
-                    TerminateProcess(pi.hProcess, 1);
-                    break;
-                }
-            } else {
-                if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) break;
-                if (progress && !(*progress)(0.05)) {
-                    cancelled = true;
-                    TerminateProcess(pi.hProcess, 1);
-                    break;
-                }
-                Sleep(20);
+            }
+        });
+        while (!cancelled) {
+            if (WaitForSingleObject(pi.hProcess, 100) == WAIT_OBJECT_0) break;
+            if (progress && !(*progress)(0.05)) {
+                cancelled = true;
+                TerminateProcess(pi.hProcess, 1);
+                break;
             }
         }
         WaitForSingleObject(pi.hProcess, cancelled ? 2000 : INFINITE);
         GetExitCodeProcess(pi.hProcess, &exitCode);
         rc = cancelled ? -2 : (int)exitCode;
+        reader.join();
         CloseHandle(pi.hProcess);
         CloseHandle(pi.hThread);
     }

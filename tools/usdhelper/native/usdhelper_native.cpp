@@ -81,6 +81,70 @@ namespace {
 
 using json = nlohmann::json;
 
+// Effective UV chain for a material map / graph leaf: missing/empty set means
+// the standard "st" primvar and a missing/null UsdTransform2d means identity.
+// Two maps that resolve to the same chain read identical per-corner UVs, so
+// they share one layer (or the primary `uvs` channel when the chain equals the
+// material's diffuse chain).
+struct UvChain {
+    std::string set = "st";
+    double xf[6] = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
+};
+
+static bool
+uvChainReadXf(const json& v, double out[6])
+{
+    if (!v.is_array() || v.size() != 6) return false;
+    double tmp[6];
+    for (int i = 0; i < 6; ++i) {
+        if (!v[(json::size_type)i].is_number()) return false;
+        tmp[i] = v[(json::size_type)i].get<double>();
+    }
+    for (int i = 0; i < 6; ++i) out[i] = tmp[i];
+    return true;
+}
+
+static UvChain
+uvChainForPrefix(const json& m, const char* prefix)
+{
+    UvChain c;
+    if (!m.is_object()) return c;
+    const std::string pre(prefix ? prefix : "");
+    auto sit = m.find(pre + "UVSet");
+    if (sit != m.end() && sit->is_string()) {
+        const std::string s = sit->get<std::string>();
+        if (!s.empty()) c.set = s;
+    }
+    auto xit = m.find(pre + "UVTransform");
+    if (xit != m.end()) uvChainReadXf(*xit, c.xf);
+    return c;
+}
+
+static UvChain
+uvChainForNode(const json& node)
+{
+    UvChain c;
+    if (!node.is_object()) return c;
+    auto sit = node.find("uvSet");
+    if (sit != node.end() && sit->is_string()) {
+        const std::string s = sit->get<std::string>();
+        if (!s.empty()) c.set = s;
+    }
+    auto xit = node.find("uvTransform");
+    if (xit != node.end()) uvChainReadXf(*xit, c.xf);
+    return c;
+}
+
+static bool
+uvChainsEqual(const UvChain& a, const UvChain& b)
+{
+    if (a.set != b.set) return false;
+    for (int i = 0; i < 6; ++i) {
+        if (std::fabs(a.xf[i] - b.xf[i]) > 1e-9) return false;
+    }
+    return true;
+}
+
 // ---- shader-network operation vocabulary (helper 0.25.0) -------------------
 // A general UsdPreviewSurface shader network connects inputs through
 // MaterialX-style node definitions, DCC math nodes and UsdShade sources other
@@ -3841,6 +3905,17 @@ struct Emitter {
             }
             if (!graphSlots.empty()) {
                 const int newIdx = (int)materials.size();
+                const UvChain primaryChain = uvChainForPrefix(m, "diffuse");
+                std::vector<std::pair<UvChain, std::string>> chainNames;
+                chainNames.push_back({primaryChain, std::string()});
+                auto nameForChain = [&](const UvChain& c,
+                                        const std::string& candidate) {
+                    for (const auto& p : chainNames) {
+                        if (uvChainsEqual(p.first, c)) return p.second;
+                    }
+                    chainNames.push_back({c, candidate});
+                    return candidate;
+                };
                 int primaryDiffuseLeaf = -1;
                 auto dit = graphSlots.find("diffuse");
                 if (dit != graphSlots.end()) {
@@ -3869,10 +3944,22 @@ struct Emitter {
                         }
                         // `uvs` only carries the primary diffuse leaf's set
                         // and transform; every other texture leaf (and every
-                        // UV-based procedural leaf) gets its own layer.
-                        n.uvLayer = "UVL" + std::to_string(newIdx) + "_" +
-                                    kv.first + "_" +
-                                    std::to_string(leafOrdinal++);
+                        // UV-based procedural leaf) reads the layer of its
+                        // effective UV chain - the primary channel when the
+                        // chain matches diffuse, one shared canonical layer
+                        // when several leaves share a non-primary chain.
+                        UvChain chain;
+                        if (!n.uvSet.empty()) chain.set = n.uvSet;
+                        if (n.hasUvXf) {
+                            for (int k = 0; k < 6; ++k) chain.xf[k] = n.uvXf[k];
+                        }
+                        const std::string candidate =
+                            "UVL" + std::to_string(newIdx) + "_" +
+                            kv.first + "_" + std::to_string(leafOrdinal++);
+                        const std::string layerName =
+                            nameForChain(chain, candidate);
+                        if (layerName.empty()) n.uvLayer.clear();
+                        else n.uvLayer = layerName;
                     }
                     m[kv.first + "Graph"] = graphToJson(g);
                 }
@@ -4670,7 +4757,7 @@ struct Emitter {
 
         // ---- authored normals (per face-corner) ----------------------------
         // Stored per face-corner, parallel to faceIndices (like UVs/colors);
-        // the topology is NOT split here â€” CyclesRenderer expands vertices in
+        // the topology is NOT split here Ã¢â‚¬â€ CyclesRenderer expands vertices in
         // its own local mesh only when a corner's normal disagrees. Emitted
         // for level==0 meshes (subdivision owns limit normals). Animated /
         // skinned meshes additionally carry per-frame normals in anim.normals:
@@ -4982,6 +5069,13 @@ struct Emitter {
                 auto addUvLayer = [&](const std::string& layerName,
                                       const std::string& set,
                                       const json& xf) -> bool {
+                    if (md.contains("uvLayers") && md["uvLayers"].is_array()) {
+                        for (const json& ex : md["uvLayers"]) {
+                            if (ex.is_object() &&
+                                ex.value("name", std::string()) == layerName)
+                                return true;
+                        }
+                    }
                     PVec<double> full;
                     bool got = emplaceCornerPrimvar(prim, set.c_str(), 2,
                                                     leftHanded, numVerts,
@@ -5062,14 +5156,65 @@ struct Emitter {
                     }
                 }
 
-                const std::string dSet =
-                    (mm.contains("diffuseUVSet") && mm["diffuseUVSet"].is_string())
-                        ? mm["diffuseUVSet"].get<std::string>() : std::string("st");
-                const json dXf = mm.contains("diffuseUVTransform")
-                                     ? mm["diffuseUVTransform"] : json();
                 static const char* const kMapSlots[] = {
                     "metallicRoughness", "opacity", "emissive", "normal",
                     "specularTint", "displacement"};
+                const UvChain primaryChain =
+                    uvChainForPrefix(mm, "diffuse");
+                // Effective chain -> canonical layer name for this material.
+                // The primary diffuse chain maps to "" (the standard `uvs`
+                // channel); graph leaves already carry canonical names set at
+                // material build time, and legacy slots emitted by earlier
+                // meshes contribute their persisted `<map>UVLayer` names.
+                std::vector<std::pair<UvChain, std::string>> chainNames;
+                chainNames.push_back({primaryChain, std::string()});
+                auto registerChain = [&](const UvChain& c,
+                                         const std::string& name) {
+                    for (const auto& p : chainNames) {
+                        if (uvChainsEqual(p.first, c)) return;
+                    }
+                    chainNames.push_back({c, name});
+                };
+                for (const char* slot : kGraphSlots) {
+                    const std::string sk(slot);
+                    if (!mm.contains(sk + "Graph") ||
+                        !mm[sk + "Graph"].is_object() ||
+                        !mm[sk + "Graph"].contains("nodes") ||
+                        !mm[sk + "Graph"]["nodes"].is_array()) continue;
+                    for (const json& node : mm[sk + "Graph"]["nodes"]) {
+                        if (!node.is_object()) continue;
+                        const std::string ntype =
+                            node.value("type", std::string());
+                        if (ntype != "tex" && ntype != "proc") continue;
+                        if (!node.contains("uvLayer") ||
+                            !node["uvLayer"].is_string()) continue;
+                        const std::string layerName =
+                            node["uvLayer"].get<std::string>();
+                        if (layerName.empty()) continue;
+                        registerChain(uvChainForNode(node), layerName);
+                    }
+                }
+                for (const char* slot : kMapSlots) {
+                    const std::string sk(slot);
+                    if (!mm.contains(sk + "UVLayer") ||
+                        !mm[sk + "UVLayer"].is_string()) continue;
+                    const std::string layerName =
+                        mm[sk + "UVLayer"].get<std::string>();
+                    if (layerName.empty()) continue;
+                    registerChain(uvChainForPrefix(mm, slot), layerName);
+                }
+                auto canonicalChainName = [&](const UvChain& c,
+                                              const std::string& candidate,
+                                              bool& isNew) {
+                    for (const auto& p : chainNames) {
+                        if (uvChainsEqual(p.first, c)) {
+                            isNew = false;
+                            return p.second;
+                        }
+                    }
+                    isNew = true;
+                    return candidate;
+                };
                 for (const char* slot : kMapSlots) {
                     const std::string sk(slot);
                     if (sk == "metallicRoughness") {
@@ -5079,16 +5224,24 @@ struct Emitter {
                     } else if (mm.contains(sk + "Graph")) {
                         continue;
                     }
-                    const std::string set =
-                        (mm.contains(sk + "UVSet") && mm[sk + "UVSet"].is_string())
-                            ? mm[sk + "UVSet"].get<std::string>() : std::string("st");
+                    const UvChain chain =
+                        uvChainForPrefix(mm, sk.c_str());
+                    if (uvChainsEqual(chain, primaryChain))
+                        continue;  // already in `uvs`
+                    const std::string set = chain.set;
                     const json xf = mm.contains(sk + "UVTransform")
                                         ? mm[sk + "UVTransform"] : json();
-                    if (set == dSet && xf == dXf) continue;  // already in `uvs`
-                    const std::string layerName =
+                    const std::string candidate =
                         "UVL" + std::to_string(material) + "_" + slot;
-                    if (addUvLayer(layerName, set, xf))
+                    bool isNew = false;
+                    const std::string layerName =
+                        canonicalChainName(chain, candidate, isNew);
+                    if (layerName.empty())
+                        continue;  // primary chain (empty canonical name)
+                    if (addUvLayer(layerName, set, xf)) {
                         mm[sk + "UVLayer"] = layerName;
+                        if (isNew) chainNames.push_back({chain, layerName});
+                    }
                 }
             }
             if (hasVC) {
@@ -5355,7 +5508,7 @@ struct Emitter {
         }
 
         // Panoramic (VR) camera settings from custom `cycles:*` attributes on
-        // the camera prim (angles in radians, lens in mm — Cycles socket units).
+        // the camera prim (angles in radians, lens in mm â€” Cycles socket units).
         // panoType < 0 = not authored: perspective / orthographic camera.
         int panoType = -1;
         {
@@ -7358,7 +7511,7 @@ int main(int argc, char** argv) {
     }
 
     if (showVersion) {
-        std::cout << "usdhelper_native 0.29.0  usd 26.11\n";
+        std::cout << "usdhelper_native 0.30.0  usd 26.11\n";
         return 0;
     }
     if (input.empty() || (output.empty() && !streamOut)) {
@@ -7566,7 +7719,7 @@ int main(int argc, char** argv) {
     json manifest;
     manifest["format"] = "natron-geoarchive";
     manifest["version"] = 1;
-    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.29.0-native"}, {"usd", "26.11"}};
+    manifest["generator"] = json{{"name", "usdhelper"}, {"version", "0.30.0-native"}, {"usd", "26.11"}};
     manifest["source"] = absolutePath(input);
     manifest["upAxis"] = em.upAxis;
     manifest["metersPerUnit"] = em.metersPerUnit;

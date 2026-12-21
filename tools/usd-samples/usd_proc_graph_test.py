@@ -198,8 +198,8 @@ def main():
     archive, manifest, base, _ = found
     gen = manifest.get("generator") or {}
     version = str(gen.get("version", "")) if isinstance(gen, dict) else ""
-    if not version.startswith("0.29"):
-        fail("generator %r (expected helper 0.29.x)" % version)
+    if not version.startswith("0.30"):
+        fail("generator %r (expected helper 0.30.x)" % version)
     mats = manifest.get("materials") or []
     by_name = {str(m.get("name", "")): (i, m) for i, m in enumerate(mats)}
 
@@ -230,7 +230,7 @@ def main():
                      [0.5, 0.25], "MatProcNoise noise params")
                 if int(pf.get("dims", 0)) != 2 or str(pf.get("uvSet", "")) != "st":
                     fail("MatProcNoise fractal node=%r" % pf)
-                if str(pf.get("uvLayer", "")) != "UVL%d_emissive_1" % mi:
+                if str(pf.get("uvLayer", "")) != "":
                     fail("MatProcNoise fractal uvLayer=%r" % pf.get("uvLayer"))
                 if "uvTransform" in pf:
                     fail("MatProcNoise fractal unexpected uvTransform=%r"
@@ -241,7 +241,7 @@ def main():
                       fp.get("diminish")],
                      [0.4, 0.0, 4.0, 2.5, 0.6], "MatProcNoise fractal params")
                 if int(pc.get("dims", 0)) != 2 or \
-                        str(pc.get("uvLayer", "")) != "UVL%d_emissive_2" % mi:
+                        str(pc.get("uvLayer", "")) != "":
                     fail("MatProcNoise cell node=%r" % pc)
                 if (root.get("inputs") or []) != [nodes.index(pn),
                                                   nodes.index(pf),
@@ -253,8 +253,7 @@ def main():
         else:
             layers = {str(l.get("name", "")): l
                       for l in (mesh.get("uvLayers") or [])}
-            want_names = {"UVL%d_emissive_0" % mi, "UVL%d_emissive_1" % mi,
-                          "UVL%d_emissive_2" % mi}
+            want_names = {"UVL%d_emissive_0" % mi}
             if set(layers) != want_names:
                 fail("MatProcNoise uvLayers=%r != %r"
                      % (sorted(layers), sorted(want_names)))
@@ -262,8 +261,7 @@ def main():
                 got0 = floats(archive, base,
                               layers["UVL%d_emissive_0" % mi]["uvs"], 2)
                 want0 = [(0.1, 0.2), (4.1, 0.2), (4.1, 2.2), (0.1, 2.2)]
-                got1 = floats(archive, base,
-                              layers["UVL%d_emissive_1" % mi]["uvs"], 2)
+                got1 = floats(archive, base, mesh["uvs"], 2)
                 want1 = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
                 for k in range(4):
                     near(got0[k], want0[k], "MatProcNoise place2d uv[%d]" % k)
@@ -283,7 +281,7 @@ def main():
             pr = p.get("params") or {}
             near([pr.get("jitter"), pr.get("style")], [0.6, 1.0],
                  "MatProcVoronoi worley2 params")
-            if str(p.get("uvLayer", "")) != "UVL%d_emissive_0" % mi:
+            if str(p.get("uvLayer", "")) != "":
                 fail("MatProcVoronoi worley2 uvLayer=%r" % p.get("uvLayer"))
         for slot, kind in (("roughnessGraph", "noise"),
                            ("metallicGraph", "worley"),
@@ -318,7 +316,7 @@ def main():
         mesh = mesh_for(manifest, mi)
         if mesh is not None:
             names = {str(l.get("name", "")) for l in (mesh.get("uvLayers") or [])}
-            if names != {"UVL%d_emissive_0" % mi}:
+            if names != set():
                 fail("MatProcVoronoi uvLayers=%r" % sorted(names))
 
     # --- MatProcChecker ---------------------------------------------------
@@ -380,7 +378,7 @@ def main():
                 fail("MatProcRamps %s root=%r" % (slot, root))
                 continue
             if str(root.get("uvSet", "")) != "st" or \
-                    not str(root.get("uvLayer", "")).startswith("UVL%d_" % mi):
+                    str(root.get("uvLayer", "")) != "":
                 fail("MatProcRamps %s uv fields=%r" % (slot, root))
             ins = root.get("inputs") or []
             vals = []
@@ -409,12 +407,8 @@ def main():
         mesh = mesh_for(manifest, mi)
         if mesh is not None:
             names = {str(l.get("name", "")) for l in (mesh.get("uvLayers") or [])}
-            want_names = {"UVL%d_emissive_0" % mi, "UVL%d_roughness_0" % mi,
-                          "UVL%d_metallic_0" % mi, "UVL%d_opacity_0" % mi,
-                          "UVL%d_displacement_0" % mi}
-            if names != want_names:
-                fail("MatProcRamps uvLayers=%r != %r"
-                     % (sorted(names), sorted(want_names)))
+            if names != set():
+                fail("MatProcRamps uvLayers=%r" % sorted(names))
 
     # --- Shape-pattern nodes (helper 0.27.0) ------------------------------
     if "MatProcShapes" not in by_name:
@@ -435,7 +429,7 @@ def main():
                      [0.5, 0.5, 0.0], "MatProcShapes circle center")
                 near([(circ.get("params") or {}).get("radius")], [0.35],
                      "MatProcShapes circle radius")
-                if str(circ.get("uvLayer", "")) != "UVL%d_emissive_0" % mi:
+                if str(circ.get("uvLayer", "")) != "":
                     fail("MatProcShapes circle uvLayer=%r" % circ.get("uvLayer"))
                 near((lin.get("vparams") or {}).get("center") or [],
                      [0.0, 0.0, 0.0], "MatProcShapes line center")
@@ -449,7 +443,7 @@ def main():
                      [0.5, 0.5, 0.0], "MatProcShapes hexagon center")
                 near([(hx.get("params") or {}).get("radius")], [0.3],
                      "MatProcShapes hexagon radius")
-                if str(hx.get("uvLayer", "")) != "UVL%d_emissive_2" % mi:
+                if str(hx.get("uvLayer", "")) != "":
                     fail("MatProcShapes hexagon uvLayer=%r" % hx.get("uvLayer"))
         nodes, root = graph_nodes(mm, "roughnessGraph")
         if nodes is not None:
@@ -460,17 +454,14 @@ def main():
                      [0.5, 0.5, 0.0], "MatProcShapes cloverleaf center")
                 near([(root.get("params") or {}).get("radius")], [0.4],
                      "MatProcShapes cloverleaf radius")
-                if str(root.get("uvLayer", "")) != "UVL%d_roughness_0" % mi:
+                if str(root.get("uvLayer", "")) != "":
                     fail("MatProcShapes cloverleaf uvLayer=%r"
                          % root.get("uvLayer"))
         mesh = mesh_for(manifest, mi)
         if mesh is not None:
             names = {str(l.get("name", "")) for l in (mesh.get("uvLayers") or [])}
-            want_names = {"UVL%d_roughness_0" % mi, "UVL%d_emissive_0" % mi,
-                          "UVL%d_emissive_1" % mi, "UVL%d_emissive_2" % mi}
-            if names != want_names:
-                fail("MatProcShapes uvLayers=%r != %r"
-                     % (sorted(names), sorted(want_names)))
+            if names != set():
+                fail("MatProcShapes uvLayers=%r" % sorted(names))
 
     color_specs = [
         ("MatShapeGrid", "grid", {"thickness": 0.06, "staggered": 0.0},
@@ -550,8 +541,10 @@ def main():
                  "MatProcUnified %s freq" % slot)
             near(gv.get("offset") or [], vparams["offset"],
                  "MatProcUnified %s offset" % slot)
+            want_layer = ("UVL%d_roughness_0" % mi
+                          if slot == "roughnessGraph" else "")
             if str(root.get("uvSet", "")) != "st" or \
-                    not str(root.get("uvLayer", "")).startswith("UVL%d_" % mi):
+                    str(root.get("uvLayer", "")) != want_layer:
                 fail("MatProcUnified %s uv fields=%r" % (slot, root))
             if slot == "roughnessGraph":
                 near(root.get("uvTransform") or [],
@@ -584,9 +577,7 @@ def main():
         mesh = mesh_for(manifest, mi)
         if mesh is not None:
             names = {str(l.get("name", "")) for l in (mesh.get("uvLayers") or [])}
-            want_names = {"UVL%d_roughness_0" % mi, "UVL%d_metallic_0" % mi,
-                          "UVL%d_opacity_0" % mi,
-                          "UVL%d_displacement_0" % mi}
+            want_names = {"UVL%d_roughness_0" % mi}
             if names != want_names:
                 fail("MatProcUnified uvLayers=%r != %r"
                      % (sorted(names), sorted(want_names)))
@@ -607,7 +598,7 @@ def main():
                 gp = fl.get("params") or {}
                 near([gp.get("size"), gp.get("roughness"), gp.get("coverage")],
                      [0.02, 0.25, 0.6], "MatProcFlake normal params")
-                if str(fl.get("uvLayer", "")) != "UVL%d_emissive_0" % mi:
+                if str(fl.get("uvLayer", "")) != "":
                     fail("MatProcFlake normal uvLayer=%r" % fl.get("uvLayer"))
         for slot, po in (("roughnessGraph", "presence"),
                          ("metallicGraph", "rand"),
@@ -619,7 +610,7 @@ def main():
                     root.get("procOut") != po or root.get("kind") != "float" \
                     or int(root.get("dims", 0)) != 2:
                 fail("MatProcFlake %s root=%r" % (slot, root))
-            elif str(root.get("uvLayer", "")) != "UVL%d_%s_0" % (mi, slot[:-5]):
+            elif str(root.get("uvLayer", "")) != "":
                 fail("MatProcFlake %s uvLayer=%r" % (slot, root.get("uvLayer")))
         nodes, root = graph_nodes(mm, "displacementGraph")
         if nodes is not None:
@@ -637,11 +628,8 @@ def main():
         mesh = mesh_for(manifest, mi)
         if mesh is not None:
             names = {str(l.get("name", "")) for l in (mesh.get("uvLayers") or [])}
-            want_names = {"UVL%d_emissive_0" % mi, "UVL%d_roughness_0" % mi,
-                          "UVL%d_metallic_0" % mi, "UVL%d_opacity_0" % mi}
-            if names != want_names:
-                fail("MatProcFlake uvLayers=%r != %r"
-                     % (sorted(names), sorted(want_names)))
+            if names != set():
+                fail("MatProcFlake uvLayers=%r" % sorted(names))
 
     try:
         c = app.createNode("fr.inria.built-in.Constant")

@@ -208,8 +208,8 @@ def main():
     archive, manifest, base, _ = found
     gen = manifest.get("generator") or {}
     version = str(gen.get("version", "")) if isinstance(gen, dict) else ""
-    if not version.startswith("0.29"):
-        fail("generator %r (expected helper 0.29.x)" % version)
+    if not version.startswith("0.30"):
+        fail("generator %r (expected helper 0.30.x)" % version)
 
     mats = manifest.get("materials") or []
     meshes = manifest.get("meshes") or []
@@ -270,9 +270,9 @@ def main():
             else:
                 for n in leaves:
                     if str(n.get("uvSet", "")) == "st":
-                        want = "UVL%d_emissive_0" % mi
+                        want = ""
                     else:
-                        want = "UVL%d_emissive_1" % mi
+                        want = "UVL%d_diffuse_0" % mi
                     if str(n.get("uvLayer", "")) != want:
                         fail("MatGraphMul emissive layer=%r != %r"
                              % (n.get("uvLayer"), want))
@@ -290,18 +290,12 @@ def main():
                     break
             names = {str(l.get("name", ""))
                      for l in (mesh.get("uvLayers") or [])}
-            want_names = {"UVL%d_diffuse_0" % mi,
-                          "UVL%d_emissive_0" % mi,
-                          "UVL%d_emissive_1" % mi}
+            want_names = {"UVL%d_diffuse_0" % mi}
             if names != want_names:
                 fail("MatGraphMul uvLayers=%r != %r"
                      % (sorted(names), sorted(want_names)))
             check_uniform_layer(archive, base, mesh,
                                 "UVL%d_diffuse_0" % mi, ST2_UV)
-            check_uniform_layer(archive, base, mesh,
-                                "UVL%d_emissive_0" % mi, ST_UV)
-            check_uniform_layer(archive, base, mesh,
-                                "UVL%d_emissive_1" % mi, ST2_UV)
 
     # --- MatGraphCombine: Combine(TexA.r, TexB.r, 0.0) ---------------------
     if "MatGraphCombine" not in by_name:
@@ -325,7 +319,7 @@ def main():
                     return nodes[i] if 0 <= i < len(nodes) else {}
                 n0, n1, n2 = node_at(ins[0]), node_at(ins[1]), node_at(ins[2])
                 for idx, expect_uv, layer in (
-                        (0, "st", "UVL%d_emissive_0" % mi),
+                        (0, "st", ""),
                         (1, "st2", "UVL%d_emissive_1" % mi)):
                     ch = n0 if idx == 0 else n1
                     if ch.get("type") != "channel" or \
@@ -351,13 +345,10 @@ def main():
         else:
             names = {str(l.get("name", ""))
                      for l in (mesh.get("uvLayers") or [])}
-            want_names = {"UVL%d_emissive_0" % mi,
-                          "UVL%d_emissive_1" % mi}
+            want_names = {"UVL%d_emissive_1" % mi}
             if names != want_names:
                 fail("MatGraphCombine uvLayers=%r != %r"
                      % (sorted(names), sorted(want_names)))
-            check_uniform_layer(archive, base, mesh,
-                                "UVL%d_emissive_0" % mi, ST_UV)
             check_uniform_layer(archive, base, mesh,
                                 "UVL%d_emissive_1" % mi, ST2_UV)
 
@@ -391,7 +382,7 @@ def main():
                         or abs(float(fac.get("value", -1.0)) - 0.5) > 1e-4:
                     fail("MatGraphMix mix factor=%r" % fac)
                 for k, expect_uv, layer in (
-                        (0, "st", "UVL%d_emissive_0" % mi),
+                        (0, "st", ""),
                         (1, "st2", "UVL%d_emissive_1" % mi)):
                     idx = ins[k] if 0 <= ins[k] < len(nodes) else -1
                     n = nodes[idx] if idx >= 0 else {}
@@ -400,10 +391,9 @@ def main():
                             str(n.get("uvLayer", "")) != layer:
                         fail("MatGraphMix mix input%d=%r" % (k, n))
         for slot, op, cval, leaf_uv, layer in (
-                ("roughnessGraph", "multiply", 0.5, "st",
-                 "UVL%d_roughness_0" % mi),
+                ("roughnessGraph", "multiply", 0.5, "st", ""),
                 ("metallicGraph", "add", 0.2, "st2",
-                 "UVL%d_metallic_0" % mi)):
+                 "UVL%d_emissive_1" % mi)):
             nodes, root = graph_nodes(mm, slot)
             if nodes is None:
                 continue
@@ -445,21 +435,12 @@ def main():
         else:
             names = {str(l.get("name", ""))
                      for l in (mesh.get("uvLayers") or [])}
-            want_names = {"UVL%d_emissive_0" % mi,
-                          "UVL%d_emissive_1" % mi,
-                          "UVL%d_roughness_0" % mi,
-                          "UVL%d_metallic_0" % mi}
+            want_names = {"UVL%d_emissive_1" % mi}
             if names != want_names:
                 fail("MatGraphMix uvLayers=%r != %r"
                      % (sorted(names), sorted(want_names)))
             check_uniform_layer(archive, base, mesh,
-                                "UVL%d_emissive_0" % mi, ST_UV)
-            check_uniform_layer(archive, base, mesh,
                                 "UVL%d_emissive_1" % mi, ST2_UV)
-            check_uniform_layer(archive, base, mesh,
-                                "UVL%d_roughness_0" % mi, ST_UV)
-            check_uniform_layer(archive, base, mesh,
-                                "UVL%d_metallic_0" % mi, ST2_UV)
 
     # --- MatGraphFunc: function nodes + primvar graph leaves --------------
     if "MatGraphFunc" not in by_name:
@@ -513,8 +494,7 @@ def main():
                     fail("MatGraphFunc roughness channel=%r" % ch)
             leaves = tex_leaves(nodes)
             if len(leaves) != 1 or \
-                    str(leaves[0].get("uvLayer", "")) != \
-                    "UVL%d_roughness_0" % mi:
+                    str(leaves[0].get("uvLayer", "")) != "":
                 fail("MatGraphFunc roughness leaf=%r" % leaves)
         nodes, root = graph_nodes(mm, "metallicGraph")
         if nodes is not None:
@@ -558,8 +538,7 @@ def main():
                      % (nodes[ins[1]], nodes[ins[2]]))
             leaves = tex_leaves(nodes)
             if len(leaves) != 1 or \
-                    str(leaves[0].get("uvLayer", "")) != \
-                    "UVL%d_emissive_0" % mi:
+                    str(leaves[0].get("uvLayer", "")) != "":
                 fail("MatGraphFunc emissive leaf=%r" % leaves)
         nodes, root = graph_nodes(mm, "displacementGraph")
         if nodes is not None:
@@ -581,8 +560,7 @@ def main():
                     fail("MatGraphFunc displacement x=%r" % nodes[ins[0]])
             leaves = tex_leaves(nodes)
             if len(leaves) != 1 or \
-                    str(leaves[0].get("uvLayer", "")) != \
-                    "UVL%d_displacement_0" % mi:
+                    str(leaves[0].get("uvLayer", "")) != "":
                 fail("MatGraphFunc displacement leaf=%r" % leaves)
         mesh = mesh_for(mi)
         if mesh is None:
@@ -613,21 +591,12 @@ def main():
                                  % (k, aos[k][0], want_a[k]))
             names = {str(l.get("name", ""))
                      for l in (mesh.get("uvLayers") or [])}
-            want_names = {"UVL%d_roughness_0" % mi,
-                          "UVL%d_metallic_0" % mi,
-                          "UVL%d_emissive_0" % mi,
-                          "UVL%d_displacement_0" % mi}
+            want_names = {"UVL%d_metallic_0" % mi}
             if names != want_names:
                 fail("MatGraphFunc uvLayers=%r != %r"
                      % (sorted(names), sorted(want_names)))
             check_uniform_layer(archive, base, mesh,
-                                "UVL%d_roughness_0" % mi, ST_UV)
-            check_uniform_layer(archive, base, mesh,
                                 "UVL%d_metallic_0" % mi, ST_UV)
-            check_uniform_layer(archive, base, mesh,
-                                "UVL%d_emissive_0" % mi, ST_UV)
-            check_uniform_layer(archive, base, mesh,
-                                "UVL%d_displacement_0" % mi, ST_UV)
 
     # --- MatGraphNodeGraph: UsdShadeNodeGraph output indirection -----------
     if "MatGraphNodeGraph" not in by_name:
@@ -640,8 +609,7 @@ def main():
                 fail("MatGraphNodeGraph root=%r" % root)
             leaves = tex_leaves(nodes)
             if len(leaves) != 1 or \
-                    str(leaves[0].get("uvLayer", "")) != \
-                    "UVL%d_emissive_0" % mi:
+                    str(leaves[0].get("uvLayer", "")) != "":
                 fail("MatGraphNodeGraph leaf=%r" % leaves)
             consts = [n for n in nodes if n.get("type") == "const"]
             if len(consts) != 1:
@@ -655,10 +623,8 @@ def main():
         else:
             names = {str(l.get("name", ""))
                      for l in (mesh.get("uvLayers") or [])}
-            if names != {"UVL%d_emissive_0" % mi}:
+            if names != set():
                 fail("MatGraphNodeGraph uvLayers=%r" % sorted(names))
-            check_uniform_layer(archive, base, mesh,
-                                "UVL%d_emissive_0" % mi, ST_UV)
 
     # --- MatGraphMath: constant-only new function nodes fold --------------
     if "MatGraphMath" not in by_name:
