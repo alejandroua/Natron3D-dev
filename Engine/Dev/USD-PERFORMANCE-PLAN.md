@@ -5,6 +5,10 @@ scenes. Goal: Natron should open `4004MooreLane_Assembly.usda` in about the time
 Blender does, navigate it at interactive rates **with real geometry**, change
 frames without blocking, and keep Cycles re-sync cheap.
 
+**Priority (2026-12-21):** ViewerPlus is now TOP PRIORITY; the remaining USD
+feature tasks are next (SECOND), and this perf plan's tail (persistent Cycles
+sync, retained/dirty SceneGraph) follows them.
+
 **Implemented first step (2026-12-06):** the AABB proxy is removed. The viewport
 keeps its existing shader mesh cache for small/medium meshes and above 2.5M
 triangles uses a compact retained VBO (vertex positions + normals + uint32

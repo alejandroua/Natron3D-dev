@@ -318,10 +318,10 @@ stopgap; see **`USD-PERFORMANCE-PLAN.md`** for the compiled-helper, GPU-VBO view
 retained SceneGraph and persistent-Cycles-sync plan (with Blender/Gaffer/Hydra
 research).
 
-## 11. Outstanding work â€” first-priority plan (2026-12-13)
+## 11. Outstanding work â€” second-priority plan (2026-12-13, below ViewerPlus)
 
-User decision 2026-12-13: the outstanding USD items below are the project's **first
-priority**; the general perf work (persistent Cycles sync, retained/dirty SceneGraph)
+User decision 2026-12-13: the outstanding USD items below are the project's **second
+priority** (user decision 2026-12-21: **ViewerPlus is now FIRST PRIORITY**, ahead of these USD tasks); the general perf work (persistent Cycles sync, retained/dirty SceneGraph)
 continues after these phases. Order is value/dependency-driven: character rigging first
 (the largest functional gap), then material/geometry fidelity, then native-helper
 coverage and loading, cleanup last. Phase 1 shipped 2026-12-13 (Â§11.1).
