@@ -603,8 +603,11 @@ FileSystemModel::initDriveLettersToNetworkShareNamesMapping()
     QFileInfoList drives = QDir::drives();
 
     Q_FOREACH(const QFileInfo &drive, drives) {
-        // for drives, there is no filename
-        QString driveName  = drive.canonicalPath();
+        // QDir::drives() already has the drive path cached. Do not probe the
+        // drive/file system here: GetFileAttributesExW on a disconnected
+        // mapped network drive used to stall Natron's cold start for ~20 s.
+        // WNetGetConnectionW itself is cheap and returns the UNC mapping.
+        const QString driveName = drive.absoluteFilePath();
         QString uncPath = mapPathWithDriveLetterToPathWithNetworkShareName(driveName);
 
 #ifdef DEBUG
