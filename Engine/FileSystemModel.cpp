@@ -1161,20 +1161,27 @@ FileSystemModel::resetCompletly(bool rebuild)
         ///Fetch all drives by default
         Q_FOREACH(const QFileInfo &drive, drives) {
             QString driveName;
-
 #ifdef __NATRON_WIN32__
-            // for drives, there is no filename
-            driveName = drive.canonicalPath();
+            // QDir::drives() already gives each root as "C:/". Never call
+            // canonicalPath()/lastModified()/size() here: on a disconnected
+            // mapped network drive those block for seconds resolving the share
+            // (measured ~21 s on R:) and canonicalPath() can even return "."
+            // instead of the drive root. The cached path needs no I/O.
+            driveName = drive.absoluteFilePath();
+            const QDateTime driveMtime;
+            const quint64 driveSize = 0;
 #else
             driveName = generateChildAbsoluteName( _imp->rootItem.get(), drive.fileName() );
+            const QDateTime driveMtime = drive.lastModified();
+            const quint64 driveSize = (quint64)drive.size();
 #endif
 
             FileSystemItemPtr child = FileSystemItem::create(model, true, //isDir
                                                                         driveName, //drives have canonical path
                                                                         driveName,
                                                                         SequenceParsing::SequenceFromFilesPtr(),
-                                                                        drive.lastModified(),
-                                                                        drive.size(),
+                                                                        driveMtime,
+                                                                        driveSize,
                                                                         _imp->rootItem);
             _imp->registerItem(child);
             _imp->rootItem->addChild(child);
