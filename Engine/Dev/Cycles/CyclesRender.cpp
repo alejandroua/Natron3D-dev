@@ -22,6 +22,7 @@
 
 #include <QtCore/QThread>
 #include <QtCore/QCoreApplication>
+#include <QtCore/QTimer>
 #include "CyclesRender.h"
 
 #include <cmath>
@@ -72,6 +73,8 @@ struct CyclesRenderPrivate
 {
     KnobIntWPtr samples;
     KnobChoiceWPtr device;
+    KnobChoiceWPtr cameraSelect;
+    QTimer* cameraChoicesTimer = nullptr;
     KnobStringWPtr settingsInfo;
     bool deviceWarned = false;
     KnobIntWPtr maxBounces;
@@ -325,6 +328,26 @@ CyclesRender::initializeKnobs()
     // upstream input metadata (which used to leak texture-Read sizes through
     // the geometry chain). Set these to match your plate, or drop a Reformat
     // upstream and match here.
+    // Camera selector: "Camera input" (slot 2) or any CameraProvider reachable
+    // upstream through the scene input (Scene3D / Group3D included).
+    {
+        KnobChoicePtr k = AppManager::createKnob<KnobChoice>(this, tr("Camera"));
+        k->setName("camera");
+        std::vector<ChoiceOption> o;
+        o.push_back(ChoiceOption(kCyclesCameraInputOptionId,
+                                 "Auto (cam input / scene camera)",
+                                 "Use the camera connected to the cam input (slot 2), else the "
+                                 "first camera reachable upstream through the scene input."));
+        k->populateChoices(o);
+        k->setDefaultValue(0);
+        k->setAnimationEnabled(false);
+        k->setHintToolTip(tr("Camera used for the render. \"Auto\" uses the camera on input "
+                             "slot 2 when connected, otherwise the first camera reachable "
+                             "upstream from the scene input (including cameras connected to "
+                             "a Scene3D / Group3D). Pick a specific camera from the list to "
+                             "override."));
+        page->addKnob(k); _imp->cameraSelect = k;
+    }
     {
         KnobIntPtr k = AppManager::createKnob<KnobInt>(this, tr("Width"));
         k->setName("outputWidth"); k->setDefaultValue(1920);
@@ -963,9 +986,10 @@ CyclesRender::render(const RenderActionArgs& args)
         ? settings->getSamples(args.time)
         : _imp->samples.lock()->getValue();
 
-    // --- Get camera from input 2 (through any Dots) ---
-    EffectInstancePtr camEffect = skipDots(getInput(2));
-    CameraProvider* cam = camEffect ? dynamic_cast<CameraProvider*>(camEffect.get()) : NULL;
+    // --- Get camera from the camera selector knob (upstream camera name or
+    //     input 2 fallback) ---
+    EffectInstancePtr camEffect;
+    const CameraProvider* cam = resolveCyclesCameraSelection(this, &camEffect);
     if (!cam) {
         // Without a camera, return a failed render so Natron shows a clean
         // black plate instead of a misleading image from a fallback camera.
@@ -1112,6 +1136,7 @@ CyclesRender::render(const RenderActionArgs& args)
     if (dofParams.enabled) req.dof = &dofParams;
     if (mbParams.enabled)  req.mb  = &mbParams;
     req.integrator = &integParams;
+    req.cameraOverride = cam;
     // Subdivision dicing: per-node Dicing Rate x this scale. Preview renders
     // use the coarser preview scale.
     {
@@ -1792,11 +1817,12 @@ CyclesRender::knobChanged(KnobI* k, ValueChangedReasonEnum reason,
 
     // --- Focus Helper: Set Focus button ---
     if (_imp->setFocusBtn.lock().get() == k) {
-        // Get camera (through any Dots)
-        EffectInstancePtr camEffect = skipDots(getInput(2));
-        CameraProvider* cam = camEffect ? dynamic_cast<CameraProvider*>(camEffect.get()) : NULL;
+        // Get camera from the same selector used by render() (upstream
+        // camera name through Scene3D, or input 2 fallback)
+        EffectInstancePtr camEffect;
+        const CameraProvider* cam = resolveCyclesCameraSelection(this, &camEffect);
         if (!cam) {
-            setPersistentMessage(eMessageTypeError, "No camera connected to input 2.");
+            setPersistentMessage(eMessageTypeError, "No camera selected or connected.");
             return true;
         }
 
@@ -2006,8 +2032,10 @@ setSettingsKnobsSecret(CyclesRenderPrivate* p, bool secret)
 void
 CyclesRender::onInputChanged(int inputNo)
 {
-    if (inputNo != 3) return;
-    refreshSettingsInfo();      // hides the overridden knobs, shows what the settings node sets
+    refreshCameraChoices();
+    if (inputNo == 3) {
+        refreshSettingsInfo();      // hides the overridden knobs, shows what the settings node sets
+    }
 }
 
 void
@@ -2045,6 +2073,62 @@ CyclesRender::onKnobsLoaded()
 {
     refreshLensKnobs();
     refreshSettingsInfo();
+    refreshCameraChoices();
+    if (!_imp->cameraChoicesTimer) {
+        AppInstancePtr app = getApp();
+        if (app && !app->isBackground()) {
+            _imp->cameraChoicesTimer = new QTimer(this);
+            _imp->cameraChoicesTimer->setInterval(750);
+            QObject::connect(_imp->cameraChoicesTimer, &QTimer::timeout, this,
+                             [this]() { refreshCameraChoices(); });
+            _imp->cameraChoicesTimer->start();
+        }
+    }
+}
+
+void
+CyclesRender::refreshCameraChoices()
+{
+    KnobChoicePtr knob = _imp->cameraSelect.lock();
+    if (!knob) return;
+
+    std::vector<SceneCameraInfo> cams;
+    enumerateUpstreamCameras(this, cams);
+
+    std::vector<ChoiceOption> entries;
+    entries.push_back(ChoiceOption(kCyclesCameraInputOptionId,
+                                   "Auto (cam input / scene camera)",
+                                   "Use the camera connected to the cam input (slot 2), else the "
+                                   "first camera reachable upstream through the scene input."));
+    std::set<std::string> ids;
+    for (std::size_t i = 0; i < cams.size(); ++i) {
+        const std::string& id = cams[i].scriptName;
+        if (id.empty() || id == kCyclesCameraInputOptionId || !ids.insert(id).second) continue;
+        std::string label = cams[i].label.empty() ? id : cams[i].label;
+        if (label != id) label += " (" + id + ")";
+        entries.push_back(ChoiceOption(id, label,
+                                       "Render through camera '" + id +
+                                       "' reachable upstream through the scene input."));
+    }
+
+    std::vector<ChoiceOption> current = knob->getEntries_mt_safe();
+    bool same = current.size() == entries.size();
+    if (same) {
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            if (current[i].id != entries[i].id || current[i].label != entries[i].label) {
+                same = false;
+                break;
+            }
+        }
+    }
+    if (same) return;
+
+    const std::string currentId = knob->getActiveEntry().id;
+    knob->populateChoices(entries);
+    if (currentId != kCyclesCameraInputOptionId && !ids.count(currentId)) {
+        // The previously selected camera is gone: fall back to the camera input.
+        knob->setValue(0);
+    }
 }
 
 // Inputs reconnected while a project loads don't call onInputChanged; metadata is refreshed once the
@@ -2054,6 +2138,7 @@ CyclesRender::onMetadataRefreshed(const NodeMetadata& /*metadata*/)
 {
     if ( QThread::currentThread() == qApp->thread() ) {
         refreshSettingsInfo();
+        refreshCameraChoices();
     }
 }
 

@@ -28,6 +28,7 @@
 #include <set>
 
 #include "../../Node.h"
+#include "../../KnobTypes.h"
 
 #include "../DotUtils.h"
 #include "../Scene3D/CameraProvider.h"
@@ -41,6 +42,144 @@
 #include "../Scene3D/GeoMaterialOverride.h"
 
 NATRON_NAMESPACE_ENTER
+
+const char* const kCyclesCameraInputOptionId = "__Cycles_camera_input__";
+
+// Recursively collect every CameraProvider reachable through the scene graph:
+// containers (Scene3D / Group3D / CyclesRenderPass) are descended, routing
+// nodes and GeoMaterialOverride decorators are seen through, and a camera is
+// collected as soon as it is encountered.
+static void
+collectCameraNodesRecursive(EffectInstance* eff,
+                            std::vector<NodePtr>& out,
+                            std::set<EffectInstance*>& seen)
+{
+    if (!eff || seen.count(eff)) return;
+    seen.insert(eff);
+
+    if (dynamic_cast<CameraProvider*>(eff)) {
+        NodePtr n = eff->getNode();
+        if (n) out.push_back(n);
+        return;
+    }
+    if (isGraphPassthrough(eff->getPluginID())) {
+        EffectInstancePtr inp = eff->getInput(0);
+        if (inp) collectCameraNodesRecursive(inp.get(), out, seen);
+        return;
+    }
+    if (dynamic_cast<GeoMaterialOverride*>(eff)) {
+        EffectInstancePtr inp = eff->getInput(0);
+        if (inp) collectCameraNodesRecursive(inp.get(), out, seen);
+        return;
+    }
+    if (Scene3D* s = dynamic_cast<Scene3D*>(eff)) {
+        for (int i = 0; i < SCENE3D_MAX_INPUTS; ++i) {
+            EffectInstancePtr inp = s->getInput(i);
+            if (inp) collectCameraNodesRecursive(inp.get(), out, seen);
+        }
+        return;
+    }
+    if (Group3D* g = dynamic_cast<Group3D*>(eff)) {
+        const int maxIn = g->getNumChildInputs();
+        for (int i = 0; i < maxIn; ++i) {
+            EffectInstancePtr inp = g->getInput(i);
+            if (inp) collectCameraNodesRecursive(inp.get(), out, seen);
+        }
+        return;
+    }
+    if (CyclesRenderPass* rp = dynamic_cast<CyclesRenderPass*>(eff)) {
+        for (int i = 0; i < 2; ++i) {
+            EffectInstancePtr inp = rp->getInput(i);
+            if (inp) collectCameraNodesRecursive(inp.get(), out, seen);
+        }
+        return;
+    }
+}
+
+static void
+collectUpstreamCameraNodes(EffectInstance* effect,
+                           std::vector<NodePtr>& out,
+                           int sceneInputSlot)
+{
+    if (!effect) return;
+    std::set<EffectInstance*> seen;
+    EffectInstancePtr sceneRoot = skipDots(effect->getInput(sceneInputSlot));
+    collectCameraNodesRecursive(sceneRoot.get(), out, seen);
+    EffectInstancePtr directCam = skipDots(effect->getInput(2));
+    collectCameraNodesRecursive(directCam.get(), out, seen);
+}
+
+void
+enumerateUpstreamCameras(EffectInstance* effect,
+                         std::vector<SceneCameraInfo>& out,
+                         int sceneInputSlot)
+{
+    out.clear();
+    std::vector<NodePtr> nodes;
+    collectUpstreamCameraNodes(effect, nodes, sceneInputSlot);
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        if (!nodes[i]) continue;
+        SceneCameraInfo ci;
+        ci.scriptName = nodes[i]->getScriptName();
+        ci.label = nodes[i]->getLabel();
+        if (ci.label.empty()) ci.label = ci.scriptName;
+        out.push_back(ci);
+    }
+}
+
+const CameraProvider*
+resolveCyclesCameraSelection(EffectInstance* effect,
+                             EffectInstancePtr* outCamEffect,
+                             int sceneInputSlot)
+{
+    if (outCamEffect) outCamEffect->reset();
+    if (!effect) return nullptr;
+
+    std::string selectedName;
+    KnobIPtr knob = effect->getKnobByName("camera");
+    if (KnobChoice* choice = dynamic_cast<KnobChoice*>(knob.get())) {
+        ChoiceOption active = choice->getActiveEntry();
+        if (!active.id.empty() && active.id != kCyclesCameraInputOptionId) {
+            selectedName = active.id;
+        }
+    }
+
+    if (!selectedName.empty()) {
+        std::vector<NodePtr> nodes;
+        collectUpstreamCameraNodes(effect, nodes, sceneInputSlot);
+        for (std::size_t i = 0; i < nodes.size(); ++i) {
+            if (!nodes[i] || nodes[i]->getScriptName() != selectedName) continue;
+            EffectInstancePtr fx = nodes[i]->getEffectInstance();
+            if (const CameraProvider* cam = dynamic_cast<const CameraProvider*>(fx.get())) {
+                if (outCamEffect) *outCamEffect = fx;
+                return cam;
+            }
+        }
+        // Explicitly selected camera no longer exists upstream: do not
+        // silently fall back to input 2.
+        return nullptr;
+    }
+
+    EffectInstancePtr camEffect = skipDots(effect->getInput(2));
+    if (const CameraProvider* direct = dynamic_cast<const CameraProvider*>(camEffect.get())) {
+        if (outCamEffect) *outCamEffect = camEffect;
+        return direct;
+    }
+
+    // No camera on the dedicated cam input: use the first camera reachable
+    // upstream through the scene input (e.g. a Camera3D connected to Scene3D).
+    std::vector<NodePtr> nodes;
+    collectUpstreamCameraNodes(effect, nodes, sceneInputSlot);
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        if (!nodes[i]) continue;
+        EffectInstancePtr fx = nodes[i]->getEffectInstance();
+        if (const CameraProvider* cam = dynamic_cast<const CameraProvider*>(fx.get())) {
+            if (outCamEffect) *outCamEffect = fx;
+            return cam;
+        }
+    }
+    return nullptr;
+}
 
 // Recursively collect a scene container's nodes. Scene3D / Group3D nest
 // arbitrarily (e.g. Lights -> Group3D -> Scene3D -> render), so we must descend
@@ -222,14 +361,14 @@ prepareCyclesPasses(EffectInstance*           effect,
     }
 
     // --- Resolve camera. Priority: explicit override on the request
-    // (per-pass camera selection), then input slot 2, then the hard-coded
-    // defaults already in out.cam*. The caller is responsible for
-    // validating the override pointer before passing it.
+    // (per-pass camera selection), then the CyclesRender camera-selector knob
+    // (resolving any upstream camera, including through a Scene3D), then input
+    // slot 2, then the hard-coded defaults already in out.cam*. The caller is
+    // responsible for validating the override pointer before passing it.
     const CameraProvider* cam = req.cameraOverride;
-    EffectInstancePtr camEffect;
     if (!cam) {
-        camEffect = skipDots(effect->getInput(2));
-        if (camEffect) cam = dynamic_cast<const CameraProvider*>(camEffect.get());
+        EffectInstancePtr camEffect;
+        cam = resolveCyclesCameraSelection(effect, &camEffect, sceneInputSlot);
     }
     if (cam) {
         cam->getCameraPosition(req.time, out.camTX, out.camTY, out.camTZ,

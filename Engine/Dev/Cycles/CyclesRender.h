@@ -103,6 +103,8 @@ public:
     virtual void onMetadataRefreshed(const NodeMetadata& metadata) OVERRIDE FINAL;
     // Lens File / Lens Colour / Lens Vignetting shown only for the lens choices that use them.
     void refreshLensKnobs();
+    // Rebuild the Camera choice options from the upstream graph.
+    void refreshCameraChoices();
 
     // Multi-plane AOV support
     virtual bool isMultiPlanar() const OVERRIDE FINAL WARN_UNUSED_RETURN { return true; }

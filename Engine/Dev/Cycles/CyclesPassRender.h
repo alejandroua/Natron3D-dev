@@ -42,6 +42,10 @@
 
 NATRON_NAMESPACE_ENTER
 
+// Choice id sentinel for a CyclesRender camera-selector knob: empty selection
+// meaning "use the camera wired to input slot 2".
+extern const char* const kCyclesCameraInputOptionId;
+
 // Stateless request describing one Cycles render submission.
 //
 // All per-pass tuning lives in this struct so that callers (CyclesRender
@@ -213,6 +217,29 @@ bool renderCyclesPassesForEffect(EffectInstance*            effect,
                                   const CyclesPassRequest&   req,
                                   std::map<std::string, std::vector<float>>& outBuffers,
                                   std::string&               errOut);
+
+// One camera reachable upstream of a render node (through the scene input's
+// Scene3D/Group3D/CyclesRenderPass containers, or wired directly to input 2).
+struct SceneCameraInfo {
+    std::string scriptName;
+    std::string label;
+};
+
+// Walk the effect's scene input (slot 1 by default) through Scene3D / Group3D /
+// CyclesRenderPass containers and Dots, plus the direct camera input (slot 2),
+// and collect every CameraProvider node. Used by the CyclesRender camera
+// selector knob.
+void enumerateUpstreamCameras(EffectInstance* effect,
+                              std::vector<SceneCameraInfo>& out,
+                              int sceneInputSlot = 1);
+
+// Resolve the camera for a CyclesRender render. If the effect has a "camera"
+// KindChoice knob selecting a CameraProvider script name, that camera is
+// resolved among upstream cameras (through Scene3D included); otherwise input
+// slot 2 is used. `outCamEffect` receives the resolved effect instance.
+const CameraProvider* resolveCyclesCameraSelection(EffectInstance* effect,
+                                                   EffectInstancePtr* outCamEffect = nullptr,
+                                                   int sceneInputSlot = 1);
 
 // One scene-graph Light3D entry — used by the CyclesRenderPassManager
 // diagnostic dump so the user can see exactly what names to put in the
