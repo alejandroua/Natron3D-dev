@@ -966,6 +966,11 @@ CyclesRender::render(const RenderActionArgs& args)
     // --- Get camera from input 2 (through any Dots) ---
     EffectInstancePtr camEffect = skipDots(getInput(2));
     CameraProvider* cam = camEffect ? dynamic_cast<CameraProvider*>(camEffect.get()) : NULL;
+    if (!cam) {
+        // Without a camera, return a failed render so Natron shows a clean
+        // black plate instead of a misleading image from a fallback camera.
+        return eStatusFailed;
+    }
 
     double camTX = 0, camTY = 2, camTZ = -8;
     double camRX = 0, camRY = 0, camRZ = 0;
