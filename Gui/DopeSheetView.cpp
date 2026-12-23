@@ -78,6 +78,8 @@
 
 #define NATRON_DOPESHEET_MIN_RANGE_FIT 10
 
+#include "Gui/GLCompat.h"
+
 NATRON_NAMESPACE_ENTER
 
 
@@ -814,7 +816,12 @@ DopeSheetViewPrivate::generateKeyframeTextures()
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
 
-        glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, KF_PIXMAP_SIZE, KF_PIXMAP_SIZE, 0, GL_RGBA, GL_UNSIGNED_INT_8_8_8_8_REV, kfTexturesImages[i].bits() );
+        // Upload a plain RGBA byte image: GL_UNSIGNED_INT_8_8_8_8_REV is a
+        // compatibility-profile packed type that the macOS 4.1 core context
+        // rejects, which left the keyframe textures unallocated and the keys
+        // invisible there.
+        const QImage rgba = kfTexturesImages[i].convertToFormat(QImage::Format_RGBA8888);
+        glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, rgba.width(), rgba.height(), 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.constBits() );
     }
 
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -1425,6 +1432,9 @@ DopeSheetViewPrivate::drawTexturedKeyframe(DopeSheetViewPrivate::KeyframeTexture
 
     glEnable(GL_TEXTURE_2D);
     glBindTexture(GL_TEXTURE_2D, kfTexturesIDs[textureType]);
+    // The compat shader multiplies texture * current colour: make sure the
+    // keyframe is not tinted by whatever colour the rows left behind.
+    glColor4f(1.f, 1.f, 1.f, 1.f);
 
     glBegin(GL_POLYGON);
     glTexCoord2f(0.0f, 1.0f);
@@ -2843,6 +2853,19 @@ DopeSheetView::centerOnSelection()
         range.second += diffRange;
     }
 
+    // The key icons are centred on the key time: fitting [firstKey, lastKey]
+    // exactly centres the end keys on the widget border, so they are cut in
+    // half (or look absent on a narrow pane, e.g. two keys at frame 1 and 130).
+    // Leave a small horizontal margin so every key is fully inside the view.
+    actualRange = range.second - range.first;
+    {
+        double pad = actualRange * 0.04;
+        if (pad < 1.0) {
+            pad = 1.0;
+        }
+        range.first -= pad;
+        range.second += pad;
+    }
 
     _imp->zoomContext.fill( range.first, range.second,
                             _imp->zoomContext.bottom(), _imp->zoomContext.top() );
@@ -3035,6 +3058,10 @@ DopeSheetView::onNodeAdded(DSNode *dsNode)
             _imp->computeGroupRange( parentGroupDSNode.get() );
         }
     }
+
+    if (!_imp->zoomOrPannedSinceLastFit) {
+        centerOnSelection();
+    }
 } // DopeSheetView::onNodeAdded
 
 void
@@ -3085,6 +3112,28 @@ DopeSheetView::onKeyframeChanged()
         if (parentGroupDSNode) {
             _imp->computeGroupRange( parentGroupDSNode.get() );
         }
+    }
+
+    // Keys added interactively (or by a script) after the view was opened:
+    // while the user has not zoomed/panned, keep the view fitted to the keys,
+    // otherwise a new key can land outside the current zoom range.
+    if (!_imp->zoomOrPannedSinceLastFit) {
+        centerOnSelection();
+    } else {
+        redraw();
+    }
+}
+
+void
+DopeSheetView::onKeyframeSetOrRemoved()
+{
+    // A knob gained or lost keyframes from the UI or a script. As long as the
+    // user has not zoomed/panned the view, re-fit so new keys are visible
+    // (including keys added to a node whose rows were already displayed).
+    if (!_imp->zoomOrPannedSinceLastFit) {
+        centerOnSelection();
+    } else {
+        redraw();
     }
 }
 
@@ -3171,6 +3220,7 @@ DopeSheetView::initializeGL()
         return;
     }
 
+    _imp->textRenderer.clearCache();
     _imp->generateKeyframeTextures();
 }
 
@@ -3196,12 +3246,13 @@ DopeSheetView::resizeGL(int w,
         h = 1;
     }
 
-    glViewport(0, 0, w, h);
+    // Qt hands resizeGL the device-independent size while the FBO is at the
+    // device-pixel size: scale the viewport, keep the zoom context in logical
+    // pixels (mouse events, row rects and fit all use logical coordinates).
+    const double dpr = getScreenPixelRatio();
+    glViewport(0, 0, (GLsizei)((double)w * dpr + 0.5), (GLsizei)((double)h * dpr + 0.5));
     double zoomWidth = w;
     double zoomHeight = h;
-    double screenPixelRatio = getScreenPixelRatio();
-    zoomWidth /= screenPixelRatio;
-    zoomHeight /= screenPixelRatio;
 
     _imp->zoomContext.setScreenSize(zoomWidth, zoomHeight);
 
@@ -3267,12 +3318,16 @@ DopeSheetView::paintGL()
     {
         GLProtectAttrib a(GL_TRANSFORM_BIT | GL_COLOR_BUFFER_BIT);
         GLProtectMatrix p(GL_PROJECTION);
-
+        // GLProtectMatrix is compiled against the real GL entry points, so its
+        // glMatrixMode is a no-op for the compat layer. Select the stacks
+        // explicitly (as Histogram.cpp does); otherwise glOrtho lands on the
+        // modelview stack and the dope sheet draws nothing.
+        glMatrixMode(GL_PROJECTION);
         glLoadIdentity();
         glOrtho(zoomLeft, zoomRight, zoomBottom, zoomTop, 1, -1);
 
         GLProtectMatrix m(GL_MODELVIEW);
-
+        glMatrixMode(GL_MODELVIEW);
         glLoadIdentity();
 
         glCheckError();

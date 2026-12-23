@@ -22,10 +22,13 @@
 // ***** END PYTHON BLOCK *****
 
 #include "Viewport3D.h"
+#include "Gui/GLCompat.h"
+#include "Gui/GLAttribLocations.h"
 
 #include <chrono>
 #include <cmath>
 #include <cfloat>
+#include <chrono>
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
@@ -46,6 +49,10 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QMenu>
 #include <QAction>
 #include <QContextMenuEvent>
+#include <QSurfaceFormat>
+#include <QImage>
+#include <QOpenGLContext>
+#include <QShowEvent>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
@@ -392,20 +399,48 @@ static bool extractWorldFrustumPlanes(const float proj[16], const float mv[16],
 // Section 2: Minimal ImGui OpenGL2 renderer â€” copied from existing Viewport3D.cpp
 // ============================================================================
 
-static GLuint g_DevImGuiFontTexture = 0;
+// ImGui's font atlas texture is a GL object, so it belongs to ONE OpenGL
+// context.  A single global id went stale whenever Qt recreated a viewport's
+// context (moving/docking the pane, screen change) and every later frame drew
+// the HUD text sampling a dead texture - black glyphs.  Key it by context and
+// recreate it when it is no longer a texture.
+static std::map<QOpenGLContext*, GLuint>&
+imguiFontTextures()
+{
+    static std::map<QOpenGLContext*, GLuint> textures;
+    return textures;
+}
+
+static GLuint
+ensureImGuiFontTexture()
+{
+    QOpenGLContext* cur = QOpenGLContext::currentContext();
+    GLuint& tex = imguiFontTextures()[cur];
+    if (tex != 0 && !glIsTexture(tex)) {
+        tex = 0; // context was recreated: the old object is gone
+    }
+    if (tex == 0) {
+        ImGuiIO& io = ImGui::GetIO();
+        unsigned char* pixels = NULL;
+        int width = 0, height = 0;
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+        if (!pixels || width <= 0 || height <= 0) {
+            return 0;
+        }
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        io.Fonts->TexID = (ImTextureID)(intptr_t)tex;
+    }
+    return tex;
+}
 
 static void ImGui_ImplOpenGL2_CreateFontsTexture()
 {
-    ImGuiIO& io = ImGui::GetIO();
-    unsigned char* pixels;
-    int width, height;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
-    glGenTextures(1, &g_DevImGuiFontTexture);
-    glBindTexture(GL_TEXTURE_2D, g_DevImGuiFontTexture);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-    io.Fonts->TexID = (ImTextureID)(intptr_t)g_DevImGuiFontTexture;
+    imguiFontTextures()[QOpenGLContext::currentContext()] = 0;
+    ensureImGuiFontTexture();
 }
 
 static void ImGui_ImplOpenGL2_RenderDrawData(ImDrawData* drawData)
@@ -440,6 +475,9 @@ static void ImGui_ImplOpenGL2_RenderDrawData(ImDrawData* drawData)
 
     ImVec2 clipOff = drawData->DisplayPos;
     ImVec2 clipScale = drawData->FramebufferScale;
+    // The font atlas belongs to this context; a stale id from a recreated
+    // context is what made the HUD text black.
+    const GLuint fontTex = ensureImGuiFontTexture();
 
     for (int n = 0; n < drawData->CmdListsCount; n++) {
         const ImDrawList* cmdList = drawData->CmdLists[n];
@@ -456,7 +494,7 @@ static void ImGui_ImplOpenGL2_RenderDrawData(ImDrawData* drawData)
             ImVec2 clipMax((pcmd->ClipRect.z - clipOff.x) * clipScale.x, (pcmd->ClipRect.w - clipOff.y) * clipScale.y);
             if (clipMax.x <= clipMin.x || clipMax.y <= clipMin.y) continue;
             glScissor((int)clipMin.x, (int)((float)fbH - clipMax.y), (int)(clipMax.x - clipMin.x), (int)(clipMax.y - clipMin.y));
-            glBindTexture(GL_TEXTURE_2D, (GLuint)(intptr_t)pcmd->GetTexID());
+            glBindTexture(GL_TEXTURE_2D, fontTex ? fontTex : (GLuint)(intptr_t)pcmd->GetTexID());
             glDrawElements(GL_TRIANGLES, (GLsizei)pcmd->ElemCount,
                            sizeof(ImDrawIdx) == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
                            (const GLvoid*)(idxBuffer + pcmd->IdxOffset));
@@ -470,6 +508,11 @@ static void ImGui_ImplOpenGL2_RenderDrawData(ImDrawData* drawData)
     glDisableClientState(GL_COLOR_ARRAY);
     glDisableClientState(GL_TEXTURE_COORD_ARRAY);
     glDisableClientState(GL_VERTEX_ARRAY);
+    // The scissor box is set per draw command above; leave no scissor enabled
+    // for the rest of the frame. glPopAttrib() only restores the enable bit
+    // through GL_ENABLE_BIT, and the compat layer's attribute stack used on
+    // macOS does not model the scissor state at all, so be explicit.
+    glDisable(GL_SCISSOR_TEST);
     glPopAttrib();
 }
 
@@ -1289,7 +1332,13 @@ struct Viewport3DPrivate
     bool  orbitAboutPivot;
     float orbitTargetOffset[3]; // camTarget - orbitPivot as (right, up, forward) components
     float orbitUpSign;          // LookAt up-hint sign when the offset was captured
+    // viewW/viewH are the sizes Qt hands to resizeGL (device-independent
+    // pixels, i.e. what the widget and the mouse coordinates use). fbW/fbH are
+    // the same size in device pixels, which is what the FBO and glViewport
+    // work in - on a HiDPI screen (dpr > 1) they differ, and using the logical
+    // size for the viewport drew the scene into a corner of the FBO.
     int viewW, viewH;
+    int fbW, fbH;
 
     // Scene graph (rebuilt each frame)
     SceneGraph sceneGraph;
@@ -1405,6 +1454,8 @@ struct Viewport3DPrivate
         , orbitTargetOffset{0, 0, 0}
         , orbitUpSign(1.f)
         , viewH(100)
+        , fbW(100)
+        , fbH(100)
         , pointSize(2.0f)
         , gizmoDragging(false)
         , paused(false)
@@ -1434,6 +1485,26 @@ Viewport3D::Viewport3D(Gui* gui,
     , _imp(new Viewport3DPrivate())
 {
     Q_UNUSED(shareWidget);
+
+    // macOS caps OpenGL at 4.1 and has no compatibility profile, so this widget
+    // asks for a 4.1 core context; the fixed-function calls it makes are
+    // emulated by GLCompat on top of it.  The request is per-widget so the 2D
+    // viewers keep the application default format.  Windows/Linux keep Qt's
+    // compatibility default here and run the same GLSL 410 shaders through
+    // GLCompat, which needs no core profile of its own.
+#ifdef __NATRON_OSX__
+    {
+        QSurfaceFormat fmt = format();
+        fmt.setRenderableType(QSurfaceFormat::OpenGL);
+        fmt.setVersion(4, 1);
+        fmt.setProfile(QSurfaceFormat::CoreProfile);
+        fmt.setDepthBufferSize(24);
+        fmt.setStencilBufferSize(8);
+        fmt.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
+        setFormat(fmt);
+    }
+#endif
+
     setMouseTracking(true);
     setFocusPolicy(Qt::ClickFocus);
     // Don't let Qt auto-fire contextMenuEvent on right-click. We trigger the
@@ -1518,6 +1589,7 @@ Viewport3D::resetCamera()
 void
 Viewport3D::initializeGL()
 {
+    GLCompat::reset();
     glEnable(GL_DEPTH_TEST);
     glClearColor(0.15f, 0.15f, 0.15f, 1.0f);
     glEnable(GL_POINT_SMOOTH);
@@ -1535,15 +1607,11 @@ Viewport3D::initializeGL()
     } else {
         ImGui::SetCurrentContext(_imp->imguiCtx);
     }
-    // The font texture is a GL resource. QOpenGLWidget calls initializeGL again
-    // whenever its GL context is recreated (e.g. when the widget is reparented
-    // during a workspace/layout restore). The previous handle belongs to the now
-    // destroyed context, so delete it and rebuild against the current context â€”
-    // otherwise paintGL binds a stale texture and crashes (masked by NDEBUG).
-    if (g_DevImGuiFontTexture) {
-        glDeleteTextures(1, &g_DevImGuiFontTexture);
-        g_DevImGuiFontTexture = 0;
-    }
+    // The font texture is a GL resource, kept per context by
+    // ensureImGuiFontTexture(): a recreated context (QOpenGLWidget calls
+    // initializeGL again when it is reparented, e.g. during a workspace
+    // restore) gets a fresh atlas for itself without pulling the texture from
+    // under the other viewport panes.
     // Same for the cached preview textures: their names belong to the previous
     // context, so forget them (no delete) and let the next paint re-upload.
     purgePreviewTextures(_imp->previewGlTextures, _imp->paintSerial, -1);
@@ -1564,35 +1632,42 @@ Viewport3D::initializeGL()
         }
         _imp->meshShaderReady = false;
         const char* vtx =
-            "#version 430 compatibility\n"
-            "varying vec2 vUV;\n"
-            "varying float vLit;\n"
-            "varying vec3 vCol;\n"
+            "#version 410 core\n"
+            "layout(location = " NATRON_GLSL_ATTR_POS ") in vec3 aPos;\n"
+            "layout(location = " NATRON_GLSL_ATTR_COLOR ") in vec4 aColor;\n"
+            "layout(location = " NATRON_GLSL_ATTR_TEXCOORD ") in vec2 aUV;\n"
+            "layout(location = " NATRON_GLSL_ATTR_NORMAL ") in vec3 aNormal;\n"
+            "uniform mat4 u_mvp;\n"
+            "uniform mat3 u_normalMatrix;\n"
+            "out vec2 vUV;\n"
+            "out float vLit;\n"
+            "out vec3 vCol;\n"
             "void main() {\n"
-            "    gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex;\n"
-            "    vec3 n = gl_NormalMatrix * gl_Normal;\n"
+            "    gl_Position = u_mvp * vec4(aPos, 1.0);\n"
+            "    vec3 n = u_normalMatrix * aNormal;\n"
             "    float len = length(n);\n"
             "    float nl = (len > 1e-8) ? abs(dot(n / len, vec3(0.4082482, 0.5715476, 0.7113249))) : 0.0;\n"
             "    vLit = 0.15 + nl * 0.85;\n"
-            "    vUV = gl_MultiTexCoord0.xy;\n"
-            "    vCol = gl_Color.rgb;\n"   // per-corner face colors when a COLOR_ARRAY is bound
+            "    vUV = aUV;\n"
+            "    vCol = aColor.rgb;\n"
             "}\n";
         const char* frag =
-            "#version 430 compatibility\n"
+            "#version 410 core\n"
             "uniform sampler2D u_tex;\n"
             "uniform int u_mode;\n"
             "uniform vec3 u_baseColor;\n"
-            "varying vec2 vUV;\n"
-            "varying float vLit;\n"
-            "varying vec3 vCol;\n"
+            "in vec2 vUV;\n"
+            "in float vLit;\n"
+            "in vec3 vCol;\n"
+            "out vec4 fragColor;\n"
             "void main() {\n"
             "    float f = ((u_mode & 1) != 0) ? vLit : 1.0;\n"
             "    if ((u_mode & 2) != 0) {\n"
-            "        vec4 t = texture2D(u_tex, vUV);\n"
-            "        gl_FragColor = vec4(t.rgb * f, t.a * 0.95);\n"
+            "        vec4 t = texture(u_tex, vUV);\n"
+            "        fragColor = vec4(t.rgb * f, t.a * 0.95);\n"
             "    } else {\n"
             "        vec3 base = ((u_mode & 4) != 0) ? vCol : u_baseColor;\n"
-            "        gl_FragColor = vec4(base * f, 1.0);\n"
+            "        fragColor = vec4(base * f, 1.0);\n"
             "    }\n"
             "}\n";
         GLuint vs = glCreateShader(GL_VERTEX_SHADER);
@@ -1631,6 +1706,15 @@ Viewport3D::initializeGL()
 
     // Compile particle point-sprite shader. Also a per-context GL resource, so
     // drop any program from a previous context before rebuilding.
+    //
+    // Attribute locations come from Gui/GLAttribLocations.h: on macOS GLCompat
+    // binds the application's legacy client arrays to its own locations 0
+    // (position) .. 3 (normal) inside its draw call; on Windows/Linux the
+    // shader runs against native GL, where the legacy arrays alias to the
+    // ARB_compatibility locations instead. Either way anything outside that
+    // range ("psize") is bound explicitly with glVertexAttribPointer at draw
+    // time. Declaring aColor at the wrong location left the shader sampling the
+    // default (0,0,0,1) and every point came out black.
     {
         if (_imp->particleShaderProgram) {
             glDeleteProgram(_imp->particleShaderProgram);
@@ -1638,25 +1722,29 @@ Viewport3D::initializeGL()
         }
         _imp->particleShaderReady = false;
         const char* vtxSrc =
-            "#version 430 compatibility\n"
-            "attribute float psize;\n"
-            "uniform float u_pxPerUnit;\n"   // pixels per world unit at depth 1: viewH / (2 tan(fov/2))
-            "uniform float u_maxPx;\n"       // cap so a camera inside the cloud cannot white out the view
-            "varying vec4 vColor;\n"
+            "#version 410 core\n"
+            "layout(location = " NATRON_GLSL_ATTR_POS ") in vec3 aPos;\n"
+            "layout(location = " NATRON_GLSL_ATTR_COLOR ") in vec4 aColor;\n"
+            "layout(location = 4) in float psize;\n"
+            "uniform mat4 u_mvp;\n"
+            "uniform float u_pxPerUnit;\n"
+            "uniform float u_maxPx;\n"
+            "out vec4 vColor;\n"
             "void main() {\n"
-            "    gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex;\n"
+            "    gl_Position = u_mvp * vec4(aPos, 1.0);\n"
             "    gl_PointSize = clamp(psize * u_pxPerUnit / max(gl_Position.w, 1e-4), 1.0, u_maxPx);\n"
-            "    vColor = gl_Color;\n"
+            "    vColor = aColor;\n"
             "}\n";
         const char* fragSrc =
-            "#version 430 compatibility\n"
-            "varying vec4 vColor;\n"
+            "#version 410 core\n"
+            "in vec4 vColor;\n"
+            "out vec4 fragColor;\n"
             "void main() {\n"
             "    vec2 pc = gl_PointCoord - vec2(0.5);\n"
             "    float dist = dot(pc, pc);\n"
             "    if (dist > 0.25) discard;\n"
             "    float alpha = 1.0 - smoothstep(0.15, 0.25, dist);\n"
-            "    gl_FragColor = vec4(vColor.rgb, vColor.a * alpha);\n"
+            "    fragColor = vec4(vColor.rgb, vColor.a * alpha);\n"
             "}\n";
 
         GLuint vs = glCreateShader(GL_VERTEX_SHADER);
@@ -1697,20 +1785,49 @@ Viewport3D::initializeGL()
     // On-demand rendering: no auto-refresh timer. The viewport repaints only when
     // something requests it â€” Gui::redrawAllViewers() (knob/graph changes, same path
     // the 2D viewers use), frame changes, camera navigation, or the Refresh button.
+
+    if (qEnvironmentVariableIsSet("NATRON_3D_LIVE_GRAB")) {
+        QTimer* t = new QTimer(this);
+        connect(t, &QTimer::timeout, this, [this]() {
+            QImage img = grabFramebuffer();
+            if (!img.isNull()) {
+                img.save(QString::fromUtf8("/tmp/vp3d_live.png"));
+            }
+        });
+        t->start(2000);
+    }
 }
 
 
 void
+Viewport3D::showEvent(QShowEvent* e)
+{
+    QOpenGLWidget::showEvent(e);
+    // On-demand rendering: force the first frame when the tab becomes visible.
+    update();
+}
+
+void
 Viewport3D::resizeGL(int w, int h)
 {
-    // Keep logical size for mouse/overlay coordinates; the GL viewport below is
-    // in framebuffer pixels (device pixel ratio aware).
+    // Keep logical size for mouse/overlay coordinates; the GL viewport is in
+    // framebuffer pixels (device pixel ratio aware). Qt hands resizeGL the
+    // device-independent size, so scale for the viewport or the scene is drawn
+    // into the lower-left 1/dpr of the FBO ("black areas").
     _imp->viewW = std::max(1, width());
     _imp->viewH = std::max(1, height());
     const double dpr = std::max(0.5, (double)devicePixelRatioF());
-    glViewport(0, 0,
-               std::max(1, (int)std::lround(_imp->viewW * dpr)),
-               std::max(1, (int)std::lround(_imp->viewH * dpr)));
+    _imp->fbW = std::max(1, (int)std::lround(_imp->viewW * dpr));
+    _imp->fbH = std::max(1, (int)std::lround(_imp->viewH * dpr));
+    glViewport(0, 0, _imp->fbW, _imp->fbH);
+    if (std::getenv("NATRON_VP_DEBUG")) {
+        std::fprintf(stderr, "[VP3D] resizeGL w=%d h=%d dpr=%.3f fb=%dx%d widget=%dx%d windowDpr=%.3f\n",
+                     w, h, dpr, _imp->fbW, _imp->fbH, width(), height(),
+                     window() ? window()->devicePixelRatioF() : -1.0);
+    }
+    // On-demand rendering: a resize recreates the widget's FBO, so schedule a
+    // repaint or the tab stays black until some other event requests one.
+    update();
 }
 
 
@@ -2041,7 +2158,25 @@ computeSceneFrameBounds(const std::vector<SceneNode>& ns, float mn[3], float mx[
 void
 Viewport3D::paintGL()
 {
+    const bool vpTimer = (std::getenv("NATRON_VP_TIMING") != NULL);
+    std::chrono::steady_clock::time_point vpMark = std::chrono::steady_clock::now();
+    auto vpLap = [&vpMark](const char* what, int serial) -> void {
+        const double ms = std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - vpMark).count();
+        std::fprintf(stderr, "[VPT] serial=%d %s=%.1f ms\n", serial, what, ms);
+        vpMark = std::chrono::steady_clock::now();
+    };
     ++_imp->paintSerial;
+    if (std::getenv("NATRON_VP_DEBUG")) {
+        GLint vp[4] = {0, 0, 0, 0};
+        GLint sb[4] = {0, 0, 0, 0};
+        glGetIntegerv(GL_VIEWPORT, vp);
+        glGetIntegerv(GL_SCISSOR_BOX, sb);
+        std::fprintf(stderr, "[VP3D] paintGL widget=%dx%d dpr=%.3f view=%dx%d fb=%dx%d glViewport=%d,%d %dx%d scissor=%d box=%d,%d %dx%d\n",
+                     width(), height(), devicePixelRatioF(), _imp->viewW, _imp->viewH,
+                     _imp->fbW, _imp->fbH, vp[0], vp[1], vp[2], vp[3],
+                     (int)glIsEnabled(GL_SCISSOR_TEST), sb[0], sb[1], sb[2], sb[3]);
+    }
     purgePreviewTextures(_imp->previewGlTextures, _imp->paintSerial, 600);
     _imp->meshCache.purgeIdle(_imp->paintSerial, 600);
     _imp->splatCache.purgeIdle(_imp->paintSerial, 600);
@@ -2394,6 +2529,7 @@ Viewport3D::paintGL()
                         }
                     }
                 }
+                if (vpTimer) { vpLap("sync", _imp->paintSerial); }
                 if (std::getenv("NATRON_DEBUG_VP3D")) {
                     float vmn[3] = { 1e30f, 1e30f, 1e30f };
                     float vmx[3] = { -1e30f, -1e30f, -1e30f };
@@ -2759,10 +2895,12 @@ Viewport3D::paintGL()
         glPopMatrix();
     }
 
+    if (vpTimer) { vpLap("draw", _imp->paintSerial); }
+
     // Restore full-pane viewport before ImGui overlay (gate only applies to
     // the 3D draw; gizmos & UI use the full pane in pixel coords).
     if (lookCam) {
-            glViewport(0, 0, fbW, fbH);
+        glViewport(0, 0, fbW, fbH);
 
         // Draw a thin outline around the camera gate, in pixel coords. The
         // outline marks the edge of the camera frustum â€” what actually gets
@@ -2814,6 +2952,12 @@ Viewport3D::paintGL()
         ImGui::SetCurrentContext(_imp->imguiCtx);
         ImGuiIO& io = ImGui::GetIO();
         io.DisplaySize = ImVec2((float)_imp->viewW, (float)_imp->viewH);
+        // ImGui works in the widget's logical coordinates, but the framebuffer
+        // and the GL viewport are at the device-pixel size. Without this the
+        // overlay is rendered with logical clip rects into a device-sized
+        // viewport (and its scissor box is wrong by the display-scale factor).
+        const float imDpr = (float)devicePixelRatioF();
+        io.DisplayFramebufferScale = ImVec2(imDpr, imDpr);
         io.DeltaTime = 1.0f / 30.0f;
         io.MousePos = ImVec2((float)_imp->lastMouseX, (float)_imp->lastMouseY);
 
@@ -3047,7 +3191,6 @@ Viewport3D::paintGL()
         ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
         glEnable(GL_DEPTH_TEST);
     }
-
     if (vpStats) {
         const double ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - vpT0).count();
@@ -3055,6 +3198,7 @@ Viewport3D::paintGL()
                      _imp->paintSerial, ms, _imp->vboBuildCount, _imp->culledMeshCount,
                      _imp->instFastDraws);
     }
+    if (vpTimer) { vpLap("imgui-all", _imp->paintSerial); }
 }
 
 
@@ -4499,6 +4643,67 @@ Viewport3D::drawPointCloud() const
     glEnable(GL_DEPTH_TEST);
 }
 
+// Feed the application shaders their matrices. On macOS GLCompat::drawArrays
+// sets u_mvp/u_normalMatrix on the bound program from the compat matrix state;
+// on the native Windows/Linux path nothing did, so every custom-shader draw
+// collapsed to w = 0 (no splat cloud, no mesh fill). glGetFloatv is mapped to
+// GLCompat::getFloatv on macOS and is the real GL call elsewhere, so the same
+// helper reads the right projection/modelview on both paths.
+static void
+uploadShaderMatrices(GLuint prog)
+{
+    GLfloat proj[16];
+    GLfloat mv[16];
+    glGetFloatv(GL_PROJECTION_MATRIX, proj);
+    glGetFloatv(GL_MODELVIEW_MATRIX, mv);
+
+    GLfloat mvp[16];
+    for (int c = 0; c < 4; ++c) {
+        for (int r = 0; r < 4; ++r) {
+            mvp[c * 4 + r] = proj[0 * 4 + r] * mv[c * 4 + 0]
+                           + proj[1 * 4 + r] * mv[c * 4 + 1]
+                           + proj[2 * 4 + r] * mv[c * 4 + 2]
+                           + proj[3 * 4 + r] * mv[c * 4 + 3];
+        }
+    }
+    GLint loc = glGetUniformLocation(prog, "u_mvp");
+    if (loc >= 0) {
+        glUniformMatrix4fv(loc, 1, GL_FALSE, mvp);
+    }
+
+    loc = glGetUniformLocation(prog, "u_normalMatrix");
+    if (loc < 0) {
+        return;
+    }
+    // inverse-transpose of the upper-left 3x3 of the modelview
+    const GLfloat a00 = mv[0], a01 = mv[4], a02 = mv[8];
+    const GLfloat a10 = mv[1], a11 = mv[5], a12 = mv[9];
+    const GLfloat a20 = mv[2], a21 = mv[6], a22 = mv[10];
+    const GLfloat det = a00 * (a11 * a22 - a12 * a21)
+                      - a01 * (a10 * a22 - a12 * a20)
+                      + a02 * (a10 * a21 - a11 * a20);
+    GLfloat out[9];
+    if (std::fabs(det) < 1e-12f) {
+        out[0] = out[4] = out[8] = 1.0f;
+        out[1] = out[2] = out[3] = out[5] = out[6] = out[7] = 0.0f;
+    } else {
+        const GLfloat inv = 1.0f / det;
+        const GLfloat i00 =  (a11 * a22 - a12 * a21) * inv;
+        const GLfloat i01 = -(a01 * a22 - a02 * a21) * inv;
+        const GLfloat i02 =  (a01 * a12 - a02 * a11) * inv;
+        const GLfloat i10 = -(a10 * a22 - a12 * a20) * inv;
+        const GLfloat i11 =  (a00 * a22 - a02 * a20) * inv;
+        const GLfloat i12 = -(a00 * a12 - a02 * a10) * inv;
+        const GLfloat i20 =  (a10 * a21 - a11 * a20) * inv;
+        const GLfloat i21 = -(a00 * a21 - a01 * a20) * inv;
+        const GLfloat i22 =  (a00 * a11 - a01 * a10) * inv;
+        out[0] = i00; out[1] = i10; out[2] = i20;
+        out[3] = i01; out[4] = i11; out[5] = i21;
+        out[6] = i02; out[7] = i12; out[8] = i22;
+    }
+    glUniformMatrix3fv(loc, 1, GL_FALSE, out);
+}
+
 // Cached-buffer fill pass: one glDrawArrays over the corner array through the
 // mesh shader. Client arrays feed gl_Vertex / gl_Normal / gl_MultiTexCoord0.
 // baseColor carries the fallback tint (classic grey, or an archive entry's
@@ -4509,19 +4714,43 @@ drawCachedMeshFill(const Viewport3DMeshCache::Entry& E, GLuint prog, bool lit, b
                    const float baseColor[3])
 {
     glUseProgram(prog);
+    uploadShaderMatrices(prog);
     glUniform1i(glGetUniformLocation(prog, "u_tex"), 0);
     glUniform1i(glGetUniformLocation(prog, "u_mode"),
                 (lit ? 1 : 0) | (textured ? 2 : 0) | (!textured && E.hasVColor ? 4 : 0));
     glUniform3f(glGetUniformLocation(prog, "u_baseColor"), baseColor[0], baseColor[1], baseColor[2]);
+    // Feed the shader attributes explicitly by looked-up location. Legacy
+    // client arrays alone only feed the compat layer on macOS; on the native
+    // Windows/Linux path they do not reach the shader's attributes (see
+    // Gui/GLAttribLocations.h), which made coloured splats/particles black.
+    const GLint aPos = glGetAttribLocation(prog, "aPos");
+    const GLint aColor = glGetAttribLocation(prog, "aColor");
+    const GLint aUV = glGetAttribLocation(prog, "aUV");
+    const GLint aNormal = glGetAttribLocation(prog, "aNormal");
+    const GLsizei cs = (GLsizei)Viewport3DMeshCache::kCornerStride;
     glBindBuffer(GL_ARRAY_BUFFER, E.cornerVbo);
     glEnableClientState(GL_VERTEX_ARRAY);
     glVertexPointer(3, GL_FLOAT, Viewport3DMeshCache::kCornerStride, (const void*)0);
+    if (aPos >= 0) {
+        glEnableVertexAttribArray((GLuint)aPos);
+        glVertexAttribPointer((GLuint)aPos, 3, GL_FLOAT, GL_FALSE, cs, (const void*)0);
+    }
     glEnableClientState(GL_NORMAL_ARRAY);
     glNormalPointer(GL_BYTE, Viewport3DMeshCache::kCornerStride, (const void*)(std::ptrdiff_t)Viewport3DMeshCache::kNormalOffset);
+    if (aNormal >= 0) {
+        glEnableVertexAttribArray((GLuint)aNormal);
+        glVertexAttribPointer((GLuint)aNormal, 3, GL_BYTE, GL_TRUE, cs,
+                              (const void*)(std::ptrdiff_t)Viewport3DMeshCache::kNormalOffset);
+    }
     if (textured) {
         glClientActiveTexture(GL_TEXTURE0);
         glEnableClientState(GL_TEXTURE_COORD_ARRAY);
         glTexCoordPointer(2, GL_FLOAT, Viewport3DMeshCache::kCornerStride, (const void*)(std::ptrdiff_t)Viewport3DMeshCache::kUVOffset);
+        if (aUV >= 0) {
+            glEnableVertexAttribArray((GLuint)aUV);
+            glVertexAttribPointer((GLuint)aUV, 2, GL_FLOAT, GL_FALSE, cs,
+                                  (const void*)(std::ptrdiff_t)Viewport3DMeshCache::kUVOffset);
+        }
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     }
@@ -4529,14 +4758,30 @@ drawCachedMeshFill(const Viewport3DMeshCache::Entry& E, GLuint prog, bool lit, b
         glBindBuffer(GL_ARRAY_BUFFER, E.colorVbo);
         glEnableClientState(GL_COLOR_ARRAY);
         glColorPointer(3, GL_UNSIGNED_BYTE, 4, (const void*)0);
+        if (aColor >= 0) {
+            glEnableVertexAttribArray((GLuint)aColor);
+            glVertexAttribPointer((GLuint)aColor, 3, GL_UNSIGNED_BYTE, GL_TRUE, 4, (const void*)0);
+        }
     }
     glDrawArrays(GL_TRIANGLES, 0, E.cornerCount);
     if (!textured && E.hasVColor) {
+        if (aColor >= 0) {
+            glDisableVertexAttribArray((GLuint)aColor);
+        }
         glDisableClientState(GL_COLOR_ARRAY);
     }
     if (textured) {
+        if (aUV >= 0) {
+            glDisableVertexAttribArray((GLuint)aUV);
+        }
         glDisable(GL_BLEND);
         glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    }
+    if (aNormal >= 0) {
+        glDisableVertexAttribArray((GLuint)aNormal);
+    }
+    if (aPos >= 0) {
+        glDisableVertexAttribArray((GLuint)aPos);
     }
     glDisableClientState(GL_NORMAL_ARRAY);
     glDisableClientState(GL_VERTEX_ARRAY);
@@ -4576,6 +4821,13 @@ Viewport3D::drawMeshNode(const SceneNode& sn) const
         mesh = meshProv->getMeshData(-1);
     }
     if (!mesh || mesh->numVertices == 0) return;
+
+    const bool vpDrawTiming = (std::getenv("NATRON_VP_TIMING") != NULL);
+    const std::chrono::steady_clock::time_point vpDrawStart = std::chrono::steady_clock::now();
+    auto vpDrawMs = [&vpDrawStart]() -> double {
+        return std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now() - vpDrawStart).count();
+    };
 
     const ShadingMode mode = _imp->shadingMode;
     const int nv = (int)mesh->numVertices;
@@ -4772,6 +5024,7 @@ Viewport3D::drawMeshNode(const SceneNode& sn) const
     if (projLayers.empty() && projComp == 0 && _imp->meshShaderReady) {
         const Viewport3DMeshCache::Entry* E = _imp->meshCache.acquire(mesh, _imp->paintSerial);
         if (E) {
+            const double vpTA = vpDrawMs();
             if (mode != eWireframe) {
                 if (mode == eShadedWire) {
                     glEnable(GL_POLYGON_OFFSET_FILL);
@@ -4787,10 +5040,18 @@ Viewport3D::drawMeshNode(const SceneNode& sn) const
                 if (textured) glBindTexture(GL_TEXTURE_2D, 0);
                 if (mode == eShadedWire) glDisable(GL_POLYGON_OFFSET_FILL);
             }
+            const double vpTB = vpDrawMs();
             if (mode == eWireframe || mode == eShadedWire) {
                 glColor3f(0.7f, 0.7f, 0.7f);
                 glLineWidth(1.0f);
                 drawCachedMeshWire(*E);
+            }
+            if (vpDrawTiming) {
+                std::fprintf(stderr,
+                             "[VPDRAW] path=cached verts=%d corners=%d edges=%d mode=%d "
+                             "fill=%.1f wire=%.1f total=%.1f ms\n",
+                             (int)mesh->numVertices, (int)E->cornerCount, (int)E->edgeIndexCount,
+                             (int)mode, vpTB - vpTA, vpDrawMs() - vpTB, vpDrawMs());
             }
             return;
         }
@@ -6264,6 +6525,7 @@ drawSoftSplatBuffer(const std::vector<float>& buf, GLuint shaderProg, bool shade
 
     if (shaderReady) {
         glUseProgram(shaderProg);
+        uploadShaderMatrices(shaderProg);
         // Volume splats keep the historical fixed scale (their "size" is a
         // preview splat radius, not a geometric diameter).
         glUniform1f(glGetUniformLocation(shaderProg, "u_pxPerUnit"), 500.0f);
@@ -6274,6 +6536,18 @@ drawSoftSplatBuffer(const std::vector<float>& buf, GLuint shaderProg, bool shade
         glEnableClientState(GL_COLOR_ARRAY);
         glVertexPointer(3, GL_FLOAT, stride, (void*)0);
         glColorPointer(4, GL_FLOAT, stride, (void*)(3 * sizeof(float)));
+        // Bind every attribute explicitly (looked up by name): the legacy client
+        // arrays above only feed the compat layer on macOS.
+        const GLint aPosLoc = glGetAttribLocation(shaderProg, "aPos");
+        const GLint aColorLoc = glGetAttribLocation(shaderProg, "aColor");
+        if (aPosLoc >= 0) {
+            glEnableVertexAttribArray(aPosLoc);
+            glVertexAttribPointer(aPosLoc, 3, GL_FLOAT, GL_FALSE, stride, (void*)0);
+        }
+        if (aColorLoc >= 0) {
+            glEnableVertexAttribArray(aColorLoc);
+            glVertexAttribPointer(aColorLoc, 4, GL_FLOAT, GL_FALSE, stride, (void*)(3 * sizeof(float)));
+        }
         GLint psizeLoc = glGetAttribLocation(shaderProg, "psize");
         if (psizeLoc >= 0) {
             glEnableVertexAttribArray(psizeLoc);
@@ -6281,6 +6555,8 @@ drawSoftSplatBuffer(const std::vector<float>& buf, GLuint shaderProg, bool shade
         }
         glDrawArrays(GL_POINTS, 0, count);
         if (psizeLoc >= 0) glDisableVertexAttribArray(psizeLoc);
+        if (aColorLoc >= 0) glDisableVertexAttribArray(aColorLoc);
+        if (aPosLoc >= 0) glDisableVertexAttribArray(aPosLoc);
         glDisableClientState(GL_COLOR_ARRAY);
         glDisableClientState(GL_VERTEX_ARRAY);
         glDisable(GL_POINT_SPRITE);
@@ -6952,6 +7228,7 @@ Viewport3D::drawParticlesNode(const SceneNode& sn) const
     if (_imp->particleShaderReady) {
         // Shader path: per-particle size via gl_PointSize + soft circle
         glUseProgram(_imp->particleShaderProgram);
+        uploadShaderMatrices(_imp->particleShaderProgram);
         // Particle size is a world-space diameter (ScanlineRender / Cycles /
         // ParticleInstance all use size * 0.5 as the radius), so project it
         // exactly: pixels = size * (viewH / (2 tan(fov/2))) / depth. The
@@ -6973,6 +7250,20 @@ Viewport3D::drawParticlesNode(const SceneNode& sn) const
         glVertexPointer(3, GL_FLOAT, stride, (void*)0);
         glColorPointer(4, GL_FLOAT, stride, (void*)(3 * sizeof(float)));
 
+        // Bind every attribute explicitly by looked-up location: legacy client
+        // arrays alone only feed the compat layer on macOS (see
+        // Gui/GLAttribLocations.h), so the native Windows/Linux path drew the
+        // particles with zero colour/position.
+        const GLint aPosLoc = glGetAttribLocation(_imp->particleShaderProgram, "aPos");
+        const GLint aColorLoc = glGetAttribLocation(_imp->particleShaderProgram, "aColor");
+        if (aPosLoc >= 0) {
+            glEnableVertexAttribArray(aPosLoc);
+            glVertexAttribPointer(aPosLoc, 3, GL_FLOAT, GL_FALSE, stride, (void*)0);
+        }
+        if (aColorLoc >= 0) {
+            glEnableVertexAttribArray(aColorLoc);
+            glVertexAttribPointer(aColorLoc, 4, GL_FLOAT, GL_FALSE, stride, (void*)(3 * sizeof(float)));
+        }
         // Bind psize attribute
         GLint psizeLoc = glGetAttribLocation(_imp->particleShaderProgram, "psize");
         if (psizeLoc >= 0) {
@@ -6983,6 +7274,8 @@ Viewport3D::drawParticlesNode(const SceneNode& sn) const
         glDrawArrays(GL_POINTS, 0, count);
 
         if (psizeLoc >= 0) glDisableVertexAttribArray(psizeLoc);
+        if (aColorLoc >= 0) glDisableVertexAttribArray(aColorLoc);
+        if (aPosLoc >= 0) glDisableVertexAttribArray(aPosLoc);
         glDisableClientState(GL_COLOR_ARRAY);
         glDisableClientState(GL_VERTEX_ARRAY);
 
@@ -7184,7 +7477,17 @@ Viewport3D::drawSplatsNode(const SceneNode& sn) const
     glColorPointer(4, GL_UNSIGNED_BYTE, Viewport3DSplatCache::kStride, (void*)(size_t)Viewport3DSplatCache::kColorOffset);
 
     if (_imp->particleShaderReady) {
+        // Per-splat preview through the particle shader: a soft disc sized from
+        // the splat's own diameter, which is what the release build showed at
+        // preview scale. The colour comes from the legacy colour array (bound
+        // to aColor by GLCompat on macOS, and by the native legacy-array alias
+        // on Windows/Linux - see Gui/GLAttribLocations.h) and the diameter from
+        // the "psize" attribute at location 4, which is registered explicitly.
+        // gl_PointCoord, used by the fragment shader to cut the disc, needs
+        // GL_POINT_SPRITE in a compatibility context - macOS has no such enum
+        // on core, where GLCompat swallows the enable.
         glUseProgram(_imp->particleShaderProgram);
+        uploadShaderMatrices(_imp->particleShaderProgram);
         GLint vp[4] = {0, 0, 0, 0};
         glGetIntegerv(GL_VIEWPORT, vp);
         // Stored diameters are in the file's units: world size = diameter * the
@@ -7192,9 +7495,23 @@ Viewport3D::drawSplatsNode(const SceneNode& sn) const
         const float pxPerUnit = _imp->cameraProjection[5] * 0.5f * (float)std::max(1, (int)vp[3])
                                 * splats->getSplatWorldScale(time) * splats->getPreviewPointScale(time);
         glUniform1f(glGetUniformLocation(_imp->particleShaderProgram, "u_pxPerUnit"), pxPerUnit);
-        glUniform1f(glGetUniformLocation(_imp->particleShaderProgram, "u_maxPx"), 256.0f);
+        glUniform1f(glGetUniformLocation(_imp->particleShaderProgram, "u_maxPx"), 96.0f);
         glEnable(GL_PROGRAM_POINT_SIZE);
         glEnable(GL_POINT_SPRITE);
+        // Feed the attributes explicitly by looked-up location: the legacy
+        // client arrays only feed the compat layer on macOS, on the native
+        // Windows/Linux path aColor read zeros (black splats) without these.
+        const GLint aPosLoc = glGetAttribLocation(_imp->particleShaderProgram, "aPos");
+        const GLint aColorLoc = glGetAttribLocation(_imp->particleShaderProgram, "aColor");
+        if (aPosLoc >= 0) {
+            glEnableVertexAttribArray(aPosLoc);
+            glVertexAttribPointer(aPosLoc, 3, GL_FLOAT, GL_FALSE, Viewport3DSplatCache::kStride, (void*)0);
+        }
+        if (aColorLoc >= 0) {
+            glEnableVertexAttribArray(aColorLoc);
+            glVertexAttribPointer(aColorLoc, 4, GL_UNSIGNED_BYTE, GL_TRUE, Viewport3DSplatCache::kStride,
+                                  (void*)(size_t)Viewport3DSplatCache::kColorOffset);
+        }
         const GLint psizeLoc = glGetAttribLocation(_imp->particleShaderProgram, "psize");
         if (psizeLoc >= 0) {
             glEnableVertexAttribArray(psizeLoc);
@@ -7203,12 +7520,15 @@ Viewport3D::drawSplatsNode(const SceneNode& sn) const
         }
         glDrawArrays(GL_POINTS, 0, E->count);
         if (psizeLoc >= 0) glDisableVertexAttribArray(psizeLoc);
+        if (aColorLoc >= 0) glDisableVertexAttribArray(aColorLoc);
+        if (aPosLoc >= 0) glDisableVertexAttribArray(aPosLoc);
         glDisable(GL_POINT_SPRITE);
         glDisable(GL_PROGRAM_POINT_SIZE);
         glUseProgram(0);
     } else {
-        // No shader: fixed-size square points.
-        glPointSize(2.0f);
+        // No shader (context init failed): fixed-size square points.
+        const float previewSize = 0.75f * splats->getPreviewPointScale(time);
+        glPointSize(std::max(1.0f, std::min(4.0f, previewSize)));
         glDrawArrays(GL_POINTS, 0, E->count);
         glPointSize(1.0f);
     }

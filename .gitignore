@@ -326,3 +326,8 @@ tools/usd-scene-tests/
 tools/usdhelper/vendor/
 tools/usdhelper/native/build/
 tools/usdhelper/native/.deps/
+
+# macOS build tree and packaging output
+/build-mac/
+/dist/
+/tools/mac-build/logs/

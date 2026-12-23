@@ -671,6 +671,35 @@ Gui::removeViewport3D(Viewport3DTab* v)
     _imp->_viewport3Ds.erase(it);
 }
 
+void
+Gui::clearViewport3Ds()
+{
+    std::list<Viewport3DTab*> vps3d = getViewport3Ds_mt_safe();
+    for (std::list<Viewport3DTab*>::iterator it = vps3d.begin(); it != vps3d.end(); ++it) {
+        removeViewport3D(*it);
+    }
+}
+
+void
+Gui::clearViewportVRs()
+{
+    std::list<ViewportVRTab*> vpsVR = getViewportVRs_mt_safe();
+    for (std::list<ViewportVRTab*>::iterator it = vpsVR.begin(); it != vpsVR.end(); ++it) {
+        removeViewportVR(*it);
+    }
+}
+
+void
+Gui::clearViewports()
+{
+    // wipeLayout() conserves registered tabs for relocation, so a project reset
+    // or reload leaves the previous project's viewports registered unless they
+    // are removed here. They would otherwise collide with the saved script names
+    // (viewport3d1, ...) when the next project recreates its own.
+    clearViewport3Ds();
+    clearViewportVRs();
+}
+
 ViewportVRTab*
 Gui::addNewViewportVR(NodePtr viewerNode)
 {

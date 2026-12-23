@@ -20,7 +20,7 @@ shell. (Distinct from `tools/jenkins/` and `tools/buildmaster/`, which are the L
    ```bash
    pacman -S --needed git          # if git isn't installed yet
    cd /d                           # pick a drive: /c = C:, /d = D:, ...
-   git clone --branch RB-2.6 https://github.com/Niik-l/Natron.git
+   git clone --branch RB-2.6 https://github.com/alejandroua/Natron3D-dev.git Natron
    cd Natron/tools/win-build
    ```
 
@@ -152,6 +152,23 @@ git -C $NATRON_ROOT/openfx-io diff > tools/win-build/patches/openfx-io.patch
   `06-install.sh` to re-bundle. See `BUILDING.md` §2.
 - Cycles statically links into Natron, so the exes are large (debug info); the install
   folder is ~6 GB with Cycles, far less without (the build tree is ~9 GB on top of that).
+
+## GitHub Actions
+
+The `RB-2.6` branch builds Windows and Linux binaries on GitHub-hosted runners:
+
+- **Windows Build** (`.github/workflows/windows-build.yml`, manual trigger): restores
+  the archived MINGW64 toolchain with `tools/win-build/ci/bootstrap-msys2.ps1`, runs
+  phases `01-clone` through `07-verify`, and uploads
+  `Natron-2.6-windows-x86_64.zip` (+ `.sha256`) plus `windows-logs`.
+- **Linux Portable** (`.github/workflows/linux-portable.yml`, manual trigger): ASWF
+  Rocky 8 image, builds the portable `Natron-2.6-linux-x86_64.AppImage`, tar.gz and
+  debug symbols, then runs the AppImage smoke tests across the distro matrix.
+- **Linux Build** (`.github/workflows/linux-build.yml`, manual trigger): Fedora 44
+  build producing `Natron-fedora44-<build-type>.tar.gz` for CI validation.
+- The older inherited workflows (`Tests`, `Build Installer`, `Build pacman repo`,
+  `GPU Test Image`) are upstream Qt5/pacman workflows, not used by this fork's
+  RB-2.6 builds.
 
 ## Tested (2026-05-25)
 

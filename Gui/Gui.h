@@ -166,6 +166,11 @@ public:
     void removeViewportVR(ViewportVRTab* v);
     std::list<ViewportVRTab*> getViewportVRs_mt_safe() const;
 
+    ///Remove and delete the registered 3D / VR viewport tabs.
+    void clearViewport3Ds();
+    void clearViewportVRs();
+    void clearViewports();
+
     void maximize(TabWidget* what);
 
     void minimize();

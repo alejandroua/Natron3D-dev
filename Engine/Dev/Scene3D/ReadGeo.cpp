@@ -40,6 +40,7 @@
 #include <cstdio>
 #include <cstdlib> // strtol
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -787,8 +788,26 @@ struct ReadGeoPrivate
     // getMergedMaterialProvider's index space) + the cached provider
     // adapters. Guarded by _meshMutex (written in buildSceneMesh / loaders).
     std::vector<int> mergedMaterialList;
-    mutable std::vector<std::shared_ptr<MaterialProvider>>
-        mergedMaterialAdapters;
+    // Keyed by MATERIAL index (not slot) so a provider object survives the
+    // per-build rebuild of the slot list: consumers hold the raw pointer for a
+    // whole render and cannot be handed a freed object.
+    mutable std::map<int, std::shared_ptr<RGMergedSlotMaterialAdapter>>
+        mergedAdaptersByMat;
+
+    // Providers are handed out as RAW pointers and consumers keep them for a
+    // whole render (Cycles resolves one per object, the GL viewport keeps them
+    // across paints). A reload must therefore not free them: the old maps are
+    // retired into this deque (a few generations) instead of being cleared.
+    // Clearing them on every merged build - the previous behaviour - freed the
+    // objects a render thread was still using: access violation in
+    // CyclesRenderer::createMaterialShader (mat->getMaterialNormalMapFile())
+    // after ~10 s of timeline scrubbing on a per-frame-rebuilt animated file.
+    struct RetiredMaterialAdapters {
+        std::map<int, std::shared_ptr<RGEntryMaterialAdapter>> entries;
+        std::map<int, std::shared_ptr<RGEntryMaterialAdapter>> meshes;
+        std::map<int, std::shared_ptr<RGMergedSlotMaterialAdapter>> merged;
+    };
+    std::deque<RetiredMaterialAdapters> retiredMaterialAdapters;
 
     // Transform
     KnobDoubleWPtr translateX, translateY, translateZ;
@@ -831,6 +850,11 @@ struct ReadGeoPrivate
     // filled under _meshMutex (loads are GUI-thread, getMeshData serialises).
     mutable GeoSequenceLruCache<MeshData> frameCache{72};
 
+    // Copy-on-read memo for the sequence path (same purpose as snapshotMesh).
+    MeshDataPtr seqSnapshotSource;
+    MeshDataPtr seqSnapshotMesh;
+    unsigned long long seqSnapshotVersion = 0;
+
     // --- Morph Weights (glTF shape keys / FBX blend shapes) ---
     // Per-target user weights. The morphW<i> knobs are created dynamically at
     // load (one per distinct morph-set target) and removed when the file
@@ -869,6 +893,20 @@ struct ReadGeoPrivate
     // Bake Transforms). Cleared on load and on freeze/bake knob changes.
     mutable std::map<std::tuple<int, int, bool>, MeshDataPtr> builtCache;
 
+    // G1 snapshot memo: the copy-on-read snapshot that getMeshData hands out,
+    // plus the build it was copied from. Reused while that build is the same,
+    // so the deep copy happens once per frame instead of once per call.
+    // The GL viewport calls getMeshData on every paint (SceneGraph::rebuild);
+    // a fresh MeshData each time meant a full 1M-vertex copy per painted frame
+    // AND a new pointer, which defeated the viewport's pointer-keyed VBO cache
+    // (full corner/edge rebuild + upload every frame = ~200 ms/frame, ~5 fps,
+    // while interacting). The snapshot is immutable: readers copy out of it
+    // (SceneGraph, ScanlineRender, GeoExtract, Viewport3D) and the producer
+    // never mutates a built mesh after inserting it in builtCache.
+    MeshDataPtr snapshotSource;   // build this snapshot was copied from
+    MeshDataPtr snapshotMesh;     // immutable copy handed to consumers
+    unsigned long long snapshotVersion = 0;   // source version at copy time
+
     // Cached Xform data for animated transforms
     bool hasAnimatedXform = false;
     size_t numXformSamples = 0;
@@ -906,6 +944,21 @@ struct ReadGeoPrivate
     mutable GeoSequenceLruCache<RgAbcFrame> abcSeqRt{72};
 };
 
+
+// Retire the current generation of material providers (keep them alive for
+// renders that still hold these pointers) and start a fresh set.
+static void
+rgRetireMaterialAdapters(ReadGeoPrivate* imp)
+{
+    ReadGeoPrivate::RetiredMaterialAdapters retired;
+    retired.entries.swap(imp->entryMaterials);
+    retired.meshes.swap(imp->meshMaterials);
+    retired.merged.swap(imp->mergedAdaptersByMat);
+    imp->retiredMaterialAdapters.push_back(std::move(retired));
+    while (imp->retiredMaterialAdapters.size() > 4) {
+        imp->retiredMaterialAdapters.pop_front();
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Construction / Description
@@ -1519,10 +1572,8 @@ ReadGeo::knobChanged(KnobI* k, ValueChangedReasonEnum reason,
             _imp->frameCache.clear();
             _imp->seq = GeoSequenceInfo();
             _imp->visible.clear();
-            _imp->entryMaterials.clear();
-            _imp->meshMaterials.clear();
+            rgRetireMaterialAdapters(_imp.get());
             _imp->mergedMaterialList.clear();
-            _imp->mergedMaterialAdapters.clear();
             _imp->seqRt.clear();
             _imp->rt.clear();
             _imp->abcEntries.clear();
@@ -1755,10 +1806,8 @@ ReadGeo::loadGeoFromFile(const std::string& path)
     _imp->seq = GeoSequenceInfo();
     _imp->frameCache.clear();
     _imp->visible.clear();
-    _imp->entryMaterials.clear();
-    _imp->meshMaterials.clear();
+    rgRetireMaterialAdapters(_imp.get());
     _imp->mergedMaterialList.clear();
-    _imp->mergedMaterialAdapters.clear();
     _imp->seqRt.clear();
     _imp->rt.clear();
     _imp->abcEntries.clear();
@@ -2651,6 +2700,7 @@ parseObjArchiveMulti(const std::string& path, GeoArchiveResult* out, std::string
 // keeps its own implementation and names, so no header coupling and no
 // CMake change.)
 
+#ifdef NATRON_HAVE_ALEMBIC
 namespace {
 
 // Read sample 0 of an IPolyMesh into a fresh MeshDataPtr (the
@@ -3117,6 +3167,7 @@ rgAbcParse(const std::string& path, bool reverseNormals,
 }
 
 } // anon
+#endif // NATRON_HAVE_ALEMBIC
 
 void
 ReadGeo::loadObjGeo(const std::string& path)
@@ -4071,7 +4122,7 @@ ReadGeo::loadSceneGeo(const std::string& path, const std::function<bool(double)>
     _imp->partLabels.clear();
     _imp->builtCache.clear();
     _imp->mergedMaterialList.clear();
-    _imp->mergedMaterialAdapters.clear();
+    rgRetireMaterialAdapters(_imp.get());
     _imp->rt.clear();
 
     const bool reverse = _imp->reverseNormals.lock() && _imp->reverseNormals.lock()->getValue();
@@ -4568,7 +4619,6 @@ ReadGeo::buildSceneMesh(double time, const std::function<bool(double)>* progress
     // space (face values on MeshData are position+1). Empty when the file
     // carries no materials or a single part is selected.
     imp->mergedMaterialList.clear();
-    imp->mergedMaterialAdapters.clear();
     if (chosenIdx == 0 && mesh) {
         imp->mergedMaterialList = usedMats;
     }
@@ -6300,10 +6350,6 @@ ReadGeo::getMergedMaterialProvider(int i) const
         i < 0 || i >= (int)_imp->mergedMaterialList.size()) {
         return nullptr;
     }
-    if (i < (int)_imp->mergedMaterialAdapters.size() &&
-        _imp->mergedMaterialAdapters[i]) {
-        return _imp->mergedMaterialAdapters[i].get();
-    }
     const int matIdx = _imp->mergedMaterialList[i];
     if (matIdx < 0 || matIdx >= (int)_imp->rt.data.materials.size() ||
         !_imp->rt.data.materials[matIdx].present) {
@@ -6314,10 +6360,14 @@ ReadGeo::getMergedMaterialProvider(int i) const
     // in one-mesh mode — RGMergedSlotMaterialAdapter); the cached adapter
     // re-evaluates the divergence at every getter call, so knob drags show
     // up without a reload.
+    std::map<int, std::shared_ptr<RGMergedSlotMaterialAdapter>>::const_iterator it =
+        _imp->mergedAdaptersByMat.find(matIdx);
+    if (it != _imp->mergedAdaptersByMat.end() && it->second) {
+        return it->second.get();
+    }
     std::shared_ptr<RGMergedSlotMaterialAdapter> adapter =
         std::make_shared<RGMergedSlotMaterialAdapter>(_imp->rt.data.materials[matIdx], this);
-    _imp->mergedMaterialAdapters.resize(i + 1);
-    _imp->mergedMaterialAdapters[i] = adapter;
+    _imp->mergedAdaptersByMat[matIdx] = adapter;
     return adapter.get();
 }
 
@@ -7004,8 +7054,7 @@ ReadGeo::adoptSharedArchivePart(const GeoArchiveResult& partArchive,
     _imp->seq = GeoSequenceInfo();
     _imp->frameCache.clear();
     _imp->visible.clear();
-    _imp->entryMaterials.clear();
-    _imp->meshMaterials.clear();
+    rgRetireMaterialAdapters(_imp.get());
     _imp->seqRt.clear();
     _imp->abcEntries.clear();
     _imp->abcVisible.clear();
@@ -7595,7 +7644,17 @@ ReadGeo::getMeshDataAtSeqFrame(double time) const
 
     std::shared_ptr<MeshData> cached = _imp->frameCache.get(frame);
     if (cached) {
-        return MeshDataPtr(new MeshData(*cached));   // G1 copy-on-read
+        // G1 copy-on-read, memoised per cached frame: the viewport asks for
+        // the same frame on every paint, so copying each time was pure cost
+        // (and the fresh pointer defeated its VBO cache).
+        if (_imp->seqSnapshotMesh && _imp->seqSnapshotSource == cached &&
+            _imp->seqSnapshotVersion == cached->version) {
+            return _imp->seqSnapshotMesh;
+        }
+        _imp->seqSnapshotSource = cached;
+        _imp->seqSnapshotVersion = cached->version;
+        _imp->seqSnapshotMesh = MeshDataPtr(new MeshData(*cached));
+        return _imp->seqSnapshotMesh;
     }
 
     std::string err;
@@ -7695,6 +7754,19 @@ ReadGeo::getMeshData(double time) const
     if (_imp && _imp->sceneLoaded) {
         MeshDataPtr built = buildSceneMesh(time);
         if (!built) return built;
+        // One snapshot per build (see snapshotMesh in ReadGeoPrivate): a fresh
+        // copy per call cost ~45 ms for a merged 1M-vertex scan and made the
+        // viewport rebuild every VBO on every painted frame. Consumers only
+        // read the snapshot, and a changed build (frame/part/bake, or a reload
+        // that cleared builtCache) yields a different pointer, so the memo
+        // falls away by itself.
+        // Both halves matter: a producer that rewrites a cached build IN PLACE
+        // bumps its version (bumpMeshVersion) instead of allocating a new
+        // MeshData, so the pointer alone would keep serving the pre-edit copy.
+        if (_imp->snapshotMesh && _imp->snapshotSource == built &&
+            _imp->snapshotVersion == built->version) {
+            return _imp->snapshotMesh;
+        }
         // G1 copy-on-read (2026-10-17): hand out an immutable snapshot instead
         // of the cached build. Consumers (CyclesRender's worker-thread sync,
         // the GL viewport, downstream MeshProvider readers) previously shared
@@ -7702,9 +7774,12 @@ ReadGeo::getMeshData(double time) const
         // mutated it in place - heap tearing, wrong-render across concurrent
         // consumers, and access violations deep in the readers (observed as
         // the recurring template-load crash inside syncSceneWithCamera).
-        // Cost: one MeshData copy per call, taken under _meshMutex so the
+        // Cost: one MeshData copy per build, taken under _meshMutex so the
         // snapshot is always consistent.
-        return MeshDataPtr(new MeshData(*built));
+        _imp->snapshotSource = built;
+        _imp->snapshotVersion = built->version;
+        _imp->snapshotMesh = MeshDataPtr(new MeshData(*built));
+        return _imp->snapshotMesh;
     }
 
     // Frozen evaluation for .abc: substitute the frozen frame for the

@@ -28,6 +28,7 @@
 
 #include <cassert>
 #include <cstdlib>
+#include <cstdio>
 #include <fstream>
 #include <algorithm> // min, max
 #include <stdexcept>
@@ -134,6 +135,9 @@ restoreTabWidget(TabWidget* pane,
     pane->setAsAnchor(serialization.isAnchor);
     const RegisteredTabs & tabs = pane->getGui()->getRegisteredTabs();
     bool hasNodeGraph = false;
+#ifdef NATRON_ENABLE_TEST_HOOKS
+    const bool layoutDebug = qEnvironmentVariableIsSet("NATRON_LAYOUT_DEBUG");
+#endif
     for (std::list<std::string>::const_iterator it = serialization.tabs.begin(); it != serialization.tabs.end(); ++it) {
         RegisteredTabs::const_iterator found = tabs.find(*it);
 
@@ -143,6 +147,11 @@ restoreTabWidget(TabWidget* pane,
             if (*it == kNodeGraphObjectName) {
                 hasNodeGraph = true;
             }
+#ifdef NATRON_ENABLE_TEST_HOOKS
+        } else if (layoutDebug) {
+            std::fprintf(stderr, "[LAYOUT] pane '%s': tab '%s' is not registered\n",
+                         pane->objectName_mt_safe().toStdString().c_str(), it->c_str());
+#endif
         }
     }
     if (!layoutHasGeometrySheet && hasNodeGraph && !geometrySheetPlaced) {
@@ -152,6 +161,13 @@ restoreTabWidget(TabWidget* pane,
             geometrySheetPlaced = true;
         }
     }
+#ifdef NATRON_ENABLE_TEST_HOOKS
+    if (layoutDebug) {
+        std::fprintf(stderr, "[LAYOUT] pane '%s': %d tab(s) restored, current index %d\n",
+                     pane->objectName_mt_safe().toStdString().c_str(), pane->count(), serialization.currentIndex);
+        std::fflush(stderr);
+    }
+#endif
     pane->makeCurrentTab(serialization.currentIndex);
 }
 

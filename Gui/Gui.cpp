@@ -1,3 +1,7 @@
+#include <cstdio>
+#include "Gui/Viewport3DTab.h"
+#include "Gui/Histogram.h"
+#include "Gui/Viewport3D.h"
 /* ***** BEGIN LICENSE BLOCK *****
  * This file is part of Natron <https://natrongithub.github.io/>,
  * (C) 2018-2023 The Natron developers
@@ -34,7 +38,9 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
 #include <QCloseEvent>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
-#include <QApplication> // qApp
+#include <QApplication>
+#include <QTimer> // qApp
+#include <QDir>
 #include <QMenuBar>
 #include <QUndoGroup>
 #include <QDesktopServices>
@@ -63,6 +69,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/ViewportVRTab.h"
 #include "Gui/ViewerPlusTab.h"
 #include "Gui/ViewerGL.h"
+#include "Gui/ViewportVR.h"
 #include "Gui/ViewerTab.h"
 
 NATRON_NAMESPACE_ENTER
@@ -119,6 +126,238 @@ Gui::Gui(const GuiAppInstancePtr& app,
 #ifdef DEBUG
     qDebug() << "Gui::Gui()" << (void*)(this);
 #endif
+
+#ifdef NATRON_ENABLE_TEST_HOOKS
+    // Developer test hooks (CMake: -DNATRON_ENABLE_TEST_HOOKS=ON, off by default).
+    // Test hook: open the VR viewer for a Read node and dump its framebuffer.
+    if (qEnvironmentVariableIsSet("NATRON_GRAB_VR")) {
+        QTimer::singleShot(2600, this, [this]() {
+            std::string py =
+                "import os, tempfile, NatronGui\n"
+                "a = NatronGui.natron.getGuiInstance(0)\n"
+                "if a is None:\n"
+                "    a = NatronGui.natron.getGuiInstance(1)\n"
+                "if a is not None:\n"
+                "    read = a.createReader(os.path.join(tempfile.gettempdir(), 'vrtest.png'))\n"
+                "    vr = a.createNode('fr.inria.built-in.VRViewer')\n"
+                "    if vr is not None and read is not None:\n"
+                "        vr.connectInput(0, read)\n"
+                ;
+            std::string err;
+            if (!NATRON_PYTHON_NAMESPACE::interpretPythonScript(py, &err, 0)) {
+                std::fprintf(stderr, "[HOOK] vr python err: %s\n", err.c_str());
+            }
+            std::fflush(stderr);
+        });
+        QTimer::singleShot(13000, this, [this]() {
+            std::list<ViewportVRTab*> tabs = getViewportVRs_mt_safe();
+            int i = 0;
+            for (std::list<ViewportVRTab*>::iterator it = tabs.begin(); it != tabs.end(); ++it, ++i) {
+                ViewportVR* v = (*it)->getViewport();
+                if (!v) {
+                    continue;
+                }
+                QImage img = v->grabFramebuffer();
+                QString path = QDir::tempPath() + QString::fromUtf8("/vr_view_%1.png").arg(i);
+                if (!img.isNull() && img.save(path)) {
+                    std::fprintf(stderr, "[HOOK] saved %s %dx%d\n", path.toStdString().c_str(), img.width(), img.height());
+                } else {
+                    std::fprintf(stderr, "[HOOK] vr grab FAILED %dx%d\n", img.width(), img.height());
+                }
+            }
+            std::fprintf(stderr, "[HOOK] vr viewports seen: %d\n", i);
+            std::fflush(stderr);
+        });
+    }
+
+    // Test hook: load an image into a viewer and dump the Histogram pane's
+    // framebuffer (used to validate the macOS core-profile port of the
+    // fixed-function Histogram drawing). No effect in normal runs.
+    if (qEnvironmentVariableIsSet("NATRON_GRAB_HISTOGRAM")) {
+        QTimer::singleShot(2500, this, [this]() {
+            std::string py =
+                "import os, tempfile, NatronGui\n"
+                "tmp = tempfile.gettempdir()\n"
+                "a = NatronGui.natron.getGuiInstance(0)\n"
+                "if a is None:\n"
+                "    a = NatronGui.natron.getGuiInstance(1)\n"
+                "if a is not None:\n"
+                "    try:\n"
+                "        ids = __import__('NatronEngine').natron.getPluginIDs()\n"
+                "        open(os.path.join(tmp, 'gui_ids.txt'), 'w').write(str(len(ids)) + ' grade=' + str(any('GradePlugin' in i for i in ids)))\n"
+                "    except Exception as e:\n"
+                "        open(os.path.join(tmp, 'gui_ids.txt'), 'w').write('ERR ' + str(e))\n"
+                "    try:\n"
+                "        gs = a.getSettings().getParam('enableOpenGLRendering')\n"
+                "        print('GPU_SETTING', gs.getValue(), gs.getValueAsString() if hasattr(gs,'getValueAsString') else '')\n"
+                "        pp = a.getProject().getProjectParam('gpuRendering') if hasattr(a,'getProject') else None\n"
+                "    except Exception as e:\n"
+                "        print('GPU_SETTING_ERR', e)\n"
+                "    if os.environ.get('NATRON_HIST_CPU'):\n"
+                "        try:\n"
+                "            a.getSettings().getParam('enableOpenGLRendering').setValue('disabled')\n"
+                "        except Exception as e:\n"
+                "            print('gpu off failed', e)\n"
+                "    read = a.createReader(os.path.join(tmp, 'vrtest.png'))\n"
+                "    viewer = a.createNode('fr.inria.built-in.Viewer')\n"
+                "    if viewer is not None and read is not None:\n"
+                "        viewer.connectInput(0, read)\n"
+                ;
+            std::string err;
+            if (!NATRON_PYTHON_NAMESPACE::interpretPythonScript(py, &err, 0)) {
+                std::fprintf(stderr, "[HOOK] hist python err: %s\n", err.c_str());
+            }
+            std::fflush(stderr);
+        });
+        QTimer::singleShot(3500, this, [this]() {
+            if (getHistograms_mt_safe().empty()) {
+                TabWidget* a = getAnchor();
+                if (a) {
+                    a->newHistogramHere();
+                }
+            }
+            {
+                std::list<ViewerTab*> vts = getViewersList_mt_safe();
+                if (!vts.empty()) {
+                    getNodeGraph()->setLastSelectedViewer(vts.front());
+                }
+            }
+            std::list<ViewerTab*> vts2 = getViewersList_mt_safe();
+            const std::string firstName = vts2.empty() ? std::string()
+                : vts2.front()->getInternalNode()->getScriptName_mt_safe();
+            std::list<Histogram*> hs = getHistograms_mt_safe();
+            for (std::list<Histogram*>::iterator it = hs.begin(); it != hs.end(); ++it) {
+                (*it)->populateViewersChoices();
+                // Simulate the user picking the viewer by name in the pane menu.
+                QList<QAction*> acts = (*it)->findChildren<QAction*>();
+                for (int ai = 0; ai < acts.size(); ++ai) {
+                    QAction* act = acts.at(ai);
+                    if (act->text().toStdString() == firstName && act->data().toInt() > 1) {
+                        std::fprintf(stderr, "[HOOK] selecting histogram viewer '%s'\n", firstName.c_str());
+                        act->setChecked(true);
+                        (*it)->onCurrentViewerChanged(act);
+                        break;
+                    }
+                }
+            }
+            renderAllViewers(true);
+            redrawAllViewers();
+        });
+        QTimer::singleShot(9000, this, [this]() {
+            std::list<Histogram*> hs = getHistograms_mt_safe();
+            int i = 0;
+            for (std::list<Histogram*>::iterator it = hs.begin(); it != hs.end(); ++it, ++i) {
+                (*it)->show();
+                (*it)->update();
+                QImage img = (*it)->grabFramebuffer();
+                QString path = QDir::tempPath() + QString::fromUtf8("/hist_%1.png").arg(i);
+                if (!img.isNull() && img.save(path)) {
+                    std::fprintf(stderr, "[HOOK] saved %s %dx%d\n", path.toStdString().c_str(), img.width(), img.height());
+                } else {
+                    std::fprintf(stderr, "[HOOK] hist grab FAILED %dx%d\n", img.width(), img.height());
+                }
+            }
+            std::fprintf(stderr, "[HOOK] histograms seen: %d\n", i);
+            std::fflush(stderr);
+        });
+    }
+
+    // Test hook: open a 3D viewport automatically (used to validate the
+    // macOS core-profile port). No effect in normal runs.
+    if (qEnvironmentVariableIsSet("NATRON_OPEN_3D_VIEWPORT")) {
+        QTimer::singleShot(1200, this, [this]() {
+            std::list<ViewerTab*> tabs = getViewersList_mt_safe();
+            for (std::list<ViewerTab*>::iterator it = tabs.begin(); it != tabs.end(); ++it) {
+                removeViewerTab(*it, false, false);
+            }
+        });
+        QTimer::singleShot(1500, this, [this]() {
+            TabWidget* a = getAnchor();
+            if (a) {
+                a->newViewport3DHere();
+            }
+        });
+        QTimer::singleShot(3000, this, [this]() {
+            ///The .glb and the project the hook saves are not part of the repository:
+            ///take their paths from the environment instead of baking in a machine's.
+            ///Read them inside the script (no string splicing) and default to the
+            ///platform temp directory.
+            std::string py =
+                "import os, tempfile, NatronGui\n"
+                "tmp = tempfile.gettempdir()\n"
+                "a = NatronGui.natron.getGuiInstance(0)\n"
+                "if a is None:\n"
+                "    a = NatronGui.natron.getGuiInstance(1)\n"
+                "if a is not None:\n"
+                "    geo = a.createNode('fr.inria.built-in.ReadGeo')\n"
+                "    if geo is not None:\n"
+                "        geo.getParam('filename').set(os.environ.get('NATRON_TEST_GLB', os.path.join(tmp, 'natron_test.glb')))\n"
+                "        geo.getParam('uniformScale').set(0.01)\n"
+                "        geo.getParam('reload').trigger()\n"
+                "    scene = a.createNode('fr.inria.built-in.Scene3D')\n"
+                "    if scene is not None and geo is not None:\n"
+                "        scene.connectInput(0, geo)\n"
+                "    a.saveProject(os.environ.get('NATRON_TEST_NTP', os.path.join(tmp, 'natron_test.ntp')))\n"
+                "    read = a.createReader(os.path.join(tmp, 'natron_in.exr'))\n"
+                "    viewer = a.createNode('fr.inria.built-in.Viewer')\n"
+                "    if viewer is not None and read is not None:\n"
+                "        viewer.connectInput(0, read)\n"
+                ;
+            std::string err;
+            if (!NATRON_PYTHON_NAMESPACE::interpretPythonScript(py, &err, 0)) {
+                std::fprintf(stderr, "[HOOK] python err: %s\n", err.c_str());
+            } else {
+                std::fprintf(stderr, "[HOOK] python created nodes\n");
+            }
+            std::fflush(stderr);
+        });
+        QTimer::singleShot(7500, this, [this]() {
+            std::list<Viewport3DTab*> vps = getViewport3Ds_mt_safe();
+            int idx = 0;
+            for (std::list<Viewport3DTab*>::iterator it = vps.begin(); it != vps.end(); ++it, ++idx) {
+                Viewport3D* v = (*it)->getViewport();
+                if (v) {
+                    QImage img = v->grabFramebuffer();
+                    QString path = QDir::tempPath() + QString::fromUtf8("/vp3d_widget_%1.png").arg(idx);
+                    if (!img.isNull() && img.save(path)) {
+                        std::fprintf(stderr, "[HOOK] saved %s %dx%d\n", path.toStdString().c_str(), img.width(), img.height());
+                    } else {
+                        std::fprintf(stderr, "[HOOK] grab FAILED %dx%d\n", img.width(), img.height());
+                    }
+                }
+            }
+            std::fflush(stderr);
+        });
+        QTimer::singleShot(6000, this, [this]() {
+            // Force the 2D viewers to render again after their core context is
+            // (re)created; otherwise isVisible stays false and the viewer is black.
+            renderAllViewers(true);
+            redrawAllViewers();
+        });
+        QTimer::singleShot(5500, this, [this]() {
+            std::list<Viewport3DTab*> vps = getViewport3Ds_mt_safe();
+            for (std::list<Viewport3DTab*>::iterator it = vps.begin(); it != vps.end(); ++it) {
+                Viewport3D* v = (*it)->getViewport();
+                if (v) {
+                    v->resetCamera();
+                    v->update();
+                }
+            }
+        });
+        QTimer::singleShot(6500, this, [this]() {
+            std::list<Viewport3DTab*> vps = getViewport3Ds_mt_safe();
+            std::fprintf(stderr, "[HOOK] 3D viewports=%d\n", (int)vps.size());
+            for (std::list<Viewport3DTab*>::iterator it = vps.begin(); it != vps.end(); ++it) {
+                Viewport3D* v = (*it)->getViewport();
+                if (v) {
+                    std::fprintf(stderr, "[HOOK] viewport visible=%d size=%dx%d\n", (int)v->isVisible(), v->width(), v->height());
+                    v->update();
+                }
+            }
+            std::fflush(stderr);
+        });
+    }
+#endif // NATRON_ENABLE_TEST_HOOKS
 }
 
 Gui::~Gui()
@@ -270,6 +509,7 @@ Gui::abortProject(bool quitApp,
         }
         centerAllNodeGraphsWithTimer();
         restoreDefaultLayout();
+        clearViewports();
         setGuiAboutToClose(false);
     }
 

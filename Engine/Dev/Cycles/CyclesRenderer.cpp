@@ -3997,6 +3997,16 @@ CyclesRenderer::syncSceneWithCamera(const SceneGraph& sg,
     if (!getenv("NATRON_CYCLES_NOTREE"))
         scene->integrator->set_use_light_tree(true);
 
+    // Path guiding (OpenPGL). Compiled into these Cycles libs when
+    // WITH_CYCLES_PATH_GUIDING is on; Cycles keeps it off by default. Opt-in
+    // only (NATRON_CYCLES_GUIDING=1, same style as NATRON_CYCLES_NOTREE): it
+    // changes render output and costs memory/training time, so it must not be
+    // switched on for every platform that happens to link OpenPGL. GPU devices
+    // ignore it.
+    if (getenv("NATRON_CYCLES_GUIDING")) {
+        scene->integrator->set_use_guiding(true);
+    }
+
     // Motion blur
     if (motionBlur && motionBlur->enabled) {
         scene->integrator->set_motion_blur(true);
@@ -6100,6 +6110,14 @@ CyclesRenderer::renderToBufferWithCamera(const SceneGraph& sg,
         _impl->session->scene->film->set_deep_peel(_impl->deepPeel);
         _impl->session->scene->film->set_deep_merge_threshold(deepMergeThreshold);
         _impl->session->scene->film->tag_modified();
+        // The scene has already been synced above, so the kernel-side
+        // dscene.data.film still says use_deep_output = false and the kernel
+        // never writes a sample ("Deep Output produced 0 samples"). Refresh just
+        // the film so sync_deep_output_buffers() copies a true flag into the
+        // kernel data. Cheap: this updates the film block only.
+        _impl->session->scene->film->device_update(_impl->session->device.get(),
+                                                   &_impl->session->scene->dscene,
+                                                   _impl->session->scene.get());
         if (_impl->deepPeel > 0) {
             // a hidden layer's alpha must be its coverage, not the background's
             _impl->session->scene->background->set_transparent(true);
@@ -6329,6 +6347,14 @@ CyclesRenderer::renderToBufferWithCameraMultiPass(const SceneGraph& sg,
         _impl->session->scene->film->set_deep_peel(_impl->deepPeel);
         _impl->session->scene->film->set_deep_merge_threshold(deepMergeThreshold);
         _impl->session->scene->film->tag_modified();
+        // The scene has already been synced above, so the kernel-side
+        // dscene.data.film still says use_deep_output = false and the kernel
+        // never writes a sample ("Deep Output produced 0 samples"). Refresh just
+        // the film so sync_deep_output_buffers() copies a true flag into the
+        // kernel data. Cheap: this updates the film block only.
+        _impl->session->scene->film->device_update(_impl->session->device.get(),
+                                                   &_impl->session->scene->dscene,
+                                                   _impl->session->scene.get());
         if (_impl->deepPeel > 0) {
             // a hidden layer's alpha must be its coverage, not the background's
             _impl->session->scene->background->set_transparent(true);
