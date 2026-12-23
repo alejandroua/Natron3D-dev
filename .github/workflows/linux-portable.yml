@@ -51,7 +51,7 @@ env:
   LIBCDR_VERSION: 0.1.9           # no libcdr-devel in Rocky 8 / EPEL 8: built from source
   SEEXPR_VERSION: "2.11"          # SeExpr/SeExprSimple/SeNoise/SeGrain nodes in IO.ofx (35 PyPlugs need them)
   DEPS_KEY: openpgl-v0.7.1_ffmpeg-n8.0.3_x264-b35605a_x265-4.1_im-7.1.2-27_libcdr-0.1.9_hbglib_seexpr-2.11
-  CYCLES_REPO: Niik-l/cycles
+  CYCLES_REPO: alejandroua/cycles
   CYCLES_REF: feature/cycles-deep
   WGPU_VERSION: v27.0.4.0
   WGPU_SHA256: 271481ef76fbf3ea09631a6079e9493636ecf813cd9c92306c44a1a452991ba1

@@ -10,7 +10,7 @@ the `mac-port` branch history.
 | Repo | Branch | Base | Contents |
 |---|---|---|---|
 | `Niik-l/Natron` | `mac-port` | `RB-2.6` @ `8b19f59` | the whole port |
-| `Niik-l/cycles` | `macos-debug` | `Niik-l/cycles` @ `6899775` | NanoVDB 32.x fix + `NATRON_DEEP_DEBUG` / `NATRON_GUIDING_DEBUG` reports |
+| `alejandroua/cycles` | `macos-debug` | `Niik-l/cycles` @ `6899775` | NanoVDB 32.x fix + `NATRON_DEEP_DEBUG` / `NATRON_GUIDING_DEBUG` reports |
 | `alejandroua/openfx-misc` | `macos` | `NatronGitHub/openfx-misc` @ `0abd46b5` | link flags, no `-bundle` for CImg |
 | `NatronGitHub/openfx-io` | `407918b0` | upstream, untouched | — |
 
@@ -29,7 +29,7 @@ OpenPGL integrator (default off on every platform, like the other
 ## Patch series (portable)
 
 ```
-cycles/       applies to Niik-l/cycles @ 6899775
+cycles/       applies to alejandroua/cycles (fork of Niik-l/cycles) @ 6899775
 openfx-misc/  applies to NatronGitHub/openfx-misc @ 0abd46b5
 ```
 

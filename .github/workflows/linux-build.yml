@@ -36,9 +36,10 @@ concurrency:
 
 env:
   FEDORA: '44'
-  # Same fork branch the Windows build pins (tools/win-build/config.sh CYCLES_REF):
-  # Natron's CyclesRenderer needs the deep-EXR output API that only exists there.
-  CYCLES_REPO: Niik-l/cycles
+  # alejandroua/cycles is the fork of Niik-l/cycles carrying the NODE_DEFINE
+  # mutex init-order fix. Natron's CyclesRenderer needs the deep-EXR output
+  # API on feature/cycles-deep.
+  CYCLES_REPO: alejandroua/cycles
   CYCLES_REF: feature/cycles-deep
   # wgpu-native release whose headers are byte-identical to the local
   # Windows wgpu/ (webgpu.h + wgpu.h); the zip checksum pins the download.
