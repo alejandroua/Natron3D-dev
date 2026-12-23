@@ -167,6 +167,7 @@ public:
 
     mutable QMutex _viewport3DMutex;
     std::list<Viewport3DTab*> _viewport3Ds;
+    std::list<Viewport3D*> _embeddedViewport3Ds;
     int _nextViewport3DIndex;
 
     mutable QMutex _viewportVRMutex;

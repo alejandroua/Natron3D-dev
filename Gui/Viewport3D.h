@@ -109,6 +109,27 @@ public:
     /** Current look-through camera node (may be null = orbit mode). */
     NodePtr getLookThroughCamera() const;
 
+    /** Restrict the scene graph and point-cloud/provider scans to the upstream
+     *  subtree of `root`. Pass null to show the whole project again. */
+    void setSceneRootNode(const NodePtr& root);
+    NodePtr getSceneRootNode() const;
+
+    /** When true, a null scene root renders an empty scene instead of the whole
+     *  project. Used by ViewerPlus so an unconnected 3D input is empty. */
+    void setEmptyWhenNoSceneRoot(bool empty);
+
+    /** When true, a look-through camera behaves like a 2D image: wheel zooms,
+     *  middle/pan drags pan, and the view is reset on camera change. */
+    void setLookThroughImageControls(bool enabled);
+
+    /** Collect the upstream subtree of `root` (root first, in project order,
+     *  including group internals) from the project node list. */
+    static void collectSubtreeNodes(const NodePtr& root, NodesList& outNodes);
+
+    /** Frame all visible scene meshes on the next paint (does not change orbit
+     *  angles; only target and distance). */
+    void frameAll();
+
     /** Viewport shading style. Wired from Viewport3DTab's Shading dropdown.
      *  - eWireframe   wires only, textures suppressed (clean schematic).
      *  - eShaded      solid fill with per-face N.L diffuse lighting (light

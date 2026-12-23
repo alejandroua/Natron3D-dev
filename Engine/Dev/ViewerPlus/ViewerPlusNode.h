@@ -49,6 +49,13 @@ public:
 
     static EffectInstance* BuildEffect(NodePtr n) { return new ViewerPlusNode(n); }
 
+    // Dedicated scene input (third input, index 2): receives 3D node graphs
+    // (Cube3D/ReadGeo/SceneGroup/...). It is neither A nor B.
+    enum InputIndex
+    {
+        eInput3D = 2
+    };
+
     explicit ViewerPlusNode(NodePtr node);
     virtual ~ViewerPlusNode();
 
@@ -56,6 +63,18 @@ public:
     virtual std::string getPluginLabel() const OVERRIDE FINAL;
     virtual std::string getPluginDescription() const OVERRIDE FINAL;
     virtual void getPluginGrouping(std::list<std::string>* grouping) const OVERRIDE FINAL;
+
+    virtual std::string getInputLabel(int inputNb) const OVERRIDE;
+    virtual bool isInputScene(int inputNb) const OVERRIDE;
+
+    // Inputs 1/2 are A/B images; input 3 is the dedicated 3D scene input.
+    virtual int getNInputs() const OVERRIDE;
+
+    // Mode availability: a 2D image is connected to an A/B image input, or a
+    // geometry scene is connected to the dedicated 3D scene input.
+    bool has2DInput() const;
+    bool has3DInput() const;
+    NodePtr get3DInputNode() const;
 };
 
 NATRON_NAMESPACE_EXIT

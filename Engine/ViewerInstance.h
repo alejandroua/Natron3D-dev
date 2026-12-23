@@ -291,6 +291,20 @@ public:
 
     void getActiveInputs(int & a, int &b) const;
 
+    // Not FINAL: ViewerPlus labels its dedicated 3D scene input.
+    virtual std::string getInputLabel(int inputNb) const OVERRIDE
+    {
+        return QString::number(inputNb + 1).toStdString();
+    }
+
+    // Inputs dedicated to a non-A/B role (ViewerPlus 3D scene). Such inputs are
+    // excluded from active A/B selection and from the ViewerTab A/B selectors.
+    virtual bool isInputScene(int inputNb) const
+    {
+        (void)inputNb;
+        return false;
+    }
+
     void setInputA(int inputNb);
 
     void setInputB(int inputNb);
@@ -385,7 +399,8 @@ private:
         return true;
     }
 
-    virtual int getNInputs() const OVERRIDE FINAL;
+    // Not FINAL: ViewerPlus restricts the viewer to A/B plus its 3D scene input.
+    virtual int getNInputs() const OVERRIDE;
     virtual bool isInputOptional(int /*n*/) const OVERRIDE FINAL;
     virtual int getMajorVersion() const OVERRIDE FINAL
     {
@@ -419,10 +434,6 @@ private:
     }
 
     virtual void getFrameRange(double *first, double *last) OVERRIDE FINAL;
-    virtual std::string getInputLabel(int inputNb) const OVERRIDE FINAL
-    {
-        return QString::number(inputNb + 1).toStdString();
-    }
 
     virtual RenderSafetyEnum renderThreadSafety() const OVERRIDE FINAL
     {

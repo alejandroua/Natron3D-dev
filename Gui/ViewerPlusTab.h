@@ -27,18 +27,24 @@
 #include "Global/GlobalDefines.h"
 #include "Global/QtCompat.h"
 
+#include <vector>
+
 #include "Gui/ViewerTab.h"
 #include "Gui/GuiFwd.h"
 
 NATRON_NAMESPACE_ENTER
+
+class ViewerPlusHoverFilter;
+class ViewerPlusNode;
 
 /**
  * ViewerPlusTab -- the pane of a ViewerPlus node.
  *
  * Inherits the full 2D ViewerTab shell (toolbar, player, info bars, picker,
  * colorspace, layer/alpha, A/B, gain/gamma, timeline, viewer contexts) and
- * adds the ViewerPlus mode selector plus the VR sub-mode controls (stereo
- * layout/eye, FOV, reset view). The GL canvas is a ViewerPlusGL.
+ * adds the ViewerPlus mode selector (2D/VR/3D), the VR sub-mode controls
+ * (stereo layout/eye, FOV, reset view), an embedded Viewport3D for the
+ * dedicated 3D scene input, and the hover-scoped Tab toggle.
  */
 class ViewerPlusTab
     : public ViewerTab
@@ -49,6 +55,13 @@ GCC_DIAG_SUGGEST_OVERRIDE_ON
 
 public:
 
+    enum TabMode
+    {
+        eTabMode2D = 0,
+        eTabModeVR = 1,
+        eTabMode3D = 2
+    };
+
     explicit ViewerPlusTab(const std::list<NodeGuiPtr> & existingNodesContext,
                            const std::list<NodeGuiPtr>& activePluginsContext,
                            Gui* gui,
@@ -58,22 +71,36 @@ public:
 
     ViewerPlusGL* getPlusViewer() const;
 
-protected:
-
-    virtual void keyPressEvent(QKeyEvent* e) OVERRIDE;
-    virtual bool eventFilter(QObject* target, QEvent* e) OVERRIDE;
+    TabMode getTabMode() const;
+    void setTabMode(TabMode mode);
+    bool canToggle2D3D() const;
+    bool handleAppHoverTab(QObject* target, QEvent* e);
 
 private Q_SLOTS:
 
-    void onVrModeSelected(int index);
-    void onVrModeChanged(int mode);
-    void onVrFovSpin(double fov);
-    void onVrFovFromViewer(double fov);
+    void onModeComboSelected(int index);
+    void onCameraSelected(int index);
     void onVrLayoutSelected(int index);
     void onVrEyeSelected(int index);
+    void onVrFovSpin(double fov);
+    void onVrFovFromViewer(double fov);
     void onVrResetView();
+    void onViewerPlusInputChanged(int inputNb);
+    void onViewerPlusActiveInputsChanged();
+    void onTimelineFrameChanged(SequenceTime frame, int reason);
 
 private:
+
+    friend class ViewerPlusHoverFilter;
+
+    ViewerPlusNode* getPlusNode() const;
+    void setTabModeInternal(TabMode mode, bool giveFocus);
+    void refreshModeAvailability();
+    void sync3DSceneRoot();
+    void refresh3DCameraCombo();
+    void update2DInfoBars();
+    void toggle2D3D();
+    virtual bool eventFilter(QObject* target, QEvent* e) OVERRIDE;
 
     ViewerPlusGL* _plusViewer;
     QWidget* _plusRow;
@@ -83,7 +110,15 @@ private:
     ComboBox* _vrEyeCombo;
     SpinBox* _vrFovBox;
     Button* _vrResetButton;
+    ComboBox* _cameraCombo;
+    Viewport3D* _viewport3D;
+    ViewerPlusHoverFilter* _hoverFilter;
+    std::vector<NodePtr> _cameraNodes;
+    TabMode _activeMode;
+    TabMode _last2DMode;
+    bool _syncingModeCombo;
     bool _syncingFov;
+    bool _firstShow3D;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -158,6 +158,10 @@ public:
     void removeViewport3D(Viewport3DTab* v);
     std::list<Viewport3DTab*> getViewport3Ds_mt_safe() const;
 
+    // Embedded 3D viewports hosted inside ViewerPlus panes (not standalone tabs).
+    void registerEmbeddedViewport3D(Viewport3D* vp);
+    void unregisterEmbeddedViewport3D(Viewport3D* vp);
+
     ViewportVRTab* addNewViewportVR(NodePtr viewerNode);
     void removeViewportVR(ViewportVRTab* v);
     std::list<ViewportVRTab*> getViewportVRs_mt_safe() const;

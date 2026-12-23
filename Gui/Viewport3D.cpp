@@ -32,6 +32,7 @@
 #include <set>
 #include <algorithm>
 #include <map>
+#include <vector>
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
@@ -98,6 +99,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Curve.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Project.h"
@@ -1249,6 +1251,21 @@ struct Viewport3DPrivate
     // render exactly. Null = orbit/free-fly mode.
     NodeWPtr lookThroughCam;
 
+    // Scene isolation: when set, the scene graph rebuild + point cloud scans
+    // only see the upstream subtree of this node (ViewerPlus dedicated 3D
+    // input). Null = whole project, the standalone Viewport3DTab behavior.
+    NodeWPtr sceneRootNode;
+    // Set by setSceneRootNode()/frameAll(): frame all visible meshes on the
+    // next orbit-camera paint (target + distance only).
+    bool fitAllOnNextPaint;
+    bool emptyWhenNoSceneRoot;
+
+    // Look-through camera as a 2D image view (ViewerPlus): wheel zoom, pan drag.
+    bool lookThroughImageControls;
+    float lookThroughZoom;
+    float lookThroughPanX, lookThroughPanY;
+    bool lookThroughPanning, lookThroughZoomDragging;
+
     // While the user is dragging in look-through mode AND the camera is a
     // Camera3D (editable, not Alembic), interactions write directly to the
     // camera's knobs (orbit / pan / dolly). Set in mousePressEvent, cleared
@@ -1371,6 +1388,12 @@ struct Viewport3DPrivate
         , rightPressX(0), rightPressY(0)
         , lookThroughEditMode(LT_NONE)
         , lookThroughPivot{0, 0, 0}
+        , fitAllOnNextPaint(false)
+        , emptyWhenNoSceneRoot(false)
+        , lookThroughImageControls(false)
+        , lookThroughZoom(1.f)
+        , lookThroughPanX(0.f), lookThroughPanY(0.f)
+        , lookThroughPanning(false), lookThroughZoomDragging(false)
         , lastMouseX(0)
         , lastMouseY(0)
         , orbiting(false)
@@ -1680,9 +1703,14 @@ Viewport3D::initializeGL()
 void
 Viewport3D::resizeGL(int w, int h)
 {
-    _imp->viewW = w;
-    _imp->viewH = h;
-    glViewport(0, 0, w, h);
+    // Keep logical size for mouse/overlay coordinates; the GL viewport below is
+    // in framebuffer pixels (device pixel ratio aware).
+    _imp->viewW = std::max(1, width());
+    _imp->viewH = std::max(1, height());
+    const double dpr = std::max(0.5, (double)devicePixelRatioF());
+    glViewport(0, 0,
+               std::max(1, (int)std::lround(_imp->viewW * dpr)),
+               std::max(1, (int)std::lround(_imp->viewH * dpr)));
 }
 
 
@@ -1984,6 +2012,32 @@ applyDollyToCamera3D(Camera3DNode* cam, double time, const float pivot[3], int d
     writeCamPos(cam, newTx, newTy, newTz);
 }
 
+// World-space AABB of all visible mesh nodes currently in the scene graph.
+static bool
+computeSceneFrameBounds(const std::vector<SceneNode>& ns, float mn[3], float mx[3])
+{
+    mn[0] = mn[1] = mn[2] = 1e30f;
+    mx[0] = mx[1] = mx[2] = -1e30f;
+    bool have = false;
+    for (std::size_t i = 0; i < ns.size(); ++i) {
+        const SceneNode& n = ns[i];
+        if (n.type != eSceneNodeMesh || !n.meshData || !n.visible) continue;
+        const std::vector<float>& v = n.meshData->vertices;
+        const float* W = n.worldMatrix;
+        for (std::size_t k = 0; k + 2 < v.size(); k += 3) {
+            const float x = v[k], y = v[k+1], z = v[k+2];
+            const float wx = W[0]*x + W[4]*y + W[8]*z  + W[12];
+            const float wy = W[1]*x + W[5]*y + W[9]*z  + W[13];
+            const float wz = W[2]*x + W[6]*y + W[10]*z + W[14];
+            mn[0] = std::min(mn[0], wx); mx[0] = std::max(mx[0], wx);
+            mn[1] = std::min(mn[1], wy); mx[1] = std::max(mx[1], wy);
+            mn[2] = std::min(mn[2], wz); mx[2] = std::max(mx[2], wz);
+            have = true;
+        }
+    }
+    return have;
+}
+
 void
 Viewport3D::paintGL()
 {
@@ -1993,6 +2047,9 @@ Viewport3D::paintGL()
     _imp->splatCache.purgeIdle(_imp->paintSerial, 600);
 
     const bool vpStats = (std::getenv("NATRON_VP3D_STATS") != NULL);
+    const double vpDpr = std::max(0.5, (double)devicePixelRatioF());
+    const int fbW = std::max(1, (int)std::lround(std::max(1, width()) * vpDpr));
+    const int fbH = std::max(1, (int)std::lround(std::max(1, height()) * vpDpr));
     const std::chrono::steady_clock::time_point vpT0 =
         std::chrono::steady_clock::now();
     const int vboBuildsLast = _imp->vboBuildCount;
@@ -2017,6 +2074,7 @@ Viewport3D::paintGL()
     // Gate rect in pixel coords â€” populated below when looking through a
     // camera, then used after the 3D pass to draw the gate outline.
     int gateX = 0, gateY = 0, gateW = _imp->viewW, gateH = _imp->viewH;
+    glViewport(0, 0, fbW, fbH);
 
     if (lookCam) {
         // Current frame
@@ -2062,47 +2120,46 @@ Viewport3D::paintGL()
         if (hAp > 1e-6 && vAp > 1e-6 && _imp->viewW > 0 && _imp->viewH > 0) {
             const double camAspect  = hAp / vAp;
             const double paneAspect = (double)_imp->viewW / (double)_imp->viewH;
+            double baseW, baseH;
             if (camAspect >= paneAspect) {
-                gateW = _imp->viewW;
-                gateH = (int)((double)_imp->viewW / camAspect + 0.5);
-                gateX = 0;
-                gateY = (_imp->viewH - gateH) / 2;
+                baseW = _imp->viewW;
+                baseH = (double)_imp->viewW / camAspect;
             } else {
-                gateH = _imp->viewH;
-                gateW = (int)((double)_imp->viewH * camAspect + 0.5);
-                gateX = (_imp->viewW - gateW) / 2;
-                gateY = 0;
+                baseH = _imp->viewH;
+                baseW = (double)_imp->viewH * camAspect;
             }
-            glViewport(gateX, gateY, gateW, gateH);
+            if (_imp->lookThroughImageControls) {
+                const float z = std::max(0.01f, std::min(64.f, _imp->lookThroughZoom));
+                baseW *= z;
+                baseH *= z;
+                gateW = std::max(1, (int)std::lround(baseW));
+                gateH = std::max(1, (int)std::lround(baseH));
+                const double cx = 0.5 * _imp->viewW + _imp->lookThroughPanX;
+                const double cy = 0.5 * _imp->viewH + _imp->lookThroughPanY;
+                gateX = (int)std::lround(cx - 0.5 * gateW);
+                gateY = (int)std::lround(cy - 0.5 * gateH);
+            } else {
+                gateW = std::max(1, (int)std::lround(baseW));
+                gateH = std::max(1, (int)std::lround(baseH));
+                gateX = (_imp->viewW - gateW) / 2;
+                gateY = (_imp->viewH - gateH) / 2;
+            }
+            const double sx = (double)fbW / (double)std::max(1, _imp->viewW);
+            const double sy = (double)fbH / (double)std::max(1, _imp->viewH);
+            glViewport((int)std::lround(gateX * sx), (int)std::lround(gateY * sy),
+                       std::max(1, (int)std::lround(gateW * sx)),
+                       std::max(1, (int)std::lround(gateH * sy)));
         }
     } else {
         // Orbit camera (free-fly)
-        // TEMP debug: NATRON_VP3D_AUTOFIT frames all mesh geometry once so a
-        // captured viewport shows the imported meshes (used for visual tests).
-        if (std::getenv("NATRON_VP3D_AUTOFIT")) {
-            static bool s_autofitDone = false;
-            if (!s_autofitDone) {
-                float mn[3] = { 1e30f, 1e30f, 1e30f };
-                float mx[3] = { -1e30f, -1e30f, -1e30f };
-                bool have = false;
-                const std::vector<SceneNode>& ns = _imp->sceneGraph.nodes();
-                for (std::size_t i = 0; i < ns.size(); ++i) {
-                    const SceneNode& n = ns[i];
-                    if (n.type != eSceneNodeMesh || !n.meshData || !n.visible) continue;
-                    const std::vector<float>& v = n.meshData->vertices;
-                    const float* W = n.worldMatrix;
-                    for (std::size_t k = 0; k + 2 < v.size(); k += 3) {
-                        const float x = v[k], y = v[k+1], z = v[k+2];
-                        const float wx = W[0]*x + W[4]*y + W[8]*z  + W[12];
-                        const float wy = W[1]*x + W[5]*y + W[9]*z  + W[13];
-                        const float wz = W[2]*x + W[6]*y + W[10]*z + W[14];
-                        mn[0] = std::min(mn[0], wx); mx[0] = std::max(mx[0], wx);
-                        mn[1] = std::min(mn[1], wy); mx[1] = std::max(mx[1], wy);
-                        mn[2] = std::min(mn[2], wz); mx[2] = std::max(mx[2], wz);
-                        have = true;
-                    }
-                }
-                if (have) {
+        // Frame-all: setSceneRootNode()/frameAll() or the debug
+        // NATRON_VP3D_AUTOFIT env var frame the visible mesh geometry once.
+        {
+            static bool s_envAutofitDone = false;
+            const bool envAutofit = (std::getenv("NATRON_VP3D_AUTOFIT") != NULL);
+            if (_imp->fitAllOnNextPaint || (envAutofit && !s_envAutofitDone)) {
+                float mn[3], mx[3];
+                if (computeSceneFrameBounds(_imp->sceneGraph.nodes(), mn, mx)) {
                     _imp->camTarget[0] = 0.5f * (mn[0] + mx[0]);
                     _imp->camTarget[1] = 0.5f * (mn[1] + mx[1]);
                     _imp->camTarget[2] = 0.5f * (mn[2] + mx[2]);
@@ -2110,7 +2167,8 @@ Viewport3D::paintGL()
                     float r = 0.5f * std::sqrt(ex*ex + ey*ey + ez*ez);
                     if (r < 0.1f) r = 1.0f;
                     _imp->camDistance = r * 2.5f;
-                    s_autofitDone = true;
+                    _imp->fitAllOnNextPaint = false;
+                    if (envAutofit) s_envAutofitDone = true;
                 }
             }
         }
@@ -2156,7 +2214,12 @@ Viewport3D::paintGL()
                 ProjectPtr p = a->getProject();
                 if (p) {
                     NodesList allNodes;
-                    p->getNodes_recursive(allNodes, true);
+                    NodePtr sceneRoot = _imp->sceneRootNode.lock();
+                    if (sceneRoot) {
+                        Viewport3D::collectSubtreeNodes(sceneRoot, allNodes);
+                    } else if (!_imp->emptyWhenNoSceneRoot) {
+                        p->getNodes_recursive(allNodes, true);
+                    }
 
                     // Which node is selected? Its cloud takes priority so e.g. a
                     // selected PointCloudGenerator isn't shadowed by the CameraTracker's
@@ -2227,7 +2290,12 @@ Viewport3D::paintGL()
             if (project) {
                 double time = app->getTimeLine()->currentFrame();
                 NodesList nodes;
-                project->getNodes_recursive(nodes, true);
+                NodePtr sceneRoot = _imp->sceneRootNode.lock();
+                if (sceneRoot) {
+                    Viewport3D::collectSubtreeNodes(sceneRoot, nodes);
+                } else if (!_imp->emptyWhenNoSceneRoot) {
+                    project->getNodes_recursive(nodes, true);
+                }
                 const std::chrono::steady_clock::time_point tReb0 =
                     std::chrono::steady_clock::now();
                 _imp->sceneGraph.rebuild(nodes, time);
@@ -2694,7 +2762,7 @@ Viewport3D::paintGL()
     // Restore full-pane viewport before ImGui overlay (gate only applies to
     // the 3D draw; gizmos & UI use the full pane in pixel coords).
     if (lookCam) {
-        glViewport(0, 0, _imp->viewW, _imp->viewH);
+            glViewport(0, 0, fbW, fbH);
 
         // Draw a thin outline around the camera gate, in pixel coords. The
         // outline marks the edge of the camera frustum â€” what actually gets
@@ -3087,6 +3155,28 @@ Viewport3D::mousePressEvent(QMouseEvent* e)
     // redirect interactions to write the camera's knobs instead of the orbit
     // camera's state. Capture the orbit pivot 5 units in front of the camera.
     const NavAction nav = classifyNav(e->button(), e->modifiers());
+    if (_imp->lookThroughImageControls && _imp->lookThroughCam.lock()) {
+        int mode = 0; // 1 = pan, 2 = zoom drag
+        if (e->button() == Qt::MiddleButton || nav == eNavPan || nav == eNavOrbit) {
+            mode = 1;
+        } else if (nav == eNavDolly) {
+            mode = 2;
+        }
+        if (mode != 0) {
+            if (mode == 1) {
+                _imp->lookThroughPanning = true;
+            } else {
+                _imp->lookThroughZoomDragging = true;
+            }
+            if (e->button() == Qt::RightButton) {
+                _imp->rightButtonDown = true;
+                _imp->rightPressWasNav = true;
+                _imp->rightPressX = e->x();
+                _imp->rightPressY = e->y();
+            }
+            return;
+        }
+    }
     if (Camera3DNode* editCam = getEditableCamera3D(_imp->lookThroughCam)) {
         const bool isOrbit = (nav == eNavOrbit);
         const bool isPan   = (nav == eNavPan);
@@ -3191,6 +3281,21 @@ Viewport3D::mouseMoveEvent(QMouseEvent* e)
 
     // If ImGuizmo is being used, just update and return
     if (ImGuizmo::IsUsing()) {
+        update();
+        return;
+    }
+
+    // Look-through image view (ViewerPlus): 2D-style pan/zoom, no camera edits.
+    if (_imp->lookThroughPanning) {
+        _imp->lookThroughPanX += (float)dx;
+        _imp->lookThroughPanY -= (float)dy;
+        update();
+        return;
+    }
+    if (_imp->lookThroughZoomDragging) {
+        const float zoomSpeed = (float)appPTR->getCurrentSettings()->getViewport3DZoomSpeed();
+        const float factor = std::exp((float)(dx + dy) * 0.005f * zoomSpeed);
+        _imp->lookThroughZoom = std::max(0.05f, std::min(64.f, _imp->lookThroughZoom * factor));
         update();
         return;
     }
@@ -3331,6 +3436,8 @@ Viewport3D::mouseReleaseEvent(QMouseEvent* e)
     _imp->panning = false;
     _imp->zooming = false;
     _imp->lookThroughEditMode = Viewport3DPrivate::LT_NONE;
+    _imp->lookThroughPanning = false;
+    _imp->lookThroughZoomDragging = false;
 }
 
 void
@@ -3339,6 +3446,25 @@ Viewport3D::wheelEvent(QWheelEvent* e)
     float delta = e->angleDelta().y() / 120.0f;
     SettingsPtr settings = appPTR->getCurrentSettings();
     if ( settings->getViewport3DInvertWheel() ) delta = -delta;
+    if (_imp->lookThroughImageControls && _imp->lookThroughCam.lock() && delta != 0.f) {
+        const float zoomSpeed = (float)settings->getViewport3DZoomSpeed();
+        const float oldZoom = _imp->lookThroughZoom;
+        const float newZoom = std::max(0.05f, std::min(64.f,
+                                 oldZoom * std::exp(delta * 0.15f * zoomSpeed)));
+        if (newZoom != oldZoom) {
+            // Zoom about the cursor, like the 2D viewer.
+            const QPointF pos = e->position();
+            const float cx = (float)pos.x() - 0.5f * (float)_imp->viewW;
+            const float cy = 0.5f * (float)_imp->viewH - (float)pos.y();
+            const float ratio = newZoom / oldZoom;
+            _imp->lookThroughPanX = cx - (cx - _imp->lookThroughPanX) * ratio;
+            _imp->lookThroughPanY = cy - (cy - _imp->lookThroughPanY) * ratio;
+            _imp->lookThroughZoom = newZoom;
+            update();
+        }
+        e->accept();
+        return;
+    }
     _imp->camDistance *= (1.0f - delta * 0.1f * (float)settings->getViewport3DZoomSpeed());
     // Clamp â€” wide range so large environments can be framed (the old 500
     // cap couldn't even back away far enough to see a big terrain).
@@ -3768,6 +3894,15 @@ Viewport3D::getShadingMode() const
 void
 Viewport3D::setLookThroughCamera(const NodePtr& cameraNode)
 {
+    NodePtr previous = _imp->lookThroughCam.lock();
+    if (previous != cameraNode) {
+        _imp->lookThroughZoom = 1.f;
+        _imp->lookThroughPanX = 0.f;
+        _imp->lookThroughPanY = 0.f;
+        _imp->lookThroughPanning = false;
+        _imp->lookThroughZoomDragging = false;
+        _imp->lookThroughEditMode = Viewport3DPrivate::LT_NONE;
+    }
     _imp->lookThroughCam = cameraNode;
     update();
 }
@@ -3776,6 +3911,133 @@ NodePtr
 Viewport3D::getLookThroughCamera() const
 {
     return _imp->lookThroughCam.lock();
+}
+
+void
+Viewport3D::setSceneRootNode(const NodePtr& root)
+{
+    NodePtr current = _imp->sceneRootNode.lock();
+    if (current == root) {
+        return;
+    }
+    _imp->sceneRootNode = root;
+    _imp->havePrevGood = false;
+    _imp->prevNodes.clear();
+    _imp->prevRoots.clear();
+    _imp->emptyRestores = 0;
+    _imp->selectedNodeName.clear();
+    _imp->selectedPointIndex = -1;
+    _imp->selectedPointIndices.clear();
+    _imp->fitAllOnNextPaint = (root != NodePtr());
+    update();
+}
+
+NodePtr
+Viewport3D::getSceneRootNode() const
+{
+    return _imp->sceneRootNode.lock();
+}
+
+void
+Viewport3D::setEmptyWhenNoSceneRoot(bool empty)
+{
+    if (_imp->emptyWhenNoSceneRoot == empty) {
+        return;
+    }
+    _imp->emptyWhenNoSceneRoot = empty;
+    _imp->havePrevGood = false;
+    _imp->prevNodes.clear();
+    _imp->prevRoots.clear();
+    _imp->emptyRestores = 0;
+    update();
+}
+
+void
+Viewport3D::setLookThroughImageControls(bool enabled)
+{
+    _imp->lookThroughImageControls = enabled;
+}
+
+void
+Viewport3D::frameAll()
+{
+    if (_imp->lookThroughImageControls && _imp->lookThroughCam.lock()) {
+        _imp->lookThroughZoom = 1.f;
+        _imp->lookThroughPanX = 0.f;
+        _imp->lookThroughPanY = 0.f;
+        _imp->lookThroughPanning = false;
+        _imp->lookThroughZoomDragging = false;
+        update();
+        return;
+    }
+    _imp->fitAllOnNextPaint = true;
+    update();
+}
+
+void
+Viewport3D::collectSubtreeNodes(const NodePtr& root, NodesList& outNodes)
+{
+    outNodes.clear();
+    if (!root) {
+        return;
+    }
+    AppInstancePtr app = root->getApp();
+    if (!app) {
+        return;
+    }
+    ProjectPtr project = app->getProject();
+    if (!project) {
+        return;
+    }
+    NodesList allNodes;
+    project->getNodes_recursive(allNodes, true);
+    std::set<Node*> allSet;
+    for (NodesList::const_iterator it = allNodes.begin(); it != allNodes.end(); ++it) {
+        if (*it) {
+            allSet.insert(it->get());
+        }
+    }
+    std::set<Node*> reachable;
+    std::vector<NodePtr> stack;
+    stack.push_back(root);
+    while (!stack.empty()) {
+        NodePtr n = stack.back();
+        stack.pop_back();
+        if (!n || allSet.find(n.get()) == allSet.end()) {
+            continue;
+        }
+        if (!reachable.insert(n.get()).second) {
+            continue;
+        }
+        if (NodeGroup* grp = n->isEffectGroup()) {
+            NodesList children;
+            grp->getNodes_recursive(children, true);
+            for (NodesList::const_iterator it = children.begin(); it != children.end(); ++it) {
+                if (*it) {
+                    stack.push_back(*it);
+                }
+            }
+        }
+        EffectInstancePtr eff = n->getEffectInstance();
+        if (!eff) {
+            continue;
+        }
+        const int maxInputs = eff->getNInputs();
+        for (int i = 0; i < maxInputs; ++i) {
+            EffectInstancePtr inp = eff->getInput(i);
+            if (inp) {
+                NodePtr inpNode = inp->getNode();
+                if (inpNode) {
+                    stack.push_back(inpNode);
+                }
+            }
+        }
+    }
+    for (NodesList::const_iterator it = allNodes.begin(); it != allNodes.end(); ++it) {
+        if (*it && reachable.find(it->get()) != reachable.end()) {
+            outNodes.push_back(*it);
+        }
+    }
 }
 
 Blast*
@@ -4183,7 +4445,12 @@ Viewport3D::drawPointCloud() const
                 ProjectPtr p = app->getProject();
                 if (p) {
                     NodesList allNodes;
-                    p->getNodes_recursive(allNodes, true);
+                    NodePtr sceneRoot = _imp->sceneRootNode.lock();
+                    if (sceneRoot) {
+                        Viewport3D::collectSubtreeNodes(sceneRoot, allNodes);
+                    } else if (!_imp->emptyWhenNoSceneRoot) {
+                        p->getNodes_recursive(allNodes, true);
+                    }
                     for (NodesList::const_iterator it = allNodes.begin(); it != allNodes.end(); ++it) {
                         if (!(*it)->isActivated()) continue;
                         if ((*it)->isNodeDisabled()) continue;

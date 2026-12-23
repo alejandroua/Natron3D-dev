@@ -1299,7 +1299,7 @@ NodeGui::refreshDashedStateOfEdges()
         int nbInputsConnected = 0;
 
         for (U32 i = 0; i < _inputEdges.size(); ++i) {
-            if ( ( (int)i == activeInputs[0] ) || ( (int)i == activeInputs[1] ) ) {
+            if ( viewer->isInputScene((int)i) || ((int)i == activeInputs[0]) || ((int)i == activeInputs[1]) ) {
                 _inputEdges[i]->setDashed(false);
             } else {
                 _inputEdges[i]->setDashed(true);
@@ -1505,7 +1505,8 @@ NodeGui::initializeInputsForInspector()
     ///If the node is a viewer, display 1 input and another one aside and hide all others.
     ///If the node is something else (switch, merge) show 2 inputs and another one aside an hide all others.
 
-    bool isViewer = node->isEffectViewer() != 0;
+    ViewerInstance* viewer = node->isEffectViewer();
+    bool isViewer = viewer != 0;
     int maxInitiallyOnTopVisibleInputs = isViewer ? 1 : 2;
     double angleBetweenInputs = M_PI / (maxInitiallyOnTopVisibleInputs + 1);
     double angle =  angleBetweenInputs;
@@ -1523,7 +1524,9 @@ NodeGui::initializeInputsForInspector()
             _inputEdges[i]->setAngle(maskAngle);
             maskAngle += angleBetweenMasks;
         } else {
-            if ( ( (int)i < maxInitiallyOnTopVisibleInputs ) ) {
+            if (viewer && viewer->isInputScene((int)i)) {
+                _inputEdges[i]->setAngle(0.);
+            } else if ( ( (int)i < maxInitiallyOnTopVisibleInputs ) ) {
                 _inputEdges[i]->setAngle(angle);
                 angle += angleBetweenInputs;
             } else {
@@ -1701,7 +1704,8 @@ NodeGui::refreshEdgesVisibilityInternal(bool hovered)
     NodePtr node = getNode();
     InspectorNode* isInspector = dynamic_cast<InspectorNode*>( node.get() );
     if (isInspector) {
-        bool isViewer = node->isEffectViewer() != 0;
+        ViewerInstance* viewer = node->isEffectViewer();
+        bool isViewer = viewer != 0;
         int maxInitiallyOnTopVisibleInputs = isViewer ? 1 : 2;
         bool inputAsideDisplayed = false;
 
@@ -1710,6 +1714,9 @@ NodeGui::refreshEdgesVisibilityInternal(bool hovered)
          */
         for (int i = maxInitiallyOnTopVisibleInputs; i < (int)_inputEdges.size(); ++i) {
             if ( !edgesVisibility[i] || _inputEdges[i]->isMask() ) {
+                continue;
+            }
+            if (viewer && viewer->isInputScene(i)) {
                 continue;
             }
             if (!inputAsideDisplayed) {

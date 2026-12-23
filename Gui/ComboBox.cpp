@@ -456,12 +456,13 @@ static void
 setEnabledRecursive(bool enabled,
                     ComboBoxMenuNode* node)
 {
+    const bool effectiveEnabled = enabled && node->itemEnabled;
     if (node->isLeaf) {
-        node->isLeaf->setEnabled(enabled);
+        node->isLeaf->setEnabled(effectiveEnabled);
     } else {
         assert(node->isMenu);
         for (std::size_t i = 0; i < node->children.size(); ++i) {
-            setEnabledRecursive( enabled, node->children[i].get() );
+            setEnabledRecursive( effectiveEnabled, node->children[i].get() );
         }
     }
 }
@@ -473,7 +474,7 @@ ComboBox::createMenu()
         _rootNode->isMenu->clear();
         QAction* activeAction = 0;
         for (U32 i = 0; i < _rootNode->children.size(); ++i) {
-            _rootNode->children[i]->isLeaf->setEnabled( _enabled && !_readOnly );
+            _rootNode->children[i]->isLeaf->setEnabled( _enabled && !_readOnly && _rootNode->children[i]->itemEnabled );
             _rootNode->isMenu->addAction(_rootNode->children[i]->isLeaf);
             if ((int)i == _currentIndex) {
                 activeAction = _rootNode->children[i]->isLeaf;
@@ -1042,6 +1043,7 @@ ComboBox::disableItem(int index)
     ComboBoxMenuNode* node = getCurrentIndexNode( index, _rootNode.get() );
 
     if (node) {
+        node->itemEnabled = false;
         if (node->isLeaf) {
             node->isLeaf->setEnabled(false);
         } else if (node->isMenu) {
@@ -1056,6 +1058,7 @@ ComboBox::enableItem(int index)
     ComboBoxMenuNode* node = getCurrentIndexNode( index, _rootNode.get() );
 
     if (node) {
+        node->itemEnabled = true;
         if (node->isLeaf) {
             node->isLeaf->setEnabled(true);
         } else if (node->isMenu) {

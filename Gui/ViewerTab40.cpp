@@ -68,6 +68,10 @@ NATRON_NAMESPACE_ENTER
 void
 ViewerTab::onInputChanged(int inputNb)
 {
+    if ( _imp->viewerNode && _imp->viewerNode->isInputScene(inputNb) ) {
+        return;
+    }
+
     ///rebuild the name maps
     NodePtr inp;
     const std::vector<NodeWPtr> &inputs  = _imp->viewerNode->getNode()->getGuiInputs();
@@ -129,7 +133,9 @@ ViewerTab::onInputNameChanged(int inputNb,
 {
     ViewerTabPrivate::InputNamesMap::iterator found = _imp->inputNamesMap.find(inputNb);
 
-    assert( found != _imp->inputNamesMap.end() );
+    if ( found == _imp->inputNamesMap.end() ) {
+        return;
+    }
     int indexInA = _imp->firstInputImage->itemIndex(found->second.name);
     int indexInB = _imp->secondInputImage->itemIndex(found->second.name);
     assert(indexInA != -1 && indexInB != -1);

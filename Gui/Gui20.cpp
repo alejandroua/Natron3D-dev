@@ -724,6 +724,31 @@ Gui::getViewport3Ds_mt_safe() const
     return _imp->_viewport3Ds;
 }
 
+void
+Gui::registerEmbeddedViewport3D(Viewport3D* vp)
+{
+    if (!vp) {
+        return;
+    }
+    QMutexLocker l(&_imp->_viewport3DMutex);
+    if (std::find(_imp->_embeddedViewport3Ds.begin(), _imp->_embeddedViewport3Ds.end(), vp) == _imp->_embeddedViewport3Ds.end()) {
+        _imp->_embeddedViewport3Ds.push_back(vp);
+    }
+}
+
+void
+Gui::unregisterEmbeddedViewport3D(Viewport3D* vp)
+{
+    if (!vp) {
+        return;
+    }
+    QMutexLocker l(&_imp->_viewport3DMutex);
+    std::list<Viewport3D*>::iterator it = std::find(_imp->_embeddedViewport3Ds.begin(), _imp->_embeddedViewport3Ds.end(), vp);
+    if (it != _imp->_embeddedViewport3Ds.end()) {
+        _imp->_embeddedViewport3Ds.erase(it);
+    }
+}
+
 std::list<ViewportVRTab*>
 Gui::getViewportVRs_mt_safe() const
 {

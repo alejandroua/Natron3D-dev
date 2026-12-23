@@ -1607,6 +1607,14 @@ Node::endInputEdition(bool triggerRender)
                 (*it2)->renderCurrentFrame(true);
             }
         }
+
+        // Graph edits (connecting/disconnecting upstream nodes) must repaint
+        // embedded 3D viewports too, even when this node has no 2D viewer
+        // downstream (ViewerPlus 3D scene graphs are not image pipelines).
+        if (hasChanged && !getApp()->isCreatingNodeTree() &&
+            !getApp()->getProject()->isProjectClosing()) {
+            getApp()->redrawAllViewers();
+        }
     }
 }
 
@@ -1836,6 +1844,12 @@ InspectorNode::setActiveInputAndRefresh(int inputNb,
 {
     assert( QThread::currentThread() == qApp->thread() );
 
+    if (ViewerInstance* viewer = isEffectViewer()) {
+        if (viewer->isInputScene(inputNb)) {
+            return;
+        }
+    }
+
     int maxInputs = getNInputs();
     if ( ( inputNb > (maxInputs - 1) ) || (inputNb < 0) || ( !getInput(inputNb) ) ) {
         return;
@@ -1867,6 +1881,13 @@ InspectorNode::refreshActiveInputs(int inputNbChanged,
                                    bool isASide)
 {
     assert( QThread::currentThread() == qApp->thread() );
+
+    if (ViewerInstance* viewer = isEffectViewer()) {
+        if (viewer->isInputScene(inputNbChanged)) {
+            return;
+        }
+    }
+
     NodePtr inputNode = getRealInput(inputNbChanged);
     {
         QMutexLocker l(&_activeInputsMutex);
@@ -1905,6 +1926,7 @@ InspectorNode::refreshActiveInputs(int inputNbChanged,
 int
 InspectorNode::getPreferredInputInternal(bool connected) const
 {
+    ViewerInstance* viewer = isEffectViewer();
     bool useInputA = false;
     if (!connected) {
         // For the merge node, use the preference (only when not connected)
@@ -1924,6 +1946,9 @@ InspectorNode::getPreferredInputInternal(bool connected) const
     int foundOther = -1;
     int maxinputs = getNInputs();
     for (int i = 0; i < maxinputs; ++i) {
+        if (viewer && viewer->isInputScene(i)) {
+            continue;
+        }
         std::string inputLabel = getInputLabel(i);
         if (inputLabel == inputNameToFind) {
             NodePtr inp = getInput(i);
@@ -1943,6 +1968,9 @@ InspectorNode::getPreferredInputInternal(bool connected) const
 
     int maxInputs = getNInputs();
     for (int i = 0; i < maxInputs; ++i) {
+        if (viewer && viewer->isInputScene(i)) {
+            continue;
+        }
         NodePtr inp = getInput(i);
         if ( (!inp && !connected) || (inp && connected) ) {
             return i;

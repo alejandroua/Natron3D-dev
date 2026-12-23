@@ -55,9 +55,10 @@ public:
     QString text;
     std::vector<ComboBoxMenuNodePtr> children;
     ComboBoxMenuNode* parent;
+    bool itemEnabled;
 
     ComboBoxMenuNode()
-        : isMenu(0), isLeaf(0), text(), children(), parent(0) {}
+        : isMenu(0), isLeaf(0), text(), children(), parent(0), itemEnabled(true) {}
 };
 
 class ComboBox

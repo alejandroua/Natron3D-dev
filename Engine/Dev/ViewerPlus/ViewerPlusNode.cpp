@@ -23,6 +23,7 @@
 #include "ViewerPlusNode.h"
 
 #include "../../AppManager.h"
+#include "../../Node.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -56,9 +57,67 @@ ViewerPlusNode::getPluginGrouping(std::list<std::string>* grouping) const
 std::string
 ViewerPlusNode::getPluginDescription() const
 {
-    return tr("ViewerPlus: the unified viewer with a 2D base and a VR "
-              "equirectangular sub-mode. Press Tab in the viewer to toggle "
-              "between 2D and VR.").toStdString();
+    return tr("ViewerPlus: unified 2D / VR / 3D viewer. Inputs 1 and 2 are the "
+              "2D A/B image inputs; input 3 is the dedicated 3D scene input. "
+              "Press Tab in the pane to toggle 2D and 3D when both are connected.").toStdString();
+}
+
+std::string
+ViewerPlusNode::getInputLabel(int inputNb) const
+{
+    if (inputNb == eInput3D) {
+        return "3D";
+    }
+    return ViewerInstance::getInputLabel(inputNb);
+}
+
+bool
+ViewerPlusNode::isInputScene(int inputNb) const
+{
+    return inputNb == eInput3D;
+}
+
+int
+ViewerPlusNode::getNInputs() const
+{
+    return eInput3D + 1;
+}
+
+bool
+ViewerPlusNode::has2DInput() const
+{
+    NodePtr self = getNode();
+    if (!self) {
+        return false;
+    }
+    int activeA = -1, activeB = -1;
+    getActiveInputs(activeA, activeB);
+    if (activeA >= 0 && activeA != eInput3D && self->getInput(activeA)) {
+        return true;
+    }
+    if (activeB >= 0 && activeB != eInput3D && self->getInput(activeB)) {
+        return true;
+    }
+    const int maxInputs = self->getNInputs();
+    for (int i = 0; i < maxInputs; ++i) {
+        if (i != eInput3D && self->getInput(i)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool
+ViewerPlusNode::has3DInput() const
+{
+    return get3DInputNode() != NodePtr();
+}
+
+NodePtr
+ViewerPlusNode::get3DInputNode() const
+{
+    NodePtr self = getNode();
+    return self ? self->getInput(eInput3D) : NodePtr();
 }
 
 NATRON_NAMESPACE_EXIT

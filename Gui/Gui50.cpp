@@ -867,6 +867,16 @@ Gui::redraw3DViewports()
             (*it)->getViewport()->requestRedraw();
         }
     }
+
+    // 3D viewports embedded in ViewerPlus panes.
+    {
+        QMutexLocker l(&_imp->_viewport3DMutex);
+        for (std::list<Viewport3D*>::const_iterator it = _imp->_embeddedViewport3Ds.begin(); it != _imp->_embeddedViewport3Ds.end(); ++it) {
+            if ( (*it) && (*it)->isVisible() ) {
+                (*it)->requestRedraw();
+            }
+        }
+    }
 }
 
 void
