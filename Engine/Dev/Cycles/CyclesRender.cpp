@@ -1226,6 +1226,7 @@ CyclesRender::render(const RenderActionArgs& args)
         sceneHash = hashCombine(sceneHash, (U64)renderSamples);
         sceneHash = hashCombine(sceneHash, req.useGpu ? 1ULL : 0ULL);
         sceneHash = hashCombine(sceneHash, isPreview ? 1ULL : 0ULL);
+        sceneHash = hashCombine(sceneHash, req.denoise ? 1ULL : 0ULL);
         hashFloat(req.subdivision.dicingScale);
         hashFloat(req.subdivision.offscreenScale);
         sceneHash = hashCombine(sceneHash, deepEnabled ? 1ULL : 0ULL);
@@ -1765,6 +1766,20 @@ CyclesRender::knobChanged(KnobI* k, ValueChangedReasonEnum reason,
 {
     if (k && _imp->lensModel.lock() && k == _imp->lensModel.lock().get()) {
         refreshLensKnobs();
+    }
+    // Quality toggles (Denoise / half-res Preview) must invalidate the cached
+    // render and ask viewers to pull a fresh frame immediately.
+    {
+        KnobBoolPtr dk = _imp->denoise.lock();
+        KnobBoolPtr pk = _imp->previewMode.lock();
+        if (k && ((dk && k == dk.get()) || (pk && k == pk.get()))) {
+            if (AppInstancePtr app = getApp()) {
+                if (!app->isCreatingNodeTree()) {
+                    app->renderAllViewers(true);
+                }
+            }
+            return true;
+        }
     }
     // Write Deep EXR button — writes the last render's published deep snapshot.
     if (k && _imp->deepWriteBtn.lock() && k == _imp->deepWriteBtn.lock().get()) {
