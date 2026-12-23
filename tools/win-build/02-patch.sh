@@ -19,6 +19,16 @@ apply_patch openfx-arena "$PATCHES/openfx-arena.patch"
 
 if [ "${WITH_CYCLES:-1}" = "1" ]; then
   cd "$NATRON_ROOT/cycles"
+  # (0) NODE_DEFINE's file-scope std::mutex was locked from its own static
+  # initializer before its constructor ran. Benign on glibc, fatal on
+  # winpthreads ("std::system_error: Invalid argument" at process start).
+  # Replace it with a function-local static accessor to fix initialization order.
+  if grep -q 'static thread_mutex &node_type_mutex();' src/graph/node_type.h; then
+    ok "cycles: node_type mutex init-order patch already applied"
+  else
+    git apply "$PATCHES/cycles-node-type-mutex.patch" || die "cycles: cycles-node-type-mutex.patch does not apply cleanly"
+    ok "cycles: applied cycles-node-type-mutex.patch"
+  fi
   # (a) Natron's bundled MinGW patch.
   # Idempotency via a content sentinel rather than `git apply --reverse --check`:
   # that check is EOL/whitespace-sensitive and behaves differently across git

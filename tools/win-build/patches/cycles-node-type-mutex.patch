@@ -1,0 +1,31 @@
+diff --git a/src/graph/node_type.h b/src/graph/node_type.h
+index 04c1e967a..183da2845 100644
+--- a/src/graph/node_type.h
++++ b/src/graph/node_type.h
+@@ -147,11 +147,15 @@ struct NodeType {
+   template<typename T> static const NodeType *register_type(); \
+   static unique_ptr<Node> create(const NodeType *type); \
+   static const NodeType *node_type_; \
+-  static thread_mutex node_type_mutex_;
++  static thread_mutex &node_type_mutex();
+ 
+ #define NODE_DEFINE(structname) \
+   const NodeType *structname::node_type_ = get_node_type(); \
+-  thread_mutex structname::node_type_mutex_; \
++  thread_mutex &structname::node_type_mutex() \
++  { \
++    static thread_mutex mutex; \
++    return mutex; \
++  } \
+   unique_ptr<Node> structname::create(const NodeType *) \
+   { \
+     return make_unique<structname>(); \
+@@ -159,7 +163,7 @@ struct NodeType {
+   const NodeType *structname::get_node_type() \
+   { \
+     if (node_type_ == nullptr) { \
+-      thread_scoped_lock lock(node_type_mutex_); \
++      thread_scoped_lock lock(node_type_mutex()); \
+       if (node_type_ == nullptr) { \
+         node_type_ = structname::register_type<structname>(); \
+       } \
