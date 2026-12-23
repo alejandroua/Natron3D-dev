@@ -14,8 +14,35 @@ elif [ -f "$I/App/Natron.exe" ];            then BIN_DIR="$I/App";      BIN="Nat
 else die "no staged binary found in $I (run 06-install.sh first)"; fi
 
 log "Verifying $BIN_DIR/$BIN with a CLEAN PATH (proves standalone — DLLs must come from the bundle)"
+VERIFY_TIMEOUT="${VERIFY_TIMEOUT:-300}"
+t0="$(date +%s%3N)"
+set +e
 out="$(cd "$BIN_DIR" && PATH="/usr/bin:/c/Windows/System32:/c/Windows" \
-      timeout 300 ./"$BIN" -t "$SCRIPT" </dev/null 2>&1 || true)"
+      timeout "$VERIFY_TIMEOUT" ./"$BIN" -t "$SCRIPT" </dev/null 2>&1)"
+rc=$?
+set -e
+t1="$(date +%s%3N)"
+log "verify: exit=$rc elapsed_ms=$((t1 - t0)) output_bytes=${#out}"
+
+# On failure, dump the raw host output and launch diagnostics before the
+# filtered signal lines below. A silent loader failure otherwise only shows
+# "verification did not reach DONE_OK" in the CI log.
+if ! grep -q "RESULT DONE_OK" <<<"$out"; then
+  echo "--- raw verify output (exit $rc, bytes ${#out}) ---"
+  printf '%s\n' "$out" | tail -n 400
+  echo "--- end raw verify output ---"
+  ls -l "$BIN_DIR/$BIN" "$BIN_DIR/platforms/qwindows.dll" "$BIN_DIR/wgpu_native.dll" 2>&1 || true
+  echo "exe magic: $(head -c 2 "$BIN_DIR/$BIN" 2>/dev/null | od -An -tx1 2>/dev/null || true) size=$(stat -c%s "$BIN_DIR/$BIN" 2>/dev/null || true)"
+  set +e
+  missing_imports="$(objdump -p "$BIN_DIR/$BIN" 2>/dev/null | awk '/DLL Name:/{print $3}' | while read -r d; do
+    [ -e "$BIN_DIR/$d" ] || [ -e "/c/Windows/System32/$d" ] || [ -e "/c/Windows/$d" ] || echo "$d"
+  done | tr '\n' ' ')"
+  ver_out="$(cd "$BIN_DIR" && PATH="/usr/bin:/c/Windows/System32:/c/Windows" timeout 60 ./"$BIN" --version </dev/null 2>&1)"; ver_rc=$?
+  set -e
+  echo "missing direct imports (bundle/System32/Windows): ${missing_imports:-none}"
+  echo "--version: exit=$ver_rc output=$(printf '%s' "$ver_out" | head -c 600)"
+  echo "qt/python env: $(env | grep -E '^(QT_|PYTHON|NATRON_|MSYSTEM=)' | tr '\n' ' ')"
+fi
 
 # Print the signal lines. (Use here-strings below, NOT `echo | grep -q`: under
 # `set -o pipefail`, grep -q exits early and SIGPIPEs echo -> false failure.)
