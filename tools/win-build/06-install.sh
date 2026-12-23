@@ -130,11 +130,20 @@ if [ -f "$USDH_PYZIP" ] && [ -f "$USDH_WHEEL" ]; then
     [ -f "$USDH_SRC/native/build/msvcp140.dll" ] && \
       cp "$USDH_SRC/native/build/msvcp140.dll" "$I/bin/usdhelper/"
     ok "native OpenUSD helper staged (usdhelper_native.exe)"
+  else
+    rm -f "$I/bin/usdhelper/usdhelper_native.exe"
+    warn "native OpenUSD helper not built (run tools/usdhelper/native/build-msvc.ps1) - ReadGeo USD import will be unavailable"
   fi
-  usdver="$("$I/bin/usdhelper/usdhelper_native.exe" --version 2>/dev/null || true)"
+  usdver=""
+  if [ -f "$I/bin/usdhelper/usdhelper_native.exe" ]; then
+    # usd_ms.dll resolves plugInfo at DLL-load time: both variables must be set
+    # on the environment of the helper process (not just inside it).
+    PXRPLUG="$(cygpath -m "$I/bin/usdhelper/python/Lib/site-packages/pxr/pluginfo")"
+    usdver="$(cd "$I/bin/usdhelper" && ARCH_AVOID_JIT=1 PXR_PLUGINPATH_NAME="$PXRPLUG" ./usdhelper_native.exe --version 2>/dev/null || true)"
+  fi
   if [ -n "$usdver" ]; then
     ok "OpenUSD helper staged (usd $usdver)"
-  else
+  elif [ -f "$I/bin/usdhelper/usdhelper_native.exe" ]; then
     warn "OpenUSD helper staged but pxr import failed — ReadGeo USD import will be unavailable"
   fi
 else

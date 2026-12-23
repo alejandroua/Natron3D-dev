@@ -71,9 +71,9 @@ else ok "qtpy OK"; fi
 # --- OpenUSD helper (bundled CPython 3.14 + usd-core) ---
 USDH="$I/bin/usdhelper"
 if [ -f "$USDH/usdhelper_native.exe" ]; then
-  PXRPATH="$USDH/python/Lib/site-packages/pxr/pluginfo"
+  PXRPATH="$(cygpath -m "$USDH/python/Lib/site-packages/pxr/pluginfo")"
   if [ -f "$USDH/usdhelper_native.exe" ]; then
-    nver="$(cd "$USDH" && ./usdhelper_native.exe --version 2>&1 || true)"
+    nver="$(cd "$USDH" && ARCH_AVOID_JIT=1 PXR_PLUGINPATH_NAME="$PXRPATH" ./usdhelper_native.exe --version 2>&1 || true)"
     grep -q "usdhelper_native" <<<"$nver" || die "native OpenUSD helper --version failed: $nver"
     ok "native OpenUSD helper OK ($nver)"
   fi

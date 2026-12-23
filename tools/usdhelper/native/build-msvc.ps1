@@ -70,6 +70,9 @@ if (-not $OpenUsdSrc) {
         if (Test-Path $OpenUsdSrc) { Remove-Item -Recurse -Force $OpenUsdSrc }
         git clone --depth 1 --branch $OpenUsdTag --filter=blob:none --sparse https://github.com/PixarAnimationStudios/OpenUSD.git $OpenUsdSrc
         if ($LASTEXITCODE -ne 0) { throw "OpenUSD clone failed" }
+        # The pxr tree contains very deep testenv/baseline paths (>260 chars);
+        # without long-path support git sparse-checkout aborts halfway.
+        git -C $OpenUsdSrc config core.longpaths true
         git -C $OpenUsdSrc sparse-checkout set pxr
         if ($LASTEXITCODE -ne 0) { throw "OpenUSD sparse checkout failed" }
     }
