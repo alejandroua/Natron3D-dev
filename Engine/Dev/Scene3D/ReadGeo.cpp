@@ -7050,7 +7050,6 @@ ReadGeo::adoptSharedArchivePart(const GeoArchiveResult& partArchive,
     _imp->partLabels.clear();
     _imp->builtCache.clear();
     _imp->mergedMaterialList.clear();
-    _imp->mergedMaterialAdapters.clear();
     _imp->seq = GeoSequenceInfo();
     _imp->frameCache.clear();
     _imp->visible.clear();
