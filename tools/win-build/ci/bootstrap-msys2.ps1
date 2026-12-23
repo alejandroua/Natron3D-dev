@@ -58,9 +58,11 @@ Write-Host '>> pacman -Su (stage 2: rest)'
 try { Bash 'pacman -Su --noconfirm' 2>$null } catch { Write-Host '   (ignored)' }
 Bash 'rm -f /var/lib/pacman/db.lck'
 
-# ---- 3. seed gcc/cmake/git (00-deps.sh requires gcc to pre-exist) ----
-Write-Host '>> seeding gcc/cmake/git/fmt/clang/patch (fmt: undeclared OIIO dep; clang: shiboken builtin headers; patch: CImg fetch)'
-Bash 'pacman -S --needed --noconfirm mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake git mingw-w64-x86_64-fmt mingw-w64-x86_64-clang patch'
+# ---- 3. MSYS tools (git: build phases; patch: CImg fetch) ----
+# All MINGW64 packages (gcc/cmake/clang/fmt/...) come from the pinned archive
+# repo below, not from the retired live MINGW64 repo.
+Write-Host '>> installing MSYS git + patch'
+Bash 'pacman -S --needed --noconfirm git patch'
 
 # ---- 4. local repo with archived mingw64 packages ----
 # MSYS2 is retiring the MINGW64 environment (announced 2026-03-15; by 2026-12-21 the
@@ -68,9 +70,9 @@ Bash 'pacman -S --needed --noconfirm mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake
 # known-good 2026-10 MINGW64 dependency closure from archived package files kept on
 # repo.msys2.org:
 #   - $ARCH_PKGS: the 8 pinned packages (OIIO 3.1.15, OCIO 2.5.2, ffmpeg 8.1.2, ...)
-#   - msys2-mingw64-archive-packages.txt: closure for Natron/tools/win-build/00-deps.sh
-#     as of the 2026-10-14 build host (expat/libpng/lcms2 old entries omitted so the
-#     newer versions already installed on this host are kept).
+#   - msys2-mingw64-archive-packages.txt: the complete pinned MINGW64 closure
+#     (every mingw-w64-x86_64 package installed on the known-good 2026-10 host,
+#     260 files, plus seexpr needed by 00-deps)
 $pkgDir = "$MSYS\local-archpkgs"
 New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
 if (-not (Test-Path $ARCHIVE_MANIFEST)) { throw "missing $ARCHIVE_MANIFEST" }
@@ -104,6 +106,22 @@ if ! grep -q natron-arch /etc/pacman.conf; then
     { print }
   ' /etc/pacman.conf.bak > /etc/pacman.conf
 fi
+# Live MINGW64 repos now carry newer, incompatible builds (e.g. libgcc
+# 16.2.0-8 vs the pinned closure's 16.2.0-7), so disable them: pacman must
+# resolve only against [natron-arch] (plus [msys] for core MSYS tools).
+awk '
+  /^\[/ {
+    if ($0 ~ /^\[(mingw32|mingw64|ucrt64|clang64|clangarm64)\]/) {
+      print "# disabled by natron bootstrap (pinned archive): " $0;
+      skip = 1;
+      next;
+    }
+    skip = 0;
+    print;
+    next;
+  }
+  { if (skip) print "#" $0; else print }
+' /etc/pacman.conf > /etc/pacman.conf.tmp && mv /etc/pacman.conf.tmp /etc/pacman.conf
 pacman -Sy
 '@
 $addRepoSh = $addRepoSh.Replace('__REPO_FILES__', $repoAddList)
@@ -111,7 +129,12 @@ $tmpSh = "$MSYS\var\tmp\addrepo-bootstrap.sh"
 New-Item -ItemType Directory -Force -Path "$MSYS\var\tmp" | Out-Null
 [System.IO.File]::WriteAllText($tmpSh, ($addRepoSh -replace "`r`n", "`n"))
 Bash 'bash /c/msys64/var/tmp/addrepo-bootstrap.sh'
-$archNames = $ARCH_PKGS | ForEach-Object { $_ -replace '-[0-9][^-]*-[0-9]+-any\.pkg\.tar\.zst$', '' }
+# Install the complete pinned closure (every package in [natron-arch]) so the
+# MINGW64 toolchain matches the manifest exactly; 00-deps then becomes a no-op.
+$natronList = @(& "$MSYS\usr\bin\bash.exe" -lc 'pacman -Sl natron-arch' 2>&1)
+if ($LASTEXITCODE -ne 0 -or $natronList.Count -eq 0) { throw 'cannot list [natron-arch] packages' }
+$archNames = @($natronList | ForEach-Object { ($_ -split '\s+')[1] } | Where-Object { $_ } | Sort-Object -Unique)
+Write-Host ">> installing $($archNames.Count) pinned MINGW64 packages from [natron-arch]"
 Bash ('pacman -S --needed --noconfirm ' + ($archNames -join ' '))
 
 # ---- 4b. legacy-DLL fixes (sonames MSYS2 has since dropped; see ENVIRONMENT.md fixes 5/7/8) ----
@@ -141,7 +164,8 @@ foreach ($l in $LEGACY_PKGS) {
   }
   Write-Host ">> staging legacy DLLs from $($l.pkg)"
   $pkgPosix = ToPosix $dst
-  Bash "mkdir -p /c/msys64/var/tmp/dllfix && tar -xf $pkgPosix -C /c/msys64/var/tmp/dllfix && cp /c/msys64/var/tmp/dllfix/mingw64/bin/$($l.dlls) /c/msys64/mingw64/bin/"
+  $dllSrc = @($l.dlls -split '\s+' | Where-Object { $_ } | ForEach-Object { "/c/msys64/var/tmp/dllfix/mingw64/bin/$_" }) -join ' '
+  Bash "mkdir -p /c/msys64/var/tmp/dllfix && tar -xf $pkgPosix -C /c/msys64/var/tmp/dllfix && cp $dllSrc /c/msys64/mingw64/bin/"
 }
 if (-not (Probe 'grep -q ggml_backend_load_all /c/msys64/mingw64/bin/ggml.dll')) {
   Write-Host '>> building ggml.dll stub (avfilter-11 needs ggml_backend_load_all)'

@@ -119,7 +119,7 @@ jobs:
             bash "Natron/tools/win-build/${ph}.sh" 2>&1 | tee "Natron/tools/win-build/logs/${ph}.log"
           done
           '@
-          $script = $script.Replace('__ROOT__', $rootPosix)
+          $script = $script.Replace('__ROOT__', $rootPosix) -replace "`r`n", "`n"
           & 'C:\msys64\usr\bin\bash.exe' -lc $script
           if ($LASTEXITCODE -ne 0) { throw "Natron Windows build failed (exit $LASTEXITCODE)" }
 
