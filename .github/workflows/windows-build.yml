@@ -1,0 +1,173 @@
+# Windows build of the Qt6 fork (Natron + Cycles + FastVolume + OFX plugins)
+# on a GitHub-hosted Windows runner, using the MSYS2 MINGW64 recipe from
+# tools/win-build/ and the archived MINGW64 dependency closure.
+#
+# MSYS2 retired the MINGW64 environment; the live repo no longer carries the
+# dependency closure this fork needs (OIIO 3.1.15, OCIO 2.5.2, FFmpeg 8.1.2,
+# PySide6/Qt6 6.11.2, ...). tools/win-build/ci/bootstrap-msys2.ps1 rebuilds the
+# known-good 2026-10 closure from repo.msys2.org into a local [natron-arch]
+# pacman repo, then runs the fork's phase 00. The remaining phases (01-clone
+# through 07-verify) mirror the local MSYS2 MINGW64 build.
+#
+# Manual trigger for now (Actions -> "Windows Build" -> Run workflow) until
+# the first run is green. Result: Natron-2.6-windows-x86_64.zip (the staged
+# Natron-install tree) + .sha256.
+
+name: Windows Build
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PACKAGE_NAME: Natron-2.6-windows-x86_64
+
+jobs:
+  windows:
+    name: Windows x86_64 (MSYS2 MINGW64)
+    runs-on: windows-latest
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout Natron
+        uses: actions/checkout@v4
+        with:
+          # tools/win-build expects the main repo as <workspace>/Natron with
+          # the sibling source checkouts next to it.
+          path: Natron
+          fetch-depth: 0
+
+      - name: Free disk space
+        continue-on-error: true
+        run: |
+          Get-PSDrive C | ForEach-Object { "before: used=$([math]::Round($_.Used/1GB,1))GB free=$([math]::Round($_.Free/1GB,1))GB" }
+          $paths = @(
+            'C:\hostedtoolcache',
+            'C:\ProgramData\chocolatey',
+            'C:\Program Files\dotnet',
+            'C:\Program Files\Android',
+            'C:\Program Files\Google\Chrome',
+            'C:\Program Files (x86)\Google\Chrome',
+            'C:\Program Files\Microsoft\Edge',
+            'C:\Program Files (x86)\Microsoft\Edge',
+            'C:\vcpkg'
+          )
+          foreach ($p in $paths) {
+            if (Test-Path $p) {
+              Write-Host "removing $p"
+              Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue
+            }
+          }
+          Get-PSDrive C | ForEach-Object { "after:  used=$([math]::Round($_.Used/1GB,1))GB free=$([math]::Round($_.Free/1GB,1))GB" }
+
+      - name: Set up MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+
+      - name: Restore archived MINGW64 toolchain
+        run: |
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\Natron\tools\win-build\ci\bootstrap-msys2.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "bootstrap failed ($LASTEXITCODE)" }
+
+      - name: Fetch wgpu-native v27.0.4.0
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dst = Join-Path $env:GITHUB_WORKSPACE 'wgpu'
+          New-Item -ItemType Directory -Force -Path $dst | Out-Null
+          $tmp = Join-Path $env:RUNNER_TEMP 'wgpu-native'
+          if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $zip = Join-Path $tmp 'wgpu.zip'
+          Invoke-WebRequest -UseBasicParsing -UserAgent 'natron-ci' `
+            -Uri 'https://github.com/gfx-rs/wgpu-native/releases/download/v27.0.4.0/wgpu-windows-x86_64-msvc-release.zip' `
+            -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp 'x') -Force
+          $x = Join-Path $tmp 'x'
+          Copy-Item (Join-Path $x 'include\webgpu\webgpu.h') $dst -Force
+          Copy-Item (Join-Path $x 'include\webgpu\wgpu.h') $dst -Force
+          Copy-Item (Join-Path $x 'lib\wgpu_native.dll') $dst -Force
+          $hash = (Get-FileHash (Join-Path $dst 'wgpu_native.dll') -Algorithm SHA256).Hash
+          if ($hash -ne '545F20A1A863264D09E106AB67E31C3A01787566E83FBE8A84E25E4071085DF2') {
+            throw "wgpu_native.dll hash mismatch: $hash"
+          }
+          Get-ChildItem $dst | Select-Object Name, Length
+
+      - name: Build Natron + Cycles + OFX plugins
+        env:
+          MSYSTEM: MINGW64
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rootPosix = (& 'C:\msys64\usr\bin\cygpath.exe' -u $env:GITHUB_WORKSPACE).Trim()
+          $script = @'
+          set -euo pipefail
+          cd "__ROOT__"
+          git config --global --add safe.directory '*'
+          mkdir -p Natron/tools/win-build/logs
+          for ph in 01-clone 02-patch 03-cycles 04-natron 05-plugins 06-install 07-verify; do
+            echo "==================== $ph ===================="
+            bash "Natron/tools/win-build/${ph}.sh" 2>&1 | tee "Natron/tools/win-build/logs/${ph}.log"
+          done
+          '@
+          $script = $script.Replace('__ROOT__', $rootPosix)
+          & 'C:\msys64\usr\bin\bash.exe' -lc $script
+          if ($LASTEXITCODE -ne 0) { throw "Natron Windows build failed (exit $LASTEXITCODE)" }
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-logs
+          path: Natron/tools/win-build/logs/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Package portable install
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $install = Join-Path $env:GITHUB_WORKSPACE 'Natron-install'
+          if (-not (Test-Path (Join-Path $install 'App\Natron.exe'))) {
+            throw "staged install missing: $install\App\Natron.exe"
+          }
+          $name = $env:PACKAGE_NAME
+          $zip = Join-Path $env:GITHUB_WORKSPACE "$name.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          $sevenZip = 'C:\Program Files\7-Zip\7z.exe'
+          if (-not (Test-Path $sevenZip)) {
+            $cmd = Get-Command 7z.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $sevenZip = $cmd.Source }
+          }
+          if (Test-Path $sevenZip) {
+            Push-Location $install
+            try {
+              & $sevenZip a -tzip -mx=5 $zip '*'
+              if ($LASTEXITCODE -ne 0) { throw "7z failed ($LASTEXITCODE)" }
+            } finally {
+              Pop-Location
+            }
+          } else {
+            Write-Warning '7z not found; falling back to Compress-Archive'
+            Compress-Archive -Path (Join-Path $install '*') -DestinationPath $zip -CompressionLevel Optimal
+          }
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Set-Content -Path "$zip.sha256" -Encoding ascii
+          Get-Item $zip, "$zip.sha256" | Select-Object Name, @{n='SizeMB';e={[math]::Round($_.Length/1MB,1)}}
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: Natron-2.6-windows-x86_64
+          path: |
+            Natron-2.6-windows-x86_64.zip
+            Natron-2.6-windows-x86_64.zip.sha256
+          retention-days: 14
