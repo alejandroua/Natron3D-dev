@@ -35,8 +35,8 @@ JOBS="auto"
 NATRON_JOBS=""          # leave empty to derive from JOBS (capped at 8 for moc safety)
 
 # ---- Source refs -----------------------------------------------------
-# Natron tracks the branch tip so a re-run picks up the latest RB-2.6.
-NATRON_BRANCH="RB-2.6"
+# Natron tracks the consolidated dev branch (Tip = Natron-2.7 @ alejandroua/Natron3D-USD).
+NATRON_BRANCH="Natron-2.7"
 # Dependencies are PINNED to the 2026-05-25 known-good build so the patches apply.
 # Niik-l fork branch, NOT an upstream tag: Natron's CyclesRenderer requires the
 # deep-EXR output API (deep_output_driver.h etc.) that only exists there
