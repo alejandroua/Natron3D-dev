@@ -58,7 +58,7 @@ first (`nano config.sh`; Ctrl+O saves, Ctrl+X exits).
 |---|---|
 | `00-deps.sh`    | `pacman -Syu` + install all deps (`--needed`, so a no-op if present) |
 | `01-clone.sh`   | clone Natron (branch tip) + cycles/openfx-misc/openfx-io/natron-plugins (pinned) |
-| `02-patch.sh`   | apply `patches/*.patch` (openfx) + Cycles seds (FindTBB, M_PI) |
+| `02-patch.sh`   | apply `patches/*.patch` (openfx + cycles node-type mutex) + Cycles seds (FindTBB, M_PI) |
 | `03-cycles.sh`  | configure + build Cycles (skipped if `WITH_CYCLES=0`) |
 | `04-natron.sh`  | configure (Cycles flags conditional) + build Natron |
 | `05-plugins.sh` | build openfx-misc (Misc.ofx, CImg.ofx) + openfx-io (IO.ofx) |
@@ -129,9 +129,12 @@ with `cmake .. -G "MinGW Makefiles"` (the first rebuild is then a full one).
 
 ## Patches
 
-`patches/openfx-io.patch` and `patches/openfx-misc.patch` are git diffs against the
-pinned refs (OIIO 3.x / FFmpeg 8.x fixes; empty `CMAKE_SYSTEM_PROCESSOR` fix). Cycles
-fixes are `sed`s in `02-patch.sh`, mirroring BUILDING.md.
+`patches/openfx-io.patch`, `patches/openfx-misc.patch` and `patches/openfx-arena.patch`
+are git diffs against the pinned refs (OIIO 3.x / FFmpeg 8.x fixes; empty
+`CMAKE_SYSTEM_PROCESSOR` fix; pangoft2). `patches/cycles-node-type-mutex.patch` is
+a git diff against the Cycles branch fixing a static-initialization-order bug
+(`std::mutex` locked before construction — benign on glibc, fatal on winpthreads).
+Other Cycles fixes are `sed`s in `02-patch.sh`, mirroring BUILDING.md.
 
 **If a patch ever stops applying** (you bumped a pinned ref and upstream moved the lines),
 02 fails loudly. Regenerate from a hand-fixed tree:

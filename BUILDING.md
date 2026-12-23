@@ -632,18 +632,18 @@ pacman -S --noconfirm \
 
 ### Build Cycles standalone
 
-> **IMPORTANT — use the Niik-l cycles fork, not upstream.** Natron's
+> **IMPORTANT — use the `alejandroua/cycles` fork, not upstream.** Natron's
 > `CyclesRenderer.cpp` hard-requires the deep-EXR output API
 > (`session/deep_output_driver.h`, `Film::set_use_deep_output`,
 > `Session::set_deep_output_driver`, …) which only exists on
-> `Niik-l/cycles` branch **`feature/cycles-deep`** (= v5.0.0 + the deep
-> port `787be0655` + the MinGW fixes below already committed). Cloning
-> upstream `blender/cycles` at `v5.0.0` compiles Cycles fine but the
-> Natron build then fails on the missing deep headers/symbols.
+> `alejandroua/cycles` (fork of `Niik-l/cycles`) branch **`feature/cycles-deep`**
+> (= v5.0.0 + the deep port `787be0655` + the MinGW fixes below already
+> committed). Cloning upstream `blender/cycles` at `v5.0.0` compiles Cycles
+> fine but the Natron build then fails on the missing deep headers/symbols.
 
 ```bash
 cd $NATRON_ROOT
-git clone --branch feature/cycles-deep https://github.com/Niik-l/cycles.git
+git clone --branch feature/cycles-deep https://github.com/alejandroua/cycles.git
 cd cycles
 
 # The Natron MinGW patch (patches/cycles-mingw.patch) is already a COMMIT on
@@ -971,7 +971,7 @@ jobs* replays the old commit). Inputs on both: `cycles` (default on), `fastvolum
 **Both build the same thing:** Natron, NatronRenderer and natron-python with Cycles,
 FastVolumeRender and everything under `Engine/Dev`; plus `Misc.ofx`, `CImg.ofx` and `IO.ofx`
 at the commits pinned in `tools/win-build/config.sh`, with the same `tools/win-build/patches/`.
-Cycles is the `Niik-l/cycles` `feature/cycles-deep` branch, built with the same flags as
+Cycles is the `alejandroua/cycles` `feature/cycles-deep` branch, built with the same flags as
 `03-cycles.sh`. Both mirror the `tools/win-build/` phases (Cycles → Natron → OFX plugins →
 install layout); the portable one uses the shared scripts `tools/linux/build-plugins.sh`,
 `tools/linux/package.sh` and `tools/appimage/build-appimage.sh`.
