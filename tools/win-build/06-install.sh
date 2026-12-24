@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Phase 06 — assemble a clean, relocatable install into $INSTALL_DIR.
 # Layout mirrors what Natron resolves relative to its binary:
-#   App/Natron.exe + DLLs + platforms/ ;  lib/pythonX.Y ;  Plugins/ ;  Resources/
+#   App/Natron.exe + NatronRenderer.exe + natron-python.exe + shared DLLs/Qt plugins
+#   lib/pythonX.Y ;  Plugins/ ;  Resources/
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; source "$HERE/config.sh"; source "$HERE/lib.sh"
 require_mingw
@@ -12,7 +13,11 @@ PYV="$(py_ver)"   # e.g. 3.14
 [ -f "$B/App/Natron.exe" ] || die "build output missing ($B/App/Natron.exe) — run 04-natron.sh first"
 
 log "Staging install into $I (python $PYV)"
-mkdir -p "$I/App/platforms" "$I/lib" \
+# Start from clean staging dirs so files removed by newer packaging (the old
+# duplicate Renderer/ tree, the 830-DLL sweep, stale plugins) do not linger.
+# Resources/ (OCIO configs) is kept across re-stages.
+rm -rf "$I/App" "$I/Renderer" "$I/Plugins/OFX/Natron" "$I/Plugins/PyPlugs"
+mkdir -p "$I/App/platforms" "$I/App/imageformats" "$I/App/tls" "$I/lib" \
          "$I/Plugins/OFX/Natron" "$I/Plugins/PyPlugs" "$I/Resources"
 
 # OIDN loads its CPU device module at runtime by the UN-prefixed name, but
@@ -25,52 +30,69 @@ fix_oidn() { # dir
   fi
 }
 
-# --- GUI binary + bundled DLLs + Qt platform plugin ---
-log "App: binary + DLLs"
-cp "$B/App/Natron.exe" "$I/App/"
-cp "$MINGW"/bin/*.dll "$I/App/"
-fix_oidn "$I/App"
+# RelWithDebInfo embeds the full DWARF in the exes and OFX plugins (the GUI
+# binary alone is ~1.96 GB before stripping, and the OFX plugins carry ~280 MB
+# of debug info).  The release bundle is stripped with --strip-unneeded (no
+# COFF symbols / DWARF); full-symbol binaries stay in build-qt6 for dev
+# debugging.
+stage_exe() { # src dst
+  cp "$1" "$2"
+  strip --strip-unneeded "$2"
+}
+
+# --- Binaries: GUI, headless renderer and natron-python share App/ ---
+log "App: Natron.exe + NatronRenderer.exe + natron-python.exe (shared layout)"
+stage_exe "$B/App/Natron.exe" "$I/App/Natron.exe"
+if [ "${STAGE_RENDERER:-1}" = "1" ]; then
+  [ -f "$B/Renderer/NatronRenderer.exe" ] || die "build output missing ($B/Renderer/NatronRenderer.exe)"
+  stage_exe "$B/Renderer/NatronRenderer.exe" "$I/App/NatronRenderer.exe"
+fi
+if [ -f "$B/PythonBin/natron-python.exe" ]; then
+  stage_exe "$B/PythonBin/natron-python.exe" "$I/App/natron-python.exe"
+else
+  warn "natron-python.exe not found in $B/PythonBin (launcher omitted)"
+fi
+
+# --- Qt platform / image-format / TLS plugins (shared by all App/ exes) ---
 cp "$MINGW/share/qt6/plugins/platforms/qwindows.dll" "$I/App/platforms/"
 # Qt image-format plugins: Qt has only PNG/BMP/PPM built in; JPEG, TIFF, WebP, SVG,
 # GIF, ICO... are plugins. Natron itself reads images through OpenImageIO, but
 # PySide6 scripts and PyPlugs using QImage/QPixmap had no JPEG writer in the
 # portable (user report 2026-10-04). The Linux AppImage already bundles the set.
-# Their extra DLLs (libmng-2, Qt6Svg) come with the bin/*.dll sweep above.
-mkdir -p "$I/App/imageformats"
 cp "$MINGW"/share/qt6/plugins/imageformats/*.dll "$I/App/imageformats/"
-# Qt TLS backend (qopenssl/qschannel): without it Qt network access fails with
-# "No functional TLS backend was found" and the update check crashes the GUI.
-mkdir -p "$I/App/tls"
-cp "$MINGW"/share/qt6/plugins/tls/*.dll "$I/App/tls/"
-
-# --- Headless renderer (optional) ---
-if [ "${STAGE_RENDERER:-1}" = "1" ]; then
-  log "Renderer: binary + DLLs"
-  mkdir -p "$I/Renderer/platforms"
-  cp "$B/Renderer/NatronRenderer.exe" "$I/Renderer/"
-  cp "$MINGW"/bin/*.dll "$I/Renderer/"
-  fix_oidn "$I/Renderer"
-  cp "$MINGW/share/qt6/plugins/platforms/qwindows.dll" "$I/Renderer/platforms/"
-  mkdir -p "$I/Renderer/imageformats"
-  cp "$MINGW"/share/qt6/plugins/imageformats/*.dll "$I/Renderer/imageformats/"
-  mkdir -p "$I/Renderer/tls"
-  cp "$MINGW"/share/qt6/plugins/tls/*.dll "$I/Renderer/tls/"
+# Qt TLS backend: without it Qt network access fails with "No functional TLS
+# backend was found" and the update check crashes the GUI.
+if ls "$MINGW"/share/qt6/plugins/tls/*.dll >/dev/null 2>&1; then
+  cp "$MINGW"/share/qt6/plugins/tls/*.dll "$I/App/tls/"
+else
+  warn "Qt TLS plugins not found in $MINGW/share/qt6/plugins/tls"
 fi
 
 # FastVolumeRender runtime: wgpu-native isn't an MSYS2 package, so the DLL
 # must come from the build's wgpu dir (only present when the node was built).
 if [ -f "$NATRON_ROOT/wgpu/wgpu_native.dll" ]; then
   cp "$NATRON_ROOT/wgpu/wgpu_native.dll" "$I/App/"
-  if [ "${STAGE_RENDERER:-1}" = "1" ]; then
-    cp "$NATRON_ROOT/wgpu/wgpu_native.dll" "$I/Renderer/"
-  fi
   ok "staged wgpu_native.dll (FastVolumeRender)"
+fi
+
+# Cycles GPU kernels (WITH_CUDA=1): Cycles loads them from lib/ next to the exe.
+KDIR="$NATRON_ROOT/cycles/build/src/kernel"
+if [ "${WITH_CUDA:-0}" = "1" ] && ls "$KDIR"/kernel_*.zst >/dev/null 2>&1; then
+  mkdir -p "$I/App/lib"
+  cp "$KDIR"/kernel_*.zst "$I/App/lib/"
+  ok "staged $(ls "$KDIR"/kernel_*.zst | wc -l) Cycles GPU kernels (App/lib)"
 fi
 
 # --- Python standard library (+ PySide6, qtpy live in its site-packages) ---
 log "Python stdlib (lib/python$PYV)"
-rm -rf "$I/lib/python$PYV"
 cp -r "$MINGW/lib/python$PYV" "$I/lib/python$PYV"
+# Drop test/dev-only payload from the stdlib copy: the 148 MB test suite,
+# 15 MB bytecode cache, IDLE/turtle demos, ensurepip/venv and pydoc data.
+# Runtime stdlib + site-packages/dist-packages stay untouched.
+rm -rf "$I/lib/python$PYV/test" "$I/lib/python$PYV/idlelib" \
+       "$I/lib/python$PYV/turtledemo" "$I/lib/python$PYV/ensurepip" \
+       "$I/lib/python$PYV/venv" "$I/lib/python$PYV/pydoc_data"
+find "$I/lib/python$PYV" -type d -name __pycache__ -prune -exec rm -rf {} +
 
 # --- OFX plugins into .ofx.bundle/Contents/Win64 ---
 log "OFX plugins (Misc, CImg, IO, Arena)"
@@ -83,7 +105,7 @@ install_ofx CImg "$NATRON_ROOT/openfx-misc/build/CImg.ofx"
 install_ofx IO   "$NATRON_ROOT/openfx-io/build/IO.ofx"
 install_ofx Arena "$NATRON_ROOT/openfx-arena/build/Arena.ofx"
 # Arena needs ImageMagick's config files (delegates, colors, policy) at runtime;
-# the DLLs come with the DLL sweep above; MSYS2 ImageMagick resolves <dll dir>/../etc.
+# MSYS2 ImageMagick resolves <dll dir>/../etc.
 if [ -d "$MINGW/etc/ImageMagick-7" ]; then
   mkdir -p "$I/etc"
   cp -r "$MINGW/etc/ImageMagick-7" "$I/etc/"
@@ -91,11 +113,39 @@ fi
 
 # --- PyPlugs: built-ins (from the build's POST_BUILD) + community pack ---
 log "PyPlugs (built-in + community)"
-[ -d "$B/Plugins/PyPlugs" ] && cp -r "$B/Plugins/PyPlugs/." "$I/Plugins/PyPlugs/" || warn "no built-in PyPlugs found in build tree"
+if [ -d "$B/Plugins/PyPlugs" ]; then
+  cp -r "$B/Plugins/PyPlugs/." "$I/Plugins/PyPlugs/"
+else
+  warn "no built-in PyPlugs found in build tree"
+fi
 cp -r "$NATRON_ROOT/natron-plugins/." "$I/Plugins/PyPlugs/"
 # Drop the upstream .git metadata — it shouldn't ship in a deployable
 # bundle (and adds ~100 MB of dead weight).
 rm -rf "$I/Plugins/PyPlugs/.git"
+
+# --- Licences: Natron's GPL + the vendored MIT libraries ReadGeo links (cgltf, ufbx) ---
+# MIT requires the licence text to accompany binary distributions.
+log "Licenses"
+mkdir -p "$I/Licenses"
+cp "$NATRON_ROOT/Natron/LICENSE.txt" "$I/Licenses/Natron-LICENSE.txt"
+cp "$NATRON_ROOT/Natron/libs/cgltf/LICENSE" "$I/Licenses/cgltf-LICENSE.txt"
+cp "$NATRON_ROOT/Natron/libs/ufbx/LICENSE" "$I/Licenses/ufbx-LICENSE.txt"
+
+# --- Runtime DLL closure (only what App/, OFX and Python actually load) ---
+log "Runtime DLL closure"
+"$MINGW/bin/python3.exe" "$HERE/copy-runtime-dlls.py" "$MINGW/bin" "$I/App" "$I"
+fix_oidn "$I/App"
+for f in libOpenImageDenoise_device_cpu.dll OpenImageDenoise_device_cpu.dll Codec_STBI.dll; do
+  [ -f "$I/App/$f" ] || die "runtime DLL closure missed App/$f"
+done
+
+# --- Strip remaining PE binaries (DLLs, OFX, Python extension modules) ---
+log "Stripping staged PE binaries"
+find "$I/App" "$I/Plugins/OFX" -type f \( -name '*.exe' -o -name '*.dll' -o -name '*.ofx' \) -print0 \
+  | xargs -0 -r -n 32 strip --strip-unneeded
+find "$I/lib/python$PYV" -type f \( -name '*.pyd' -o -name '*.dll' \) -print0 \
+  | xargs -0 -r -n 32 strip --strip-unneeded
+ok "staged PE binaries stripped"
 
 # --- OpenColorIO configs: reuse local copy if present, else download (non-fatal) ---
 if [ -d "$I/Resources/OpenColorIO-Configs" ]; then
@@ -113,4 +163,4 @@ else
   fi
 fi
 
-ok "Phase 06 (install) complete — staged at $I"
+ok "Phase 06 (install) complete — staged at $I ($(ls "$I/App"/*.dll | wc -l) shared App DLLs, App size $(du -sh "$I/App" | cut -f1))"

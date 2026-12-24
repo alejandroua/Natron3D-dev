@@ -6,15 +6,44 @@ require_mingw
 I="$INSTALL_DIR"
 SCRIPT="$HERE/verify_natron.py"
 [ -f "$SCRIPT" ] || die "verify_natron.py not found next to the scripts"
+export NATRON_PYPLUGS_DIR="$I/Plugins/PyPlugs"   # verify_natron.py checks every PyPlug's node IDs exist
 
 # Prefer the headless renderer; fall back to the GUI binary in interpreter mode.
-if [ -f "$I/Renderer/NatronRenderer.exe" ]; then BIN_DIR="$I/Renderer"; BIN="NatronRenderer.exe"
+if [ -f "$I/App/NatronRenderer.exe" ]; then BIN_DIR="$I/App"; BIN="NatronRenderer.exe"
+elif [ -f "$I/Renderer/NatronRenderer.exe" ]; then BIN_DIR="$I/Renderer"; BIN="NatronRenderer.exe"
 elif [ -f "$I/App/Natron.exe" ];            then BIN_DIR="$I/App";      BIN="Natron.exe"
 else die "no staged binary found in $I (run 06-install.sh first)"; fi
 
 log "Verifying $BIN_DIR/$BIN with a CLEAN PATH (proves standalone — DLLs must come from the bundle)"
+VERIFY_TIMEOUT="${VERIFY_TIMEOUT:-300}"
+t0="$(date +%s%3N)"
+set +e
 out="$(cd "$BIN_DIR" && PATH="/usr/bin:/c/Windows/System32:/c/Windows" \
-      timeout 300 ./"$BIN" -t "$SCRIPT" </dev/null 2>&1 || true)"
+      timeout "$VERIFY_TIMEOUT" ./"$BIN" -t "$SCRIPT" </dev/null 2>&1)"
+rc=$?
+set -e
+t1="$(date +%s%3N)"
+log "verify: exit=$rc elapsed_ms=$((t1 - t0)) output_bytes=${#out}"
+
+# On failure, dump the raw host output and launch diagnostics before the
+# filtered signal lines below. A silent loader failure otherwise only shows
+# "verification did not reach DONE_OK" in the CI log.
+if ! grep -q "RESULT DONE_OK" <<<"$out"; then
+  echo "--- raw verify output (exit $rc, bytes ${#out}) ---"
+  printf '%s\n' "$out" | tail -n 400
+  echo "--- end raw verify output ---"
+  ls -l "$BIN_DIR/$BIN" "$BIN_DIR/platforms/qwindows.dll" "$BIN_DIR/wgpu_native.dll" 2>&1 || true
+  echo "exe magic: $(head -c 2 "$BIN_DIR/$BIN" 2>/dev/null | od -An -tx1 2>/dev/null || true) size=$(stat -c%s "$BIN_DIR/$BIN" 2>/dev/null || true)"
+  set +e
+  missing_imports="$(objdump -p "$BIN_DIR/$BIN" 2>/dev/null | awk '/DLL Name:/{print $3}' | while read -r d; do
+    [ -e "$BIN_DIR/$d" ] || [ -e "/c/Windows/System32/$d" ] || [ -e "/c/Windows/$d" ] || echo "$d"
+  done | tr '\n' ' ')"
+  ver_out="$(cd "$BIN_DIR" && PATH="/usr/bin:/c/Windows/System32:/c/Windows" timeout 60 ./"$BIN" --version </dev/null 2>&1)"; ver_rc=$?
+  set -e
+  echo "missing direct imports (bundle/System32/Windows): ${missing_imports:-none}"
+  echo "--version: exit=$ver_rc output=$(printf '%s' "$ver_out" | head -c 600)"
+  echo "qt/python env: $(env | grep -E '^(QT_|PYTHON|NATRON_|MSYSTEM=)' | tr '\n' ' ')"
+fi
 
 # Print the signal lines. (Use here-strings below, NOT `echo | grep -q`: under
 # `set -o pipefail`, grep -q exits early and SIGPIPEs echo -> false failure.)
@@ -27,10 +56,31 @@ if grep -q "fr.inria.built-in.CyclesRender" <<<"$out"; then ok "Cycles node pres
 elif [ "${WITH_CYCLES:-1}" = "1" ]; then die "CyclesRender node missing (WITH_CYCLES=1)"
 else ok "Cycles intentionally absent (WITH_CYCLES=0)"; fi
 
-grep -q "WriteOIIO" <<<"$out" || die "openfx-io (WriteOIIO) not loaded"
+# All the per-plugin checks below grep the RESULT CHECK lines (2026-10-29) —
+# the raw host log no longer prints per-plugin registration lines, which
+# killed the old raw-stream greps (WriteOIIO sorts 6th in the capped CHECK
+# write list, so the old check false-negatived on a healthy install).
+grep -q "fr.inria.openfx.WriteOIIO" <<<"$out" || die "openfx-io (WriteOIIO) not loaded"
 grep -q "eu.cimg."  <<<"$out" || die "CImg.ofx not loaded"
 grep -q "net.fxarena.openfx.ReadSVG" <<<"$out" || die "Arena.ofx not loaded (ReadSVG missing)"
-ok "OFX plugins loaded (openfx-io + CImg + Arena)"
+# SeExpr/SeExprSimple/SeNoise/SeGrain are built into IO.ofx only when openfx-io finds the
+# SeExpr 2.11 library (MSYS2 package mingw-w64-x86_64-seexpr); 35 bundled PyPlugs need them.
+grep -q "fr.inria.openfx.SeExprSimple" <<<"$out" || die "IO.ofx was built without SeExpr (SeExprSimple missing): is mingw-w64-x86_64-seexpr installed?"
+grep -q "net.sf.openfx.SeNoise" <<<"$out" || die "IO.ofx was built without SeNoise"
+grep -q "com.nikkit.openfx.SoftThreshold" <<<"$out" || die "NikKit.ofx not loaded (SoftThreshold missing)"
+for id in gridwrap uvgen sharpenz timewarp zdefocusz; do
+  grep -q "net.ofxlab.$id" <<<"$out" || die "OFX Lab plugin not loaded (net.ofxlab.$id missing)"
+done
+ok "OFX plugins loaded (openfx-io + CImg + Arena + SeExpr nodes + NikKit)"
+
+# PyPlug dependencies: every node ID the bundled PyPlugs create must exist. Known exception:
+# OpenFX.Yo.ResolveMath is a third-party plugin upstream does not bundle either (2 PyPlugs).
+missing_deps="$(grep "RESULT PYPLUG_MISSING" <<<"$out" | grep -v "OpenFX.Yo.ResolveMath" || true)"
+if [ -n "$missing_deps" ]; then
+  echo "$missing_deps"
+  die "bundled PyPlugs reference plugins this install does not have (see above)"
+fi
+ok "PyPlug dependencies satisfied ($(grep -o 'RESULT PYPLUG_DEPS checked=[0-9]*' <<<"$out" | cut -d= -f2) node IDs)"
 
 # Qt image-format plugins (imageformats/qjpeg.dll etc.): jpg, tif, webp must be writable.
 fmts="$(grep "RESULT QT_IMAGE_WRITE_FORMATS:" <<<"$out" || true)"
@@ -39,6 +89,6 @@ for f in jpg tiff webp; do
 done
 ok "Qt image-format plugins present (jpg, tiff, webp)"
 
-if grep -qi "Failed to import qtpy" <<<"$out"; then warn "qtpy import warning present (check DLL bundling in App/ and Renderer/)"
+if grep -qi "Failed to import qtpy" <<<"$out"; then warn "qtpy import warning present (check DLL bundling in App/)"
 else ok "qtpy OK"; fi
 ok "Phase 07 (verify) complete — install at $I is good"
