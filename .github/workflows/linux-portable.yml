@@ -55,9 +55,11 @@ env:
   CYCLES_REF: feature/cycles-deep
   WGPU_VERSION: v27.0.4.0
   WGPU_SHA256: 271481ef76fbf3ea09631a6079e9493636ecf813cd9c92306c44a1a452991ba1
-  # Public file names: Natron-2.6-linux-x86_64.AppImage / .tar.gz / -debug-symbols.tar.gz
-  # (built on Rocky 8 for glibc 2.28, but that is an implementation detail); a
-  # non-default build type is appended so a Debug build cannot be mistaken for it.
+  # Release files: Natron-2.6-linux-x86_64.AppImage / .tar.gz and their .sha256
+  # files (built on Rocky 8 for glibc 2.28, but that is an implementation
+  # detail). -debug-symbols.tar.gz and the AppImage .glibc.txt are internal
+  # artifacts for appimage-test, not release assets. A non-default build type
+  # is appended so a Debug build cannot be mistaken for it.
   NAME: 2.6-linux-x86_64${{ inputs.build_type != 'RelWithDebInfo' && format('-{0}', inputs.build_type) || '' }}
 
 jobs:
@@ -570,6 +572,18 @@ jobs:
           '
           echo "Minimum glibc: $(cat appimage/*.glibc.txt)" >> "$GITHUB_STEP_SUMMARY"
 
+      # One checksum file per release asset (sha256sum format), like the
+      # Windows zip and the macOS DMG.
+      - name: Write SHA-256 checksums
+        run: |
+          docker exec -e NAME natron-build bash -eo pipefail -c '
+            cd /w
+            sha256sum "Natron-$NAME.tar.gz" > "Natron-$NAME.tar.gz.sha256"
+            cd appimage
+            sha256sum "Natron-$NAME.AppImage" > "Natron-$NAME.AppImage.sha256"
+            cat "../Natron-$NAME.tar.gz.sha256" "Natron-$NAME.AppImage.sha256"
+          '
+
       # Files written in the container are root-owned; hand them back to the
       # runner user so the cache and upload steps can read them.
       - name: Fix workspace ownership
@@ -643,7 +657,9 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: Natron-${{ env.NAME }}
-          path: Natron-${{ env.NAME }}.tar.gz
+          path: |
+            Natron-${{ env.NAME }}.tar.gz
+            Natron-${{ env.NAME }}.tar.gz.sha256
           retention-days: 14
 
       - name: Upload debug symbols
@@ -657,7 +673,10 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: Natron-${{ env.NAME }}-AppImage
-          path: appimage/
+          path: |
+            appimage/Natron-${{ env.NAME }}.AppImage
+            appimage/Natron-${{ env.NAME }}.AppImage.sha256
+            appimage/Natron-${{ env.NAME }}.AppImage.glibc.txt
           retention-days: 14
 
       - name: Stop the build container
