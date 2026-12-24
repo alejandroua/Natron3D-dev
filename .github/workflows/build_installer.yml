@@ -18,14 +18,15 @@ jobs:
 
     steps:
       - name: Checkout branch
-        uses: actions/checkout@v4.1.1
+        uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
 
       - name: Install Windows system packages
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@v2.35.0
         with:
           msystem: mingw64
+          suppress-deprecation-warnings: msystem-mingw64
           update: true
           install: git mingw-w64-x86_64-wget unzip diffutils
 
@@ -77,19 +78,19 @@ jobs:
           pacman -Rs --noconfirm mingw-w64-x86_64-natron-build-deps-qt5
 
       - name: Upload installer
-        uses: actions/upload-artifact@v4.3.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name:  ${{ steps.build.outputs.INSTALLER_NAME }}
           path:  ${{ steps.build.outputs.INSTALLER_DIR }}
 
       - name: Upload test results
-        uses: actions/upload-artifact@v4.3.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name:  ${{ steps.build.outputs.TEST_RESULTS_NAME }}
           path:  ${{ steps.build.outputs.TEST_RESULTS_FILE }}
 
       - name: Upload test failures
-        uses: actions/upload-artifact@v4.3.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name:  ${{ steps.build.outputs.TEST_FAILURES_NAME }}
           path:  ${{ steps.build.outputs.TEST_FAILURES_DIR }}
@@ -121,14 +122,15 @@ jobs:
 
     steps:
       - name: Checkout branch
-        uses: actions/checkout@v4.1.1
+        uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
 
       - name: Install Windows system packages
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@v2.35.0
         with:
           msystem: mingw64
+          suppress-deprecation-warnings: msystem-mingw64
           update: true
           install: git mingw-w64-x86_64-wget unzip
 
@@ -181,13 +183,13 @@ jobs:
           pacman -Rs --noconfirm mingw-w64-x86_64-natron-build-deps-qt5
 
       - name: Upload installer
-        uses: actions/upload-artifact@v4.3.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name:  ${{ steps.build.outputs.INSTALLER_NAME }}
           path:  ${{ steps.build.outputs.INSTALLER_DIR }}
 
       - name: Upload symbols
-        uses: actions/upload-artifact@v4.3.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name:  ${{ steps.build.outputs.SYMBOLS_NAME }}
           path:  ${{ steps.build.outputs.SYMBOLS_DIR }}

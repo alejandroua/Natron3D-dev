@@ -87,6 +87,10 @@ jobs:
             make curl patch unzip binutils LibRaw-devel \
             libavcodec-free-devel libavformat-free-devel libavutil-free-devel \
             libswscale-free-devel libswresample-free-devel
+          # The base image ships zstd 1.5.7, while libzstd-devel pulls
+          # libzstd 1.6.0 from updates. tar's zstdmt fails cache saves with
+          # a library-version mismatch unless zstd is upgraded too.
+          dnf upgrade -y zstd
 
       # NanoVDB is header-only and part of the OpenVDB source tree. Fedora's
       # openvdb-devel doesn't ship it (MSYS2's does), so fetch the headers of
@@ -133,7 +137,7 @@ jobs:
           exit 0
 
       - name: Checkout Natron
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           path: natron
           submodules: recursive
@@ -152,7 +156,7 @@ jobs:
           echo "io=$io" >> "$GITHUB_OUTPUT"
 
       - name: Checkout openfx-misc
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: NatronGitHub/openfx-misc
           ref: ${{ steps.refs.outputs.misc }}
@@ -160,7 +164,7 @@ jobs:
           submodules: recursive
 
       - name: Checkout openfx-io
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: NatronGitHub/openfx-io
           ref: ${{ steps.refs.outputs.io }}
@@ -169,14 +173,14 @@ jobs:
 
       # Community PyPlugs (content only; the Windows build also tracks tip).
       - name: Checkout natron-plugins
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: NatronGitHub/natron-plugins
           path: natron-plugins
 
       - name: Checkout Cycles fork
         if: inputs.cycles
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: ${{ env.CYCLES_REPO }}
           ref: ${{ env.CYCLES_REF }}
@@ -192,13 +196,13 @@ jobs:
       - name: Restore Cycles build
         if: inputs.cycles
         id: cycles-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: cycles/build
           key: cycles-f${{ env.FEDORA }}-${{ steps.cycles-key.outputs.sha }}-${{ inputs.build_type }}
 
       - name: Restore ccache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6.1.0
         with:
           path: .ccache
           key: ccache-f${{ env.FEDORA }}-${{ inputs.build_type }}-${{ github.sha }}
@@ -339,7 +343,7 @@ jobs:
 
       - name: Save ccache
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6.1.0
         with:
           path: .ccache
           key: ccache-f${{ env.FEDORA }}-${{ inputs.build_type }}-${{ github.sha }}
@@ -381,7 +385,7 @@ jobs:
 
       - name: Upload logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: logs-fedora${{ env.FEDORA }}-${{ inputs.build_type }}
           path: |
@@ -430,14 +434,14 @@ jobs:
           ls -la "$R"/Natron-*.tar.gz
 
       - name: Upload build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: Natron-fedora${{ env.FEDORA }}-${{ inputs.build_type }}
           path: Natron-fedora${{ env.FEDORA }}-${{ inputs.build_type }}.tar.gz
           retention-days: 14
 
       - name: Upload debug symbols
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: Natron-fedora${{ env.FEDORA }}-${{ inputs.build_type }}-debug-symbols
           path: Natron-fedora${{ env.FEDORA }}-${{ inputs.build_type }}-debug-symbols.tar.gz

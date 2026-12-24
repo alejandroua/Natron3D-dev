@@ -27,13 +27,14 @@ jobs:
         shell: msys2 {0}
     steps:
       - name: Checkout branch
-        uses: actions/checkout@v4.1.1
+        uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
       - name: Setup MinGW environment
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@v2.35.0
         with:
           msystem: mingw64
+          suppress-deprecation-warnings: msystem-mingw64
           update: true
           install: git base-devel
       - name: Install Inno Setup
@@ -44,7 +45,7 @@ jobs:
           pacman -Sl mingw64 msys > mingw-package-version-list.txt
       - name: Restore natron repo directory from cache
         id: restore-natron-repo-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6.1.0
         with:
           path: natron_repo
           key: ${{ env.cache-name }}-${{ hashFiles('mingw-package-version-list.txt', 'tools/MINGW-packages/**/PKGBUILD') }}
@@ -59,14 +60,14 @@ jobs:
           echo "REPO_VERSION=${REPO_VERSION}" >> "$GITHUB_OUTPUT"
       - name: Save natron repo directory to cache
         id: save-natron-repo-cache
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6.1.0
         # save even if build fails.
         if: always()
         with:
           path: natron_repo
           key: ${{ env.cache-name }}-${{ hashFiles('mingw-package-version-list.txt', 'tools/MINGW-packages/**/PKGBUILD') }}
       - name: Upload natron_package_repo artifacts
-        uses: actions/upload-artifact@v4.3.1
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: natron_package_repo-${{ steps.build-package-repo.outputs.REPO_VERSION }}
           path: natron_repo

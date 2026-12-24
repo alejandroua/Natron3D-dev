@@ -82,7 +82,7 @@ jobs:
           df -h /
 
       - name: Checkout Natron
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           path: natron
           submodules: recursive
@@ -105,7 +105,7 @@ jobs:
           echo "ofxup=$ofxup" >> "$GITHUB_OUTPUT"
 
       - name: Checkout openfx-misc
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: NatronGitHub/openfx-misc
           ref: ${{ steps.refs.outputs.misc }}
@@ -113,7 +113,7 @@ jobs:
           submodules: recursive
 
       - name: Checkout openfx-io
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: NatronGitHub/openfx-io
           ref: ${{ steps.refs.outputs.io }}
@@ -121,7 +121,7 @@ jobs:
           submodules: recursive
 
       - name: Checkout openfx-arena
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: NatronGitHub/openfx-arena
           ref: ${{ steps.refs.outputs.arena }}
@@ -129,7 +129,7 @@ jobs:
           submodules: recursive
 
       - name: Checkout nik-kit-natron
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: Niik-l/nik-kit-natron
           ref: ${{ steps.refs.outputs.nikkit }}
@@ -138,21 +138,21 @@ jobs:
 
       # Upstream OpenFX Support library, for the OFX Lab plugins in natron/ofxlab.
       - name: Checkout openfx (upstream)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: AcademySoftwareFoundation/openfx
           ref: ${{ steps.refs.outputs.ofxup }}
           path: openfx-upstream
 
       - name: Checkout natron-plugins
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: NatronGitHub/natron-plugins
           path: natron-plugins
 
       - name: Checkout Cycles fork
         if: inputs.cycles
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: ${{ env.CYCLES_REPO }}
           ref: ${{ env.CYCLES_REF }}
@@ -166,13 +166,13 @@ jobs:
       - name: Restore Cycles build
         if: inputs.cycles
         id: cycles-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: cycles/build
           key: portable-cycles-${{ env.ASWF_TAG }}-${{ steps.cycles-key.outputs.sha }}-${{ inputs.build_type }}
 
       - name: Restore ccache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6.1.0
         with:
           path: .ccache
           key: portable-ccache-${{ env.ASWF_TAG }}-${{ inputs.build_type }}-${{ github.sha }}
@@ -182,7 +182,7 @@ jobs:
       # staged under extra-deps/, cached per image tag + versions.
       - name: Restore extra deps
         id: deps-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6.1.0
         with:
           path: extra-deps
           key: portable-deps-${{ env.ASWF_TAG }}-${{ env.DEPS_KEY }}
@@ -588,14 +588,14 @@ jobs:
 
       - name: Save extra deps
         if: always() && steps.deps-cache.outputs.cache-hit != 'true' && steps.deps-check.outputs.complete == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6.1.0
         with:
           path: extra-deps
           key: portable-deps-${{ env.ASWF_TAG }}-${{ env.DEPS_KEY }}
 
       - name: Save ccache
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6.1.0
         with:
           path: .ccache
           key: portable-ccache-${{ env.ASWF_TAG }}-${{ inputs.build_type }}-${{ github.sha }}
@@ -628,7 +628,7 @@ jobs:
 
       - name: Upload logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: logs-${{ env.NAME }}
           path: |
@@ -640,21 +640,21 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: Natron-${{ env.NAME }}
           path: Natron-${{ env.NAME }}.tar.gz
           retention-days: 14
 
       - name: Upload debug symbols
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: Natron-${{ env.NAME }}-debug-symbols
           path: Natron-${{ env.NAME }}-debug-symbols.tar.gz
           retention-days: 7
 
       - name: Upload AppImage
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: Natron-${{ env.NAME }}-AppImage
           path: appimage/
@@ -694,20 +694,20 @@ jobs:
         shell: bash -eo pipefail {0}
     steps:
       - name: Checkout test tools
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           path: natron
           sparse-checkout: tools/linux
           sparse-checkout-cone-mode: false
 
       - name: Download AppImage
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: Natron-${{ env.NAME }}-AppImage
           path: t
 
       - name: Download debug symbols
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: Natron-${{ env.NAME }}-debug-symbols
           path: t
@@ -735,7 +735,7 @@ jobs:
 
       - name: Upload screenshot + logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: appimage-test-${{ matrix.label }}
           path: t/out/
