@@ -38,7 +38,7 @@ This does everything: installs dependencies, clones the helper repos next to Nat
 patches, builds Cycles + Natron + plugins, and stages a ready-to-run install. Time:
 **~30 min on a fast multi-core machine with dependencies already installed; 1–2 hours on a
 cold setup** (first-time `pacman` downloads of Qt6/Boost/etc. on slower hardware). A clean run
-leaves **~14 GB on the build drive** (the install you keep is **~6 GB**; the rest is the
+leaves **~14 GB on the build drive** (the install you keep is **~1.7 GB**; the rest is the
 build tree + sources, deletable afterward — see "Cleanup" below). `WITH_CYCLES=0` is well
 under half that. When it finishes it prints:
 
@@ -62,8 +62,8 @@ first (`nano config.sh`; Ctrl+O saves, Ctrl+X exits).
 | `03-cycles.sh`  | configure + build Cycles (skipped if `WITH_CYCLES=0`) |
 | `04-natron.sh`  | configure (Cycles flags conditional) + build Natron |
 | `05-plugins.sh` | build openfx-misc (Misc.ofx, CImg.ofx) + openfx-io (IO.ofx) |
-| `06-install.sh` | stage a clean `$INSTALL_DIR`: exes + bundled DLLs + Python + plugins + PyPlugs + OCIO |
-| `07-verify.sh`  | launch the staged binary headless with a clean PATH; assert version + plugins + Cycles |
+| `06-install.sh` | stage a clean `$INSTALL_DIR`: stripped shared `App/` (Natron.exe + NatronRenderer.exe + natron-python.exe + needed DLL closure) + Python + plugins + PyPlugs + OCIO |
+| `07-verify.sh`  | launch the staged App/NatronRenderer.exe headless with a clean PATH; assert version + plugins + Cycles |
 | `08-cleanup.sh` | **optional, destructive, NOT run by build-all** — after a verified install, delete the source/build trees (`Natron/ cycles/ openfx-misc/ openfx-io/ natron-plugins/`, ~10 GB); `Natron-install/` is self-contained. Prompts unless `--yes` |
 
 `build-all.sh` runs 00→07, tee-ing each phase to `logs/<phase>.log`, and stops loudly on failure.
@@ -83,11 +83,11 @@ delete it and re-stage when you next want a clean bundle.
 
 ## Cleanup — reclaim disk after a successful build
 
-After a clean script run the drive holds ~14 GB. Only `Natron-install/` (~6 GB) is needed to
+After a clean script run the drive holds ~14 GB. Only `Natron-install/` (~1.7 GB) is needed to
 *run* Natron — phase 07 proves it's self-contained.
 
 **If you only want to run Natron and won't touch the code** — delete everything except
-`Natron-install/` (reclaims ~8 GB):
+`Natron-install/` (reclaims ~12 GB):
 
 ```bash
 rm -rf Natron/build-qt6 cycles openfx-misc openfx-io natron-plugins
@@ -104,9 +104,11 @@ scratch). After rebuilding, re-run `06-install.sh` to re-stage the new exes into
 with `cmake .. -G "MinGW Makefiles"` (the first rebuild is then a full one).
 
 > **Why the duplicate?** `06-install.sh` *copies* `Natron.exe` / `NatronRenderer.exe` from
-> `build-qt6/` into `Natron-install/` and stages DLLs + Python + plugins around them — that's
-> the relocatable bundle. The duplicate (~2 GB) is the cost of having a shippable copy
-> separate from the dev build tree.
+> `build-qt6/` into `Natron-install/App/`, strips them (`--strip-unneeded`), and stages only
+> the DLL closure + Python + plugins they need around them — that's the relocatable bundle.
+> `NatronRenderer.exe` and `natron-python.exe` live next to `Natron.exe`, sharing one DLL and
+> plugin set instead of duplicating the whole closure. The full-symbol build tree stays
+> available for dev debugging.
 
 ## config.sh knobs
 
@@ -118,12 +120,12 @@ with `cmake .. -G "MinGW Makefiles"` (the first rebuild is then a full one).
   with a warning. Needs, on the build machine only: the CUDA Toolkit 13.x (`CUDA_DIR`) and Visual
   Studio 2022's C++ tools (`VCVARS`; nvcc compiles the GPU kernels with cl.exe, everything else stays
   MinGW). `CUDA_ARCHS` picks the card generations (default GTX 16 / RTX 20, RTX 30, 40, 50, plus PTX
-  for newer cards); ~20 min more Cycles build, ~35 MB of kernels staged in `App/lib/` and
-  `Renderer/lib/`. Users need only an NVIDIA driver **580 or newer**; the PTX fallback (cards newer
+  for newer cards); ~20 min more Cycles build, ~35 MB of kernels staged in `App/lib/`.
+  Users need only an NVIDIA driver **580 or newer**; the PTX fallback (cards newer
   than the list) needs a driver at least as new as the toolkit. CUDA 13 can't build GTX 900 / 1000
   kernels: those cards stay on the CPU. LensDefocus / DeepDefocus Device = GPU needs none of this
   (wgpu, staged with FastVolumeRender's `wgpu_native.dll`).
-- `STAGE_RENDERER` — `1` also stage standalone `NatronRenderer.exe`
+- `STAGE_RENDERER` — `1` also stage standalone `NatronRenderer.exe` into `App/` (shared DLLs)
 - `JOBS` / `NATRON_JOBS` — parallelism (`auto`=nproc; Natron capped at 8 for moc safety)
 - Pinned dep refs (`CYCLES_REF`, `OPENFX_*_REF`) — keep the patches applying
 
@@ -153,8 +155,9 @@ git -C $NATRON_ROOT/openfx-io diff > tools/win-build/patches/openfx-io.patch
   `libopenjph-0.28.dll` while `openjph` is still 0.27 → `NatronRenderer.exe` exits 127 at
   runtime). If you hit a missing transitive DLL, `pacman -S <pkg>` it and re-run
   `06-install.sh` to re-bundle. See `BUILDING.md` §2.
-- Cycles statically links into Natron, so the exes are large (debug info); the install
-  folder is ~6 GB with Cycles, far less without (the build tree is ~9 GB on top of that).
+- Cycles statically links into Natron, so the unstripped build-tree exes are large (~2 GB
+  each with DWARF); `06-install.sh` strips the staged bundle (App/ ~550 MB including the
+  ~245-DLL runtime closure; full install ~1.7 GB including the 938 MB OCIO configs).
 
 ## GitHub Actions
 
@@ -165,8 +168,9 @@ The `RB-2.6` branch builds Windows and Linux binaries on GitHub-hosted runners:
   phases `01-clone` through `07-verify`, and uploads
   `Natron-2.6-windows-x86_64.zip` (+ `.sha256`) plus `windows-logs`.
 - **Linux Portable** (`.github/workflows/linux-portable.yml`, manual trigger): ASWF
-  Rocky 8 image, builds the portable `Natron-2.6-linux-x86_64.AppImage`, tar.gz and
-  debug symbols, then runs the AppImage smoke tests across the distro matrix.
+  Rocky 8 image, builds the portable `Natron-2.6-linux-x86_64.AppImage` (plus internal
+  tarball/debug-symbol build artifacts), then runs the AppImage smoke tests across the
+  distro matrix. Releases publish only the AppImage + `.sha256`.
 - **Linux Build** (`.github/workflows/linux-build.yml`, manual trigger): Fedora 44
   build producing `Natron-fedora44-<build-type>.tar.gz` for CI validation.
 - The older inherited workflows (`Tests`, `Build Installer`, `Build pacman repo`,
