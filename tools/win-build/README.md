@@ -177,6 +177,16 @@ The `RB-2.6` branch builds Windows and Linux binaries on GitHub-hosted runners:
   `GPU Test Image`) are upstream Qt5/pacman workflows, not used by this fork's
   RB-2.6 builds.
 
+### Cross-platform parity gate
+
+The release contract is `PARITY.md` (target versions, exceptions, checklist); the
+manifest collector/comparator and headless smoke render live in `tools/parity/`
+(see `tools/parity/README.md`). Windows Build collects `Natron-install/` with
+`--probe`, runs `tools/parity/smoke-render.py`, and uploads the internal
+`parity-windows` artifact (never a release asset). Linux Portable and the macOS
+watcher produce `parity-linux` / `parity-macos` equivalents; the baseline report
+is `tools/parity/baseline/baseline-report.md`.
+
 ## Tested (2026-05-25)
 
 Validated live: patches apply to pristine source under both Git-for-Windows and MSYS2 git;

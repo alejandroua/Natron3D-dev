@@ -124,12 +124,60 @@ jobs:
           & 'C:\msys64\usr\bin\bash.exe' -lc $script
           if ($LASTEXITCODE -ne 0) { throw "Natron Windows build failed (exit $LASTEXITCODE)" }
 
+      - name: Parity manifest (internal)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ws = $env:GITHUB_WORKSPACE
+          $rootPosix = (& 'C:\msys64\usr\bin\cygpath.exe' -u $ws).Trim()
+          $sh = @'
+          set -euo pipefail
+          bash "__ROOT__/Natron/tools/parity/collect-refs.sh" "__ROOT__" "__ROOT__/parity-refs-windows.json"
+          '@
+          $sh = $sh.Replace('__ROOT__', $rootPosix) -replace "`r`n", "`n"
+          & 'C:\msys64\usr\bin\bash.exe' -lc $sh
+          if ($LASTEXITCODE -ne 0) { throw "collect-refs failed ($LASTEXITCODE)" }
+          $py = 'C:\msys64\mingw64\bin\python3.exe'
+          $out = Join-Path $ws 'parity-windows.json'
+          & $py "$ws\Natron\tools\parity\collect-manifest.py" --root (Join-Path $ws 'Natron-install') --platform windows --probe --refs (Join-Path $ws 'parity-refs-windows.json') --out $out
+          if ($LASTEXITCODE -ne 0) { throw "collect-manifest failed ($LASTEXITCODE)" }
+
+      - name: Parity smoke render (internal)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = Join-Path $env:GITHUB_WORKSPACE 'Natron-install\App'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'parity-smoke-windows'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $env:PARITY_SMOKE_DIR = $out
+          $script = Join-Path $env:GITHUB_WORKSPACE 'Natron\tools\parity\smoke-render.py'
+          $log = Join-Path $out 'smoke.log'
+          Push-Location $app
+          try {
+            & .\NatronRenderer.exe -t $script 2>&1 | Tee-Object -FilePath $log
+            $rc = $LASTEXITCODE
+          } finally { Pop-Location }
+          if ($rc -ne 0 -or -not (Select-String -Quiet -Path $log -Pattern 'SMOKE RESULT DONE_OK')) {
+            throw "Windows parity smoke render failed (exit $rc)"
+          }
+
       - name: Upload build logs
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
           name: windows-logs
           path: Natron/tools/win-build/logs/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload parity manifest (internal)
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: parity-windows
+          path: |
+            parity-windows.json
+            parity-refs-windows.json
+            parity-smoke-windows/smoke.log
           if-no-files-found: ignore
           retention-days: 14
 

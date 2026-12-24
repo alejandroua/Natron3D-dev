@@ -572,6 +572,28 @@ jobs:
           '
           echo "Minimum glibc: $(cat appimage/*.glibc.txt)" >> "$GITHUB_STEP_SUMMARY"
 
+      # Internal parity manifest + smoke render (P0 of CROSS-PLATFORM-PARITY-PLAN.md):
+      # collected from the extracted AppImage inside the build container, never released.
+      - name: Parity manifest (internal)
+        run: |
+          docker exec -e NAME natron-build bash -eo pipefail -c '
+            cd /w
+            rm -rf /tmp/parity-appdir && mkdir -p /tmp/parity-appdir && cd /tmp/parity-appdir
+            /w/appimage/Natron-$NAME.AppImage --appimage-extract >/dev/null
+            bash /w/natron/tools/parity/collect-refs.sh /w /w/parity-refs-linux.json
+            python3 /w/natron/tools/parity/collect-manifest.py --root squashfs-root --platform linux --probe --refs /w/parity-refs-linux.json --out /w/parity-linux.json
+            mkdir -p /w/parity-smoke-linux
+            set +e
+            PARITY_SMOKE_DIR=/w/parity-smoke-linux QT_QPA_PLATFORM=offscreen \
+              ./squashfs-root/usr/bin/NatronRenderer -t /w/natron/tools/parity/smoke-render.py > /w/parity-smoke-linux.log 2>&1
+            rc=$?
+            set -e
+            cat /w/parity-smoke-linux.log
+            if [ "$rc" -ne 0 ] || ! grep -q "SMOKE RESULT DONE_OK" /w/parity-smoke-linux.log; then
+              echo "::error::Linux parity smoke render failed (exit $rc)"; exit 1
+            fi
+          '
+
       # One checksum file per release asset (sha256sum format), like the
       # Windows zip and the macOS DMG.
       - name: Write SHA-256 checksums
@@ -677,6 +699,17 @@ jobs:
             appimage/Natron-${{ env.NAME }}.AppImage
             appimage/Natron-${{ env.NAME }}.AppImage.sha256
             appimage/Natron-${{ env.NAME }}.AppImage.glibc.txt
+          retention-days: 14
+
+      - name: Upload parity manifest (internal)
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: parity-linux
+          path: |
+            parity-linux.json
+            parity-refs-linux.json
+            parity-smoke-linux.log
+          if-no-files-found: ignore
           retention-days: 14
 
       - name: Stop the build container

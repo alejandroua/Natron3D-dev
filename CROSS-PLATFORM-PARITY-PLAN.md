@@ -57,8 +57,8 @@ Paths in the repo for the above: `natron-macport-win/tools/win-build/`, `natron-
 
 ### P0 — Parity contract, manifest and gate (do first; ~1–2 days)
 
-- [ ] **P0-A — Write the contract doc.** Publish `PARITY.md` in `natron-macport-win/` (and copy to `Natron/`) containing the table from §1 with the chosen target versions, explicit exceptions, and the release checklist. Link it from `tools/win-build/README.md`, `tools/mac-build/README.md`, `automation/README.md`.
-- [ ] **P0-B — Manifest collector.** Add `natron-macport-win/tools/parity/collect-manifest.py` (pure stdlib, runs on Python 3.12/3.13/3.14, Windows + Linux + macOS) that walks a staged install / AppImage extracted root / mounted DMG or `Natron.app` and emits `parity-<platform>.json` with:
+- [x] **P0-A — Write the contract doc.** `natron-macport-win/PARITY.md` written (target versions, exceptions, release checklist). *(Remaining: link from `tools/win-build/README.md`, `tools/mac-build/README.md`, `automation/README.md`.)*
+- [x] **P0-B — Manifest collector.** `natron-macport-win/tools/parity/collect-manifest.py` (pure stdlib, runs on Python 3.12/3.13/3.14, Windows + Linux + macOS) walks a staged install / AppImage extracted root / mounted DMG or `Natron.app` and emits `parity-<platform>.json` with:
   - `natron`: `--version` commit/branch (via `NatronRenderer`/`NatronRenderer.exe`), build type, build time;
   - `python`, `pyside6`, `shiboken6`, `qtpy`, `packaging`, `OpenImageIO`, `PyOpenColorIO`, `imath`, `openvdb` versions (run `natron-python -c …` where available);
   - `ofx_bundles`: sorted names + per-bundle `.ofx` file SHA-256;
@@ -69,14 +69,15 @@ Paths in the repo for the above: `natron-macport-win/tools/win-build/`, `natron-
   - `cycles`: device list/`CyclesRender` present, OIDN CPU device module present, OpenPGL library present, wgpu library present;
   - `libraries`: known library versions (from bundled version APIs or build metadata) and `mtime`/source refs;
   - `counts`: plugin count reported by headless probe, DLL/dylib count.
-- [ ] **P0-C — Comparator + allow-list.** Add `natron-macport-win/tools/parity/compare-manifests.py` that takes the three JSON manifests, applies the allow-list (*only* OS-inherent differences), prints a human diff, exits non-zero on unexplained differences, and writes `parity-report.md`. Commit the allow-list file (`tools/parity/allowlist.json`) with reasons.
-- [ ] **P0-D — Wire the gate:**
-  - Windows workflow: after `07-verify`, run collector on `Natron-install/`; run headless probe; upload manifest as internal artifact and fail job on collector errors.
-  - Linux Portable workflow: after `build-appimage.sh`, extract the AppImage (`--appimage-extract`) and collect manifest; upload as internal artifact.
-  - macOS watcher: after `06-bundle.sh` stages the DMG (before upload gate/publish), pull/invoke the collector on the VM, save manifest beside the DMG, run comparator against local Windows/Linux manifests if present; log result and refuse auto-upload when gate fails (once the comparator lands).
-  - Release uploader `automation/upload-release-assets.ps1`: accept `-ParityReportDir` (optional until P0 lands, then required) and verify the three manifests match before uploading.
-- [ ] **P0-E — Baseline diff.** Run the collector on the three `natron-2.6-2026.12.24` artifacts to record the baseline gap table in `parity-report.md`; commit that as the starting dashboard.
-- [ ] **P0-F — Shared smoke test.** Add one script `tools/parity/smoke-render.py` (runs under `NatronRenderer` on all 3): builds a small project in-memory or from a fixture (Read → Grade → WriteOIIO PNG/EXR + CyclesRender 1 sample at 64×64 with OIDN + a DeepWriteEXR check if cheap), asserts exit 0 and non-empty output. Used by Windows/Linux CI and macOS watcher; results recorded in manifest.
+- [x] **P0-C — Comparator + allow-list.** `tools/parity/compare-manifests.py` compares N manifests against `tools/parity/allowlist.json`, prints a Markdown diff (+ `--json-out`), exits 1 on unexplained differences; allow-list format documented in `tools/parity/README.md`.
+- [ ] **P0-D — Wire the gate:** *collection wired in all three places; automatic cross-manifest gate still open.*
+  - [x] Windows workflow: after the build, `collect-refs.sh` + `collect-manifest.py --probe` on `Natron-install/`, internal artifact `parity-windows`; `smoke-render.py` runs in the same job.
+  - [x] Linux Portable workflow: inside the build container, extracts the AppImage (`--appimage-extract`), runs `collect-refs.sh` + `collect-manifest.py --probe` + `smoke-render.py`, internal artifact `parity-linux`.
+  - [x] macOS watcher: `Get-VmParityManifest` runs `collect-refs.sh` + `collect-manifest.py --probe` + `smoke-render.py` on `dist/Natron.app` on the VM, copies manifests/refs/smoke log to `automation/logs/`, records `parityManifest` in watcher state; `parityGate` flag (default false) makes collection failures fatal when enabled.
+  - [x] Release uploader `automation/upload-release-assets.ps1`: optional `-ParityReportJson` (from comparator `--json-out`) refuses upload when `summary.diff != 0`.
+  - [ ] **Remaining P0-D:** automatic step that downloads/fetches the Windows+Linux manifests, runs `compare-manifests.py`, and makes `parityGate`/uploader require a 0-diff report; verify Linux smoke inside the ASWF container and macOS smoke on the VM on a real run.
+- [x] **P0-E — Baseline diff.** Collected from the three `natron-2.6-2026.12.24` artifacts and committed under `tools/parity/baseline/`: **43 checks, 5 pass, 38 DIFF** (Windows live probe; Linux/macOS structural-only on Windows).
+- [x] **P0-F — Shared smoke test.** `tools/parity/smoke-render.py` (PySide6 PNG write + openfx-io Read→Write + CyclesRender 2-sample CPU lit render) tested on Windows (41 s, `SMOKE RESULT DONE_OK`, exit 0); wired into Windows/Linux parity steps and the macOS watcher (Linux/macOS first run pending).
 
 **Exit:** parity report exists for all three current artifacts; gate scripts run green on the build hosts; baseline diff committed.
 

@@ -72,3 +72,15 @@ opt-in at run time (`NATRON_CYCLES_GUIDING=1`).
   `moc_CyclesRender*.cpp` — `04-natron.sh` does this automatically.
 - **Timing:** Cycles is the long phase (~40–60 min on 4 cores), Natron ~20 min,
   OpenPGL ~5 min.
+
+## Cross-platform parity (P0, in progress)
+
+The release contract is `../../PARITY.md`; manifests + smoke render are in
+`../../tools/parity/`. The build script stays unchanged: the mac-build watcher
+runs `collect-refs.sh`, `collect-manifest.py --probe` and `smoke-render.py` on
+`dist/Natron.app` after `build-all.sh` and copies the results to
+`automation/logs/parity-macos-<short>.json` + `parity-smoke-macos-<short>.log`.
+Known macOS gaps against Windows/Linux (baseline: `tools/parity/baseline/`):
+Arena/NikKit/OFX Lab/community PyPlugs not built yet (P1-A/P1-B/P1-C), OCIO
+configs are `natron` only (P1-E), no `natron-python` launcher (P1-F), Python/Qt
+versions differ (P2).
