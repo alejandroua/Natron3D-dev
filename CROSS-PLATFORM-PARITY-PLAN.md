@@ -1,0 +1,161 @@
+# Cross-Platform Parity Plan — Windows x64 · Linux x86_64 · macOS x86_64
+
+**Status: TOP PRIORITY** (set 2026-12-25 by user).
+**Baseline:** release `natron-2.6-2026.12.24` (Natron `d1325b1fc3197e189881bd66d23a6dcb15335ddd`, 3 platforms × asset + `.sha256` = 6 assets).
+**Out of scope (explicit):** paid macOS Developer ID signing / notarization — ad-hoc `codesign` stays as-is and the quarantine-removal install note remains documented. Also out of scope: GPU Cycles (CUDA/OptiX — feature decision, see P4), arm64/32-bit builds, Linux Wayland-natives support (X11/XWayland runs), G'MIC plugin (optional extra on no platform today).
+
+---
+
+## 1. Goal — what "parity" means
+
+Every release ships **one Natron commit** built for the three platforms, and the three assets expose the **same product**:
+
+1. **Same source:** Natron (`RB-2.6` release commit), Cycles, and every OFX plugin built from the **same pinned commit** on Windows, Linux and macOS; all three report the same `Natron --version` commit.
+2. **Same plugins:**
+   - 10 OFX bundles on every platform: `Misc`, `CImg`, `IO`, `Arena`, `NikKit`, `GridWrap`, `UVGen`, `SharpenZ`, `TimeWarp`, `ZDefocusZ`.
+   - Same community PyPlugs (`natron-plugins` pinned ref) + built-in PyPlugs on every platform (macOS currently has only 10 built-in PyPlugs).
+3. **Same runtime surface:**
+   - `Natron`, `NatronRenderer`, `natron-python` present on all three platforms (macOS currently lacks `natron-python`).
+   - Same Python **minor** version and Qt/PySide6 **minor** version on all three, with the same third-party Python package surface (PySide6, shiboken6, qtpy, packaging, OpenImageIO/PyOpenColorIO/imath/openvdb bindings as applicable) and the same stdlib prune list.
+4. **Same colour management:** identical `Resources/OpenColorIO-Configs` directory set on all three (full Natron-v2.4 set, not macOS's `natron`-only subset).
+5. **Same Cycles feature set:** same Cycles branch/commit and switches on all three — CPU path tracing, Embree, OIDN, OpenSubdiv, OpenVDB, OpenColorIO, OpenPGL path guiding (enabled at build time and opt-in at runtime like macOS today), deep EXR, FastVolume/Splat/LensDefocus wgpu.
+6. **Same versions contract:** identical Python minor, Qt/PySide6 minor, and library major.minor across platforms (Python 3.13, Qt/PySide6 6.8 anchor — see P2; exact patch pins recorded in one manifest).
+7. **Same verification:** a shared parity manifest is generated from each staged artifact on every build (Windows CI, Linux Portable CI, macOS watcher) and **the release gate refuses to upload/publish if the three manifests differ outside an explicit allow-list** (allow-list = OS-inherent only: `.exe/.dll` vs ELF/`.so` vs Mach-O/`.dylib`, Qt platform plugin directory names, macOS ad-hoc signature, platform paths `App/` vs `usr/bin/` vs `Contents/MacOS/`). Plus a headless smoke render on each platform.
+8. **Same release mechanics:** 6 assets in canonical order (AppImage, AppImage.sha256, DMG, DMG.sha256, zip, zip.sha256), body/title generated from the manifest, no internal artifacts, no release upload from CI workflows, `Tests`/`Build Installer`/`Build pacman repo` workflows stay disabled.
+
+Anything not covered above is explicitly listed as a documented exception in `parity.json` — no silent drift.
+
+---
+
+## 2. Baseline gap (release `natron-2.6-2026.12.24`)
+
+| Area | Windows zip | Linux AppImage | macOS DMG | Gap |
+|---|---|---|---|---|
+| Natron commit | `d1325b1` | `d1325b1` | `d1325b1` | none |
+| Cycles | `alejandroua/cycles@feature/cycles-deep` tip | same | pinned `5e561fff` (`macos-debug`) | **different branch/commit** |
+| OFX refs | pinned: misc `0abd46b`, io `31ebb48`, arena `49e4d5f`, nik-kit `692201d`, openfx `4249fe1`, natron-plugins tip | same | misc `alejandroua/openfx-misc@3ca4afd`, io `407918b`, nothing else | **3 commits differ; 7 bundles missing on macOS** |
+| PyPlugs | built-in + full community pack | built-in + full community pack | 10 built-in only | **community pack missing on macOS** |
+| OCIO configs | full Natron-v2.4 (~938 MB raw) | full Natron-v2.4 | `natron` only | **macOS subset** |
+| Launchers | `Natron.exe`, `NatronRenderer.exe`, `natron-python.exe` in `App/` | `usr/bin/Natron`, `NatronRenderer`, `natron-python` | `Contents/MacOS/Natron`, `NatronRenderer` | **no `natron-python` on macOS** |
+| Python | 3.14.8 | 3.13 | 3.12.14 | **3 different minors** |
+| Qt / PySide6 | 6.11.2 | 6.8.3 (PySide6 trimmed to 7 modules) | 6.12.1 | **3 different minors; payload differs** |
+| OIIO / OCIO | 3.1.15 / 2.5.2 | 3.1 / 2.5 | 3.2 / 2.6 | minors differ on macOS |
+| OpenEXR / OpenVDB | 3.4.16 / 13.0.0 | image / 13.0.0 | 3.5 / 14 | macOS ahead |
+| OpenPGL / FFmpeg | 0.7.0 / 8.1.2 | 0.7.1 / 8.0.3 | 0.7.0 / conda | patch drift; Linux path guiding not enabled in configure |
+| Embree / OIDN / Alembic | 4.4.1 / 2.3.3 / 1.8.12 | image versions | 4.4 / 2.5 / 1.8.8 | patch/minor drift |
+| GPU Cycles | CPU only (`WITH_CUDA=0`) | CPU only (all devices OFF) | CPU only (all devices OFF incl. Metal) | none — **parity holds on CPU-only; do not change here** |
+| MCP | not bundled | not bundled | not bundled | none (decide policy, see P1-D) |
+| Verification | `07-verify.sh` clean-PATH headless | 7-distro `appimage-test.sh` matrix | no CI; watcher + `codesign --verify` | **no shared manifest / no macOS CI gate** |
+
+Paths in the repo for the above: `natron-macport-win/tools/win-build/`, `natron-macport-win/.github/workflows/{windows-build,linux-portable}.yml`, `natron-macport-win/tools/mac-build/`, `natron-macport-win/tools/macos-bundle.py`, `natron-macport-win/tools/linux/package.sh`, `natron-macport-win/tools/appimage/build-appimage.sh`, `natron-macport-win/tools/appimage/make-appimage.sh`, `automation/mac-build-watcher.ps1`, `automation/upload-release-assets.ps1`.
+
+> Worktree note: the release/CI scripts live in the **`natron-macport-win/`** worktree (branch `RB-2.6`, remote `alejandroua/Natron3D-dev`). The local `Natron/` worktree (branch `RB-2.6-niikl`) is the developer build tree; Windows-only script edits are mirrored into `Natron/tools/win-build/`. macOS builds happen on the local macOS VM driven by `automation/mac-build-watcher.ps1` (scheduled task “Natron Mac Local Build Watcher”) over SSH.
+
+---
+
+## 3. Priority workstreams
+
+### P0 — Parity contract, manifest and gate (do first; ~1–2 days)
+
+- [ ] **P0-A — Write the contract doc.** Publish `PARITY.md` in `natron-macport-win/` (and copy to `Natron/`) containing the table from §1 with the chosen target versions, explicit exceptions, and the release checklist. Link it from `tools/win-build/README.md`, `tools/mac-build/README.md`, `automation/README.md`.
+- [ ] **P0-B — Manifest collector.** Add `natron-macport-win/tools/parity/collect-manifest.py` (pure stdlib, runs on Python 3.12/3.13/3.14, Windows + Linux + macOS) that walks a staged install / AppImage extracted root / mounted DMG or `Natron.app` and emits `parity-<platform>.json` with:
+  - `natron`: `--version` commit/branch (via `NatronRenderer`/`NatronRenderer.exe`), build type, build time;
+  - `python`, `pyside6`, `shiboken6`, `qtpy`, `packaging`, `OpenImageIO`, `PyOpenColorIO`, `imath`, `openvdb` versions (run `natron-python -c …` where available);
+  - `ofx_bundles`: sorted names + per-bundle `.ofx` file SHA-256;
+  - `pyplugs`: sorted relative `.py` paths + SHA-256;
+  - `ocio_configs`: sorted config directory names;
+  - `launchers`: `Natron`, `NatronRenderer`, `natron-python` presence;
+  - `python_stdlib`: sorted top-level stdlib dirs (plus `site-packages`/`dist-packages` package names excluding `__pycache__`);
+  - `cycles`: device list/`CyclesRender` present, OIDN CPU device module present, OpenPGL library present, wgpu library present;
+  - `libraries`: known library versions (from bundled version APIs or build metadata) and `mtime`/source refs;
+  - `counts`: plugin count reported by headless probe, DLL/dylib count.
+- [ ] **P0-C — Comparator + allow-list.** Add `natron-macport-win/tools/parity/compare-manifests.py` that takes the three JSON manifests, applies the allow-list (*only* OS-inherent differences), prints a human diff, exits non-zero on unexplained differences, and writes `parity-report.md`. Commit the allow-list file (`tools/parity/allowlist.json`) with reasons.
+- [ ] **P0-D — Wire the gate:**
+  - Windows workflow: after `07-verify`, run collector on `Natron-install/`; run headless probe; upload manifest as internal artifact and fail job on collector errors.
+  - Linux Portable workflow: after `build-appimage.sh`, extract the AppImage (`--appimage-extract`) and collect manifest; upload as internal artifact.
+  - macOS watcher: after `06-bundle.sh` stages the DMG (before upload gate/publish), pull/invoke the collector on the VM, save manifest beside the DMG, run comparator against local Windows/Linux manifests if present; log result and refuse auto-upload when gate fails (once the comparator lands).
+  - Release uploader `automation/upload-release-assets.ps1`: accept `-ParityReportDir` (optional until P0 lands, then required) and verify the three manifests match before uploading.
+- [ ] **P0-E — Baseline diff.** Run the collector on the three `natron-2.6-2026.12.24` artifacts to record the baseline gap table in `parity-report.md`; commit that as the starting dashboard.
+- [ ] **P0-F — Shared smoke test.** Add one script `tools/parity/smoke-render.py` (runs under `NatronRenderer` on all 3): builds a small project in-memory or from a fixture (Read → Grade → WriteOIIO PNG/EXR + CyclesRender 1 sample at 64×64 with OIDN + a DeepWriteEXR check if cheap), asserts exit 0 and non-empty output. Used by Windows/Linux CI and macOS watcher; results recorded in manifest.
+
+**Exit:** parity report exists for all three current artifacts; gate scripts run green on the build hosts; baseline diff committed.
+
+---
+
+### P1 — macOS feature parity (largest workstream)
+
+Goal: macOS bundle carries the same plugins, PyPlugs, OCIO configs and launchers as Windows/Linux.
+
+- [ ] **P1-A — Build extra OFX plugins on macOS.** Extend `natron-macport-win/tools/mac-build/01-sources.sh` = `git clone` `openfx-arena`, `nik-kit-natron`, upstream `openfx` (for `ofxlab/`), and `natron-plugins`; extend `05-plugins.sh` to configure/build `openfx-arena`, `nik-kit-natron`, and run `ofxlab/build.sh` (same patches as Linux: `tools/win-build/patches/openfx-arena.patch` etc., ported to macOS/conda paths). Extend `06-bundle.sh` `--ofx` arguments and `macos-bundle.py` (already accepts repeatable `--ofx`; needs `.ofx.bundle` names `Arena.ofx.bundle`, `NikKit.ofx.bundle`, `GridWrap.ofx.bundle`, `UVGen.ofx.bundle`, `SharpenZ.ofx.bundle`, `TimeWarp.ofx.bundle`, `ZDefocusZ.ofx.bundle`). Add conda/source deps as required (ImageMagick, poppler, libcdr, librsvg, SeExpr, HarfBuzz with GLib) — cache/prebuild in `00-deps.sh` or a new `00b-extra-deps.sh` keyed like `DEPS_KEY` on Linux; document in `tools/mac-build/environment-macos.yml`.
+- [ ] **P1-B — Reconcile OFX commit refs.** Either (preferred) merge macOS fixes from `alejandroua/openfx-misc@3ca4afd` into the pinned commit/patch used by Win+Linux (or bump all three to that commit after adding Linux/Windows patches), and merge the openfx-io delta (`407918b` vs `31ebb48`) into one pinned ref + `tools/win-build/patches/openfx-io.patch`. Update `tools/win-build/config.sh`, macOS `tools/mac-build/config.sh`, Linux workflow `Read pinned plugin refs` (already reads `tools/win-build/config.sh`) and `01-sources.sh` so all read **one** source-of-truth refs file where possible (e.g. `tools/parity/refs.env` or keep `tools/win-build/config.sh` as canonical and have macOS source it).
+- [ ] **P1-C — Community PyPlugs on macOS.** Ship `natron-plugins` pinned to the same commit/ref as Win/Linux into `Contents/Resources/PyPlugs` (the bundler already copies `build-mac/Plugins/PyPlugs` + symlinks `Contents/PlugIns/PyPlugs`); copy community pack in `06-bundle.sh`/`macos-bundle.py`, drop `.git`/`.github` before bundling; keep existing `codesign` behaviour (PyPlugs stay under `Resources`, symlink under `PlugIns`).
+- [ ] **P1-D — MCP policy.** Decide once: (recommended) if MCP/LiveLink is a product feature, stage it identically on all three via the existing `Natron/tools/mcp/install.py --natron <dir>` step in Windows `06-install.sh`, Linux `package.sh`/build step, and macOS `macos-bundle.py`; otherwise keep it out of all release assets and state that in `PARITY.md`. Add `mcp` presence to the manifest so drift is caught either way.
+- [ ] **P1-E — Full OCIO config set on macOS.** Make `--full-ocio` the default in `06-bundle.sh` (or copy all `Resources/OpenColorIO-Configs/*` like Windows/Linux); verify `natron`, `aces_1.0.1`, `blender`, `nuke-default`, `spi-*` are present and the manifest lists identical config dirs. Update DMG size/README notes.
+- [ ] **P1-F — `natron-python` on macOS.** Build/stage the Python launcher into `Contents/MacOS/natron-python` (check the CMake target that produces `PythonBin/natron-python` on Win/Linux and why it is not built/installed on macOS; add `NATRON_BUILD_PYTHONBIN` equivalent if needed), set `PYTHONHOME`/`sys.path` via `MacBundlePaths.h`/launcher logic, embed the same Python stdlib tree layout, test `natron-python -c "import sys, PySide6, PyOpenColorIO, OpenImageIO, qtpy"` on the VM. Update manifest `launchers` check.
+- [ ] **P1-G — Python runtime surface parity.** Apply the **same** stdlib prune list on all three (proposal: drop `test`, `idlelib`, `tkinter`/`turtledemo`* / `ensurepip` / `venv` / `pydoc_data` / `__pycache__`; keep `unittest`, `email`, `asyncio`, `ctypes`, `multiprocessing`, `xml`, `json`, `encodings`, `lib-dynload`; *decide tkinter policy once and apply everywhere). Align PySide6 modules kept: either full PySide6 on all three or the same allow-list on all three (Linux currently keeps only QtCore/QtGui/QtWidgets/QtOpenGL/QtOpenGLWidgets/QtNetwork/QtConcurrent; Windows/macOS ship full) — recommend the trimmed allow-list everywhere for size parity, verified by a PyPlug smoke that uses QtWidgets/QtGui/QtOpenGL/QtNetwork. Ensure `qtpy`, `packaging`, `shiboken6` present on all; audit/remove unused `dist-packages/Ogre` Python binding on Windows unless a shipped plugin/PyPlug imports it (Ogre DLLs stay in the DLL closure if OIIO `Codec_*` needs them).
+- [ ] **P1-H — Release-grade macOS verification.** Add a watcher step (or CI job) that runs `tools/parity/smoke-render.py` plus the collector against the mounted DMG contents before upload; keep ad-hoc signing; add README/body install note (`xattr -dr com.apple.quarantine` or right-click → Open) and a manual QA checklist in `tools/mac-build/README.md`.
+
+**Exit:** macOS DMG contains 10 OFX bundles + community PyPlugs + full OCIO set + `natron-python`; P0 comparator shows zero unexplained diffs vs Windows/Linux manifests.
+
+---
+
+### P2 — Dependency / version contract alignment
+
+Anchor proposal (to be validated by a spike first): **Python 3.13**, **Qt/PySide6 6.8.x** (Linux ASWF image already provides Python 3.13 + Qt/PySide6 6.8.3; macOS conda-forge can pin older builds; Windows needs a `[natron-arch]` snapshot/rebuild decision), OIIO 3.1.x, OCIO 2.5.x, OpenEXR 3.4.x, OpenVDB 13.0.0, Embree 4.4.x, OIDN 2.3.x/2.5.x (pick one), OpenSubdiv 3.7.x, oneTBB/TBB 2022/2023.x, Boost, Alembic 1.8.x, OpenPGL 0.7.x (pick one), FFmpeg 8.x, wgpu-native 27.0.4.0.
+
+- [ ] **P2-A — Feasibility spike (time-boxed).** Check which anchor versions are obtainable:
+  - Windows: `repo.msys2.org` archive snapshot + `bootstrap-msys2.ps1`/`[natron-arch]` local rebuild (`mingw-w64-x86_64-python 3.13`, `qt6-base 6.8.x`, `pyside6/shiboken6 6.8.x`, OIIO 3.1.x, OCIO 2.5.x, FFmpeg 8.x, OpenPGL 0.7.x, OIDN/Embree). Note current pinned closure is Python 3.14.8 / Qt+PySide6 6.11.2 (and the live MSYS2 repo has retired MINGW64, so anything not in the archived closure must be rebuilt or pulled from an older snapshot).
+  - macOS: conda-forge `python=3.13`, `qt6-main=6.8.*`, `pyside6=6.8.*`, `openimageio=3.1.*`, `opencolorio=2.5.*`, `openexr=3.4.*`, `openvdb=13.*`, `openimagedenoise`, `embree`, `libopensubdiv`, `ffmpeg=8.*`; build OpenPGL 0.7.x + Alembic 1.8.x from source (already done for Alembic).
+  - Linux: ASWF image versions are fixed; list exact ones from the image (`/usr/local`) so the contract matches reality; pick OpenPGL 0.7.1 vs 0.7.0 and FFmpeg 8.0.3 vs 8.1.2 consistently.
+  - **Decision gate:** if Windows cannot reasonably move to Python 3.13 + Qt 6.8 within the spike, fall back to contract “same Python minor (3.14?) + same Qt/PySide6 major.minor across all” or document an explicit version exception in `PARITY.md`; do not let the spike stall P1.
+- [ ] **P2-B — Freeze the matrix.** Write `natron-macport-win/tools/parity/matrix.json` (dimension → required version per platform + provenance: pacman snapshot name, conda spec, image tag/source build) and have collector+comparator assert it.
+- [ ] **P2-C — Windows package pinning.** Update `natron-macport-win/tools/win-build/ci/bootstrap-msys2.ps1`, `ci/msys2-mingw64-archive-packages.txt`, `00-deps.sh`, `config.sh` (Python 3.13 / Qt 6.8 / PySide6 6.8 / aligned deps) — or record deviation. Re-run `build.cmd` Windows CI and refresh the Windows archive package list if the closure changes.
+- [ ] **P2-D — macOS env pinning.** Replace floating `environment-macos.yml` ranges with exact pins (or a lock/`conda list --explicit` snapshot committed next to it) matching the matrix; update `tools/mac-build/README.md` verified-versions block and `00-deps.sh`/`02-openpgl.sh`.
+- [ ] **P2-E — Linux portable pinning.** Keep `OPENPGL_VERSION`, `FFMPEG_VERSION`, `IMAGEMAGICK_VERSION`, `LIBCDR_VERSION`, `SEEXPR_VERSION` etc. in sync with the matrix (bump `DEPS_KEY`); ensure `WITH_CYCLES_PATH_GUIDING=ON` (and `-Dopenpgl_DIR=...`) is passed in the portable Cycles configure so path guiding matches macOS.
+- [ ] **P2-F — Windows/macOS/Linux build identity.** Ensure all three builds pass `NATRON_GIT_COMMIT`/`NATRON_GIT_BRANCH`/`NATRON_GIT_URL` (or `GitVersion.cmake` equivalent) so `Natron --version` prints the same commit and branch on all three (Windows/macOS local builds currently embed whatever the source checkout has; verify against the release tag commit).
+
+**Exit:** collector reports matching target versions (or documented exceptions) for Python/Qt/PySide6/OIIO/OCIO/OpenEXR/OpenVDB/Embree/OIDN/OpenSubdiv/OpenPGL/FFmpeg on all three; matrix file committed and asserted.
+
+---
+
+### P3 — Cycles unification + render smoke parity
+
+- [ ] **P3-A — One Cycles ref.** Merge `macos-debug` (`5e561fff`: NanoVDB 32.x fix + `NATRON_*_DEBUG` reports) into `alejandroua/cycles` `feature/cycles-deep` (or a new pinned integration tag/commit), keep MinGW + macOS patches applied via `patches/cycles-*.patch` as today, update `tools/win-build/config.sh`, Linux workflow `CYCLES_REF`, `tools/mac-build/config.sh` `CYCLES_REF` to the same commit SHA (pin, don't track tip). Push to the fork so CI/watcher clone the same commit.
+- [ ] **P3-B — Same Cycles switches.** Diff Cycles cmake flags across `tools/win-build/03-cycles.sh`, `linux-portable.yml`, `tools/mac-build/03-cycles.sh` and make functional flags identical: `EMBREE=ON`, `OPENIMAGEDENOISE=ON`, `OPENCOLORIO=ON`, `OPENSUBDIV=ON`, `OPENVDB=ON`, `PATH_GUIDING=ON` (+ same OpenPGL version), `ALEMBIC=OFF`, `OSL=OFF`, `LOGGING=OFF`, `STANDSALONE_GUI=OFF`, `USD/HYDRA=OFF`; GPU device flags OFF everywhere (see P4). Record differences that are only due to OS/platform in `PARITY.md`.
+- [ ] **P3-C — Headless render parity test.** `tools/parity/smoke-render.py` from P0-F runs a small deterministic Cycles scene (e.g. 64×64, 4–8 samples, CPU, fixed seed, denoise ON/OFF variants, deep EXR write, OpenSubdiv mesh, small VDB volume, particle instance) via each platform's staged `NatronRenderer`; compare exit code, output files, image dimensions/channels, and pixel stats (mean/min/max + tolerance; ideally cross-platform RMSE threshold or exact-on-same-arch check). Add to Windows CI, Linux Portable CI, macOS watcher. Optional: compare EXR bytes between Windows/Linux/macOS and record allowed FP tolerance.
+- [ ] **P3-D — Plugin load probe parity.** Extend `tools/parity/smoke-render.py` (or reuse `verify_natron.py`) to dump sorted plugin IDs from all three builds; comparator asserts identical plugin ID sets and counts (expected ~613 for current plugin list; update when plugins change).
+
+**Exit:** all three report the same Cycles commit; Cycles node and render smoke outputs pass on all three; plugin ID sets identical.
+
+---
+
+### P4 — Explicit/tracked follow-ups (not blocking parity gate)
+
+- [ ] **P4-A — GPU Cycles (feature decision, not parity).** Keep `WITH_CUDA=0` default on Windows, all devices OFF on Linux/macOS. If ever enabled, note CUDA needs MSVC on the Windows build host; macOS Metal isn't wired in `CyclesRenderer` (selects `DEVICE_MASK_CUDA` only). Document in `PARITY.md` as a deliberate cross-platform exception (CPU-only is the parity state).
+- [ ] **P4-B — Optional extras (only if added to ALL platforms together):** G'MIC, other third-party OFX; arm64 builds (macOS arm64 + Linux aarch64 + Windows arm64); macOS Developer ID/notarization (paid — out of scope).
+- [ ] **P4-C — Cleanup drift:** remove stale docs (`tools/mac-build/README.md` version block, `automation/README.md` if anything else surfaces), keep `tools/win-build/patches/` + macOS patches in sync, publish `tools/parity/` docs.
+
+---
+
+## 4. Release acceptance gates (all must pass before publish)
+
+For a release candidate at commit `X`:
+
+1. **Builds:** Windows Build, Linux Portable (and macOS watcher build) all built from commit `X`; `Natron --version` prints `X` on all three.
+2. **Manifests:** `parity-windows.json`, `parity-linux.json`, `parity-macos.json` generated and committed as CI/watcher artifacts; comparator exits 0 with the allow-list only.
+3. **Contents:** 10 OFX bundles (names + `.ofx` digests) identical; plugin ID list/count identical; PyPlugs list identical; OCIO config dir list identical; all three launchers (`Natron`, `NatronRenderer`, `natron-python`) present on all three; version matrix satisfied.
+4. **Smoke:** `smoke-render.py` passes on Windows, Linux AppImage (extracted), macOS DMG (mounted) with identical pass/fail results; no Qt image-format (`jpg/tiff/webp`) or qtpy regressions; `07-verify`/AppImage distro matrix green.
+5. **Size sanity:** Windows zip lean/stripped layout (shared `App/`, no `Renderer/`), Linux AppImage portable, macOS DMG full OCIO set — record sizes; no debug symbols/`*.glibc.txt`/`SHA256SUMS.txt`/tarballs in release assets.
+6. **Release:** 6 assets in canonical order uploaded via `upload-release-assets.ps1 -Resume`; title/body generated to describe 3 platforms × asset + checksum; internal artifacts moved to `releases/_internal/`; no CI workflow publishes releases; `Tests`/`Build Installer`/`Build pacman repo` workflows disabled.
+
+---
+
+## 5. Immediate next actions (start here)
+
+1. **P0-A/P0-B/P0-C** — create `tools/parity/` in `natron-macport-win/` (collector + comparator + allow-list + contract doc), run on the current three release artifacts to produce the baseline report.
+2. **P0-D** — wire manifest collection into `.github/workflows/windows-build.yml`, `.github/workflows/linux-portable.yml`, and `automation/mac-build-watcher.ps1`; keep it non-blocking for one run, then make it gating.
+3. **P2-A spike** (parallel, time-boxed 1 day) — verify the Python 3.13 / Qt 6.8 / library anchor versions on MSYS2 archive, conda-forge and the ASWF image; record the decision in `PARITY.md` before touching toolchains.
+4. **P1-A … P1-G** — macOS plugin/PyPlugs/OCIO/`natron-python`/Python-surface parity on the macOS VM; rebuild DMG and run comparator.
+5. **P3-A** — merge `macos-debug` into `feature/cycles-deep`, pin one Cycles SHA everywhere; add render smoke gate.
+
+*Note: current release `natron-2.6-2026.12.24` remains the published baseline; the next numbered release is the first target of these gates. Unpushed local commits to push first: `natron-macport-win` `RB-2.6` → `d5f1ce260`, `43e7f7ec4`; `Natron` `RB-2.6-niikl` → `fd873f6e9`.*
