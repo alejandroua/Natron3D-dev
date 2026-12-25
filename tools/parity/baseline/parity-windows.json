@@ -1,10 +1,11 @@
 {
   "counts": {
-    "bytes": 1757048778,
-    "files": 3708
+    "bytes": 1774500343,
+    "files": 4014
   },
   "cycles": {
     "cuda_kernels": false,
+    "fastvolume": true,
     "oidn_device_cpu": true,
     "openpgl": false,
     "wgpu": true

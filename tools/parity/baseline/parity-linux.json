@@ -5,9 +5,10 @@
   },
   "cycles": {
     "cuda_kernels": false,
+    "fastvolume": true,
     "oidn_device_cpu": true,
     "openpgl": true,
-    "wgpu": false
+    "wgpu": true
   },
   "launchers": {
     "natron": {

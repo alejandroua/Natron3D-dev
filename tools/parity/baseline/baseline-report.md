@@ -1,10 +1,10 @@
 # Cross-platform parity report
 
-Generated: 2026-12-24T22:13:33Z
+Generated: 2026-12-25T08:03:32Z
 
 Platforms: `windows` (Natron-2.6-windows-x86_64.zip (staged Natron-install)), `linux` (Natron-2.6-linux-x86_64.AppImage (extracted AppDir)), `macos` (Natron-2.6-macos-x86_64.dmg (Natron.app))
 
-**Summary:** 43 check(s) — 5 pass, 0 allowed, 38 **DIFF**
+**Summary:** 44 check(s) — 7 pass, 0 allowed, 37 **DIFF**
 
 | Check | windows | linux | macos | Result |
 |---|---|---|---|---|
@@ -27,7 +27,8 @@ Platforms: `windows` (Natron-2.6-windows-x86_64.zip (staged Natron-install)), `l
 | launcher natron-python | yes | yes | NO | **DIFF** |
 | Cycles OIDN CPU device | yes | yes | NO | **DIFF** |
 | Cycles OpenPGL | NO | yes | yes | **DIFF** |
-| wgpu native lib | yes | NO | yes | **DIFF** |
+| wgpu GPU support | yes | yes | yes | PASS |
+| FastVolumeRender GPU node | yes | yes | yes | PASS |
 | Python package pyside6 | `6.11.2` | — | — | **DIFF** |
 | Python package shiboken6 | `6.11.2` | — | — | **DIFF** |
 | Python package qtpy | `2.4.3` | — | — | **DIFF** |
@@ -130,10 +131,6 @@ Platforms: `windows` (Natron-2.6-windows-x86_64.zip (staged Natron-install)), `l
 ### `cycles.openpgl` — Cycles OpenPGL
 
 - required on all platforms: windows=False, linux=True, macos=True
-
-### `cycles.wgpu` — wgpu native lib
-
-- required on all platforms: windows=True, linux=False, macos=True
 
 ### `python.packages.pyside6` — Python package pyside6
 

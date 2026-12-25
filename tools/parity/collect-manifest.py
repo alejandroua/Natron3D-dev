@@ -286,7 +286,22 @@ def run_capture(cmd, cwd=None, timeout=60):
         return {"returncode": -1, "stdout": "", "stderr": str(e)}
 
 
-def collect_cycles(root):
+def binary_has_markers(paths, markers):
+    """Return True if any existing binary contains every marker string."""
+    for p in paths:
+        if not p or not os.path.isfile(p):
+            continue
+        try:
+            with open(p, "rb") as f:
+                data = f.read()
+        except OSError:
+            continue
+        if all(m in data for m in markers):
+            return True
+    return False
+
+
+def collect_cycles(root, layout):
     found = {"oidn_device_cpu": [], "openpgl": [], "wgpu": [], "cuda_kernels": []}
     for base, dirs, names in os.walk(root):
         for n in names:
@@ -299,10 +314,20 @@ def collect_cycles(root):
                 found["wgpu"].append(norm_rel(os.path.join(base, n), root))
             elif re.match(r"^kernel_.*\.zst$", low):
                 found["cuda_kernels"].append(norm_rel(os.path.join(base, n), root))
+    # Linux links wgpu-native statically (wgpu_native.a), so no separate
+    # libwgpu_native.so exists in the AppImage.  Detect the compiled-in wgpu /
+    # FastVolumeRender code by its symbols/strings in the launcher binaries.
+    bins = [
+        absolute(root, layout["launchers"]["renderer"]),
+        absolute(root, layout["launchers"]["natron"]),
+    ]
+    fastvolume = binary_has_markers(bins, [b"FastVolumeRender"])
+    wgpu_compiled = binary_has_markers(bins, [b"FastVolumeRender", b"wgpuCreateInstance"])
     return {
         "oidn_device_cpu": bool(found["oidn_device_cpu"]),
         "openpgl": bool(found["openpgl"]),
-        "wgpu": bool(found["wgpu"]),
+        "wgpu": bool(found["wgpu"]) or wgpu_compiled,
+        "fastvolume": fastvolume,
         "cuda_kernels": bool(found["cuda_kernels"]),
     }
 
@@ -350,7 +375,7 @@ def main():
         "pyplugs": collect_pyplugs(root, layout),
         "ocio_configs": collect_ocio(root, layout),
         "python": collect_python(root, layout, args.probe, args.python_exe),
-        "cycles": collect_cycles(root),
+        "cycles": collect_cycles(root, layout),
         "source_refs": {},
         "counts": {},
     }

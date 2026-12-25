@@ -49,7 +49,8 @@ MUST_BE_TRUE = [
     ("launchers.natron-python", "launcher natron-python", lambda m: (m.get("launchers") or {}).get("natron-python", {}).get("present")),
     ("cycles.oidn_device_cpu", "Cycles OIDN CPU device", lambda m: (m.get("cycles") or {}).get("oidn_device_cpu")),
     ("cycles.openpgl", "Cycles OpenPGL", lambda m: (m.get("cycles") or {}).get("openpgl")),
-    ("cycles.wgpu", "wgpu native lib", lambda m: (m.get("cycles") or {}).get("wgpu")),
+    ("cycles.wgpu", "wgpu GPU support", lambda m: (m.get("cycles") or {}).get("wgpu")),
+    ("cycles.fastvolume", "FastVolumeRender GPU node", lambda m: (m.get("cycles") or {}).get("fastvolume")),
 ]
 
 PACKAGE_KEYS = ["pyside6", "shiboken6", "qtpy", "packaging", "OpenImageIO", "PyOpenColorIO", "imath", "openvdb"]

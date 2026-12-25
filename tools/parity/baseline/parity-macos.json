@@ -5,6 +5,7 @@
   },
   "cycles": {
     "cuda_kernels": false,
+    "fastvolume": true,
     "oidn_device_cpu": false,
     "openpgl": true,
     "wgpu": true
