@@ -29,6 +29,8 @@ outside the explicit allow-list.
 - `python.minor`, `python.version`, `python.stdlib_dir`
 - `python.stdlib_dirs`, `python.site_packages`, `python.dist_packages`, `python.pyside6_modules`
 - `python.packages.{pyside6,shiboken6,qtpy,packaging,OpenImageIO,PyOpenColorIO,imath,openvdb}` (probe)
+- `plugin_ids`: sorted unique plugin IDs from `probe-plugins.py` (collected automatically
+  when `--probe` is used; skipped for older manifests without the field) — must match exactly
 - `cycles.{oidn_device_cpu,openpgl,wgpu,fastvolume}` — required true (`wgpu`/`fastvolume`
   accept a separate wgpu native library or compiled-in markers, since Linux statically
   links `wgpu_native.a`; `oidn_device_cpu` accepts a separate device module or the

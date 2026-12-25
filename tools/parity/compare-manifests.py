@@ -194,6 +194,10 @@ def main():
         checks.append((key, label, "dict", lambda m, k=key: dig(m, k)))
     for key, label, getter in MUST_BE_TRUE:
         checks.append((key, label, "true", getter))
+    # Plugin ID list: only asserted when at least one manifest carries it
+    # (older pre-P3-D baseline manifests have no plugin_ids field).
+    if any(m.get("plugin_ids") is not None for m in manifests.values()):
+        checks.append(("plugin_ids", "Plugin IDs", "set", lambda m: m.get("plugin_ids")))
 
     pkg_keys = list(PACKAGE_KEYS)
     for m in manifests.values():

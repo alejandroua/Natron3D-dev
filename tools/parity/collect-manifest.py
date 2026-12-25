@@ -274,6 +274,28 @@ def collect_natron(root, layout, probe, renderer_override):
     return info
 
 
+def collect_plugin_ids(root, layout, probe):
+    """Run probe-plugins.py next to this script under the bundled renderer."""
+    if not probe:
+        return None
+    renderer = absolute(root, layout["launchers"]["renderer"])
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "probe-plugins.py")
+    if not renderer or not os.path.isfile(renderer) or not os.path.isfile(script):
+        return None
+    res = run_capture([renderer, "-t", script], cwd=os.path.dirname(renderer), timeout=180)
+    marker = "PARITY_PLUGIN_IDS_JSON:"
+    for line in res["stdout"].splitlines():
+        idx = line.find(marker)
+        if idx >= 0:
+            try:
+                ids = json.loads(line[idx + len(marker):].strip())
+                if isinstance(ids, list):
+                    return sorted(set(str(x) for x in ids))
+            except Exception:
+                pass
+    return None
+
+
 def run_capture(cmd, cwd=None, timeout=60):
     env = os.environ.copy()
     try:
@@ -383,6 +405,7 @@ def main():
         "ocio_configs": collect_ocio(root, layout),
         "python": collect_python(root, layout, args.probe, args.python_exe),
         "cycles": collect_cycles(root, layout),
+        "plugin_ids": collect_plugin_ids(root, layout, args.probe),
         "source_refs": {},
         "counts": {},
     }

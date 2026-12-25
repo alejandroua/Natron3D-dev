@@ -93,6 +93,6 @@
   "pending": [
     "Windows: refresh tools/win-build/ci/msys2-mingw64-archive-packages.txt + bootstrap with Python 3.13 + PySide6/Qt 6.9.x (or 6.11.x if py313 build exists); reconcile OIDN version (2.3.3 archive only)",
     "Update compare-manifests.py / allowlist.json to assert matrix versions in place of exact cross-platform version equality",
-    "Wire plugin-ID capture into manifests/CI/watcher; first live CI + watcher parity run"
+    "First live Windows Build + Linux Portable CI + watcher parity run (plugin IDs now captured automatically by collect-manifest.py --probe)"
   ]
 }
