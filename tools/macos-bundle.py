@@ -48,6 +48,38 @@ def is_macho(path):
     return magic in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbf\xba\xfe\xca")
 
 
+PYSIDE6_KEEP = ("QtAsyncio", "QtConcurrent", "QtCore", "QtGui", "QtNetwork",
+                "QtOpenGL", "QtOpenGLWidgets", "QtWidgets")
+
+STDLIB_SKIP = ("site-packages", "test", "idlelib", "tkinter", "turtledemo",
+               "ensurepip", "venv", "pydoc_data", "lib2to3", "__pycache__")
+
+
+def copy_pyside6(src, dst, keep):
+    """Copy only the PySide6 modules on the cross-platform allow-list.
+
+    Full PySide6 drags in Qt modules (3D, Multimedia, Quick3D, WebEngine, ...)
+    that are neither bundled nor needed; Linux keeps the same allow-list in
+    build-appimage.sh.  Non-Qt support files/dirs (support/, __init__.py, ...)
+    are copied; __pycache__ is skipped.
+    """
+    if not os.path.isdir(src):
+        return
+    os.makedirs(dst, exist_ok=True)
+    for name in sorted(os.listdir(src)):
+        s = os.path.join(src, name)
+        base = name.split(".")[0]
+        if name == "__pycache__":
+            continue
+        if base.startswith("Qt") and base not in keep:
+            continue
+        t = os.path.join(dst, name)
+        if os.path.isdir(s):
+            copy_tree(s, t, skip_dirs=("__pycache__",))
+        else:
+            shutil.copy2(os.path.realpath(s) if os.path.islink(s) else s, t)
+
+
 def copy_tree(src, dst, skip_dirs=()):
     if not os.path.isdir(src):
         return
@@ -225,12 +257,12 @@ def main():
     # by Natron itself and pull openblas/lapack, ~400 MB)
     libdst = os.path.join(pyhome, "lib", "python3.12")
     for entry in os.listdir(os.path.join(E, "lib", "python3.12")):
-        if entry in ("site-packages", "test", "__pycache__"):
+        if entry in STDLIB_SKIP:
             continue
         src = os.path.join(E, "lib", "python3.12", entry)
         dst = os.path.join(libdst, entry)
         if os.path.isdir(src):
-            copy_tree(src, dst)
+            copy_tree(src, dst, skip_dirs=("__pycache__",))
         else:
             os.makedirs(libdst, exist_ok=True)
             shutil.copy2(src, dst) if not os.path.islink(src) else None
@@ -245,7 +277,10 @@ def main():
         srcpkg = os.path.join(E, "lib", "python3.12", "site-packages", pkg)
         if not os.path.isdir(srcpkg):
             continue
-        copy_tree(srcpkg, os.path.join(sp, pkg))
+        if pkg == "PySide6":
+            copy_pyside6(srcpkg, os.path.join(sp, pkg), PYSIDE6_KEEP)
+        else:
+            copy_tree(srcpkg, os.path.join(sp, pkg), skip_dirs=("__pycache__",))
 
     # --- dylibs ----------------------------------------------------------
     os.makedirs(frameworks, exist_ok=True)

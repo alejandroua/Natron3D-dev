@@ -40,7 +40,7 @@ def probe(name, attrs):
     try:
         m = __import__(name)
     except Exception:
-        return None
+        return "absent"
     for a in attrs:
         v = getattr(m, a, None)
         if isinstance(v, str) and v:

@@ -33,7 +33,8 @@ RUNTIME_URL=https://github.com/AppImage/type2-runtime/releases/download/20251108
 RUNTIME_SHA=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 
 # PySide6 modules to keep. The rest would drag in all of Qt (WebEngine, 3D...).
-PYSIDE_KEEP="QtCore QtGui QtWidgets QtOpenGL QtOpenGLWidgets QtNetwork QtConcurrent"
+# Same allow-list as tools/win-build/06-install.sh and tools/macos-bundle.py.
+PYSIDE_KEEP="QtAsyncio QtCore QtGui QtWidgets QtOpenGL QtOpenGLWidgets QtNetwork QtConcurrent"
 
 # The tools are AppImages themselves; containers have no FUSE to mount them.
 export APPIMAGE_EXTRACT_AND_RUN=1

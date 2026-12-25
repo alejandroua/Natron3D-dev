@@ -87,11 +87,38 @@ fi
 log "Python stdlib (lib/python$PYV)"
 cp -r "$MINGW/lib/python$PYV" "$I/lib/python$PYV"
 # Drop test/dev-only payload from the stdlib copy: the 148 MB test suite,
-# 15 MB bytecode cache, IDLE/turtle demos, ensurepip/venv and pydoc data.
-# Runtime stdlib + site-packages/dist-packages stay untouched.
+# 15 MB bytecode cache, IDLE/turtle/tk GUI demos, ensurepip/venv and pydoc data.
+# The same prune list is used by Linux (build-appimage.sh) and macOS
+# (macos-bundle.py) so all three bundles expose the same stdlib surface.
 rm -rf "$I/lib/python$PYV/test" "$I/lib/python$PYV/idlelib" \
-       "$I/lib/python$PYV/turtledemo" "$I/lib/python$PYV/ensurepip" \
-       "$I/lib/python$PYV/venv" "$I/lib/python$PYV/pydoc_data"
+       "$I/lib/python$PYV/tkinter" "$I/lib/python$PYV/turtledemo" \
+       "$I/lib/python$PYV/ensurepip" "$I/lib/python$PYV/venv" \
+       "$I/lib/python$PYV/pydoc_data" "$I/lib/python$PYV/Tools"
+find "$I/lib/python$PYV" -type d -name __pycache__ -prune -exec rm -rf {} +
+
+# Keep one Python package surface on all three platforms: PySide6 allow-list
+# (same modules as the Linux AppImage / macOS bundle), shiboken6, qtpy,
+# packaging.  Drop MSYS2-only extras (OpenImageIO/PyOpenColorIO/imath/openvdb
+# .pyd bindings, caca, clang, shiboken6_generator) and the Ogre dist-packages
+# binding that Linux/macOS do not ship (Ogre DLLs stay in App/ if OIIO needs them).
+SP="$I/lib/python$PYV/site-packages"
+PY_SIDE_KEEP="QtAsyncio QtConcurrent QtCore QtGui QtNetwork QtOpenGL QtOpenGLWidgets QtWidgets"
+for entry in "$SP"/PySide6/*; do
+  [ -e "$entry" ] || continue
+  base="$(basename "$entry")"
+  mod="${base%%.*}"
+  case "$mod" in
+    Qt*)
+      case " $PY_SIDE_KEEP " in
+        *" $mod "*) ;;
+        *) rm -rf "$entry" ;;
+      esac ;;
+  esac
+done
+rm -rf "$SP/OpenImageIO" "$SP/PyOpenColorIO" "$SP/README.txt" "$SP/caca" "$SP/clang" \
+       "$SP"/imath*.pyd "$SP"/openvdb*.pyd "$SP/shiboken6_generator" \
+       "$SP"/*.dist-info "$SP"/*.egg-info \
+       "$I/lib/python$PYV/dist-packages"
 find "$I/lib/python$PYV" -type d -name __pycache__ -prune -exec rm -rf {} +
 
 # --- OFX plugins into .ofx.bundle/Contents/Win64 ---
