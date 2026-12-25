@@ -258,11 +258,16 @@ def main():
     pyhome = os.path.join(res, "python")
     # stdlib without site-packages (numpy/pip/setuptools/sqlalchemy are not used
     # by Natron itself and pull openblas/lapack, ~400 MB)
-    libdst = os.path.join(pyhome, "lib", "python3.12")
-    for entry in os.listdir(os.path.join(E, "lib", "python3.12")):
+    py_dirs = sorted(d for d in os.listdir(os.path.join(E, "lib"))
+                     if d.startswith("python3.") and os.path.isdir(os.path.join(E, "lib", d)))
+    if not py_dirs:
+        sys.exit("no lib/python3.X directory in %s" % E)
+    py_dir = py_dirs[-1]  # e.g. python3.13 (pinned by environment-macos.yml)
+    libdst = os.path.join(pyhome, "lib", py_dir)
+    for entry in os.listdir(os.path.join(E, "lib", py_dir)):
         if entry in STDLIB_SKIP:
             continue
-        src = os.path.join(E, "lib", "python3.12", entry)
+        src = os.path.join(E, "lib", py_dir, entry)
         dst = os.path.join(libdst, entry)
         if os.path.isdir(src):
             copy_tree(src, dst, skip_dirs=("__pycache__",))
@@ -275,9 +280,9 @@ def main():
     # bindings from the Python side; without it every launch logs
     # "Failed to import qtpy.QtCore" and PyPlugs that use Qt cannot run.
     # packaging is qtpy's only dependency.
-    sp = os.path.join(pyhome, "lib", "python3.12", "site-packages")
+    sp = os.path.join(pyhome, "lib", py_dir, "site-packages")
     for pkg in ("PySide6", "shiboken6", "qtpy", "packaging"):
-        srcpkg = os.path.join(E, "lib", "python3.12", "site-packages", pkg)
+        srcpkg = os.path.join(E, "lib", py_dir, "site-packages", pkg)
         if not os.path.isdir(srcpkg):
             continue
         if pkg == "PySide6":
