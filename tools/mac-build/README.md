@@ -110,21 +110,33 @@ Done in P1 so far (validated on the macOS VM against `build-mac`):
   framework paths) with the 5 OFX Lab plugins staged as `.ofx.bundle`.
   `06-bundle.sh` passes all 10 bundles plus `--lib-dir extra-deps/lib` and
   `/usr/local/lib`; `macos-bundle.py` copies absolute-install-name dylibs from
-  their exact real path (avoids mixing prefixes). VM verification: **10/10 OFX
-  bundles load** (Misc, CImg, IO, Arena, NikKit + 5 OFX Lab), `TOTAL_PLUGINS:
-  614`, `verify_natron.py DONE_OK`, bundle 1621 MB / 174 dylibs / DMG 619 MB;
+  their exact real path (avoids mixing prefixes). VM verification (new P2 env):
+  **10/10 OFX bundles load** (Misc, CImg, IO, Arena, NikKit + 5 OFX Lab),
+  `TOTAL_PLUGINS: 613` (plugin-ID set now identical to Windows, 613/613),
+  `verify_natron.py DONE_OK`, bundle 1658 MB / 174 dylibs / DMG 638 MB;
   `ReadSVG`/`ReadPDF`/`ReadCDR`/SeExpr/SeNoise/SoftThreshold present.
 
-- **P3-A/B done upstream-side:** Cycles is unified on `alejandroua/cycles`
-  commit `f75e5c32caa131eabe35e7f771c54db19c7eaa82` (= `feature/cycles-deep` +
-  `macos-debug` fixes: NanoVDB 32.x `bufferSize`, `NATRON_*_DEBUG` reports,
-  `NODE_DEFINE` mutex order); Windows/Linux/macOS configs all pin this SHA and
-  all enable `WITH_CYCLES_PATH_GUIDING=ON`.
+- **P1-B:** `openfx-misc` unified on `alejandroua/openfx-misc@3ca4afd` + patch
+  and `openfx-io` unified on `NatronGitHub/openfx-io@31ebb48` + regenerated
+  `openfx-io.patch` (macOS `-Wl,-exported_symbols_list` + FindSeExpr2 legacy
+  vars); macOS `05-plugins.sh` installs `IO.ofx.bundle` via `cmake --install`.
 
-Still open on macOS: **P1-B:** point `openfx-io` at `31ebb48` + patch once conda
-FFmpeg is pinned to 8.x (FFmpeg 9.1 removed `AVCodec::pix_fmts`; macOS currently
-builds `openfx-io` at `407918b`; plugin count 614 vs 613 on Windows reconciles
-with that switch). `openfx-misc` is already unified on `3ca4afd` + patch across
-all three. **P2** version pinning (Python 3.12 vs 3.13/3.14, Qt 6.12 vs 6.8/6.11,
-FFmpeg 8.1.2, OIIO 3.1.x, OCIO 2.5.2, OpenEXR 3.4.x, OpenVDB 13.x — P2-A spike
-confirmed conda-forge has all of these for osx-64). Baseline: `tools/parity/baseline/`.
+- **P3-A/B:** Cycles unified on `alejandroua/cycles`
+  commit `f75e5c32caa131eabe35e7f771c54db19c7eaa82` (= `feature/cycles-deep` +
+  `macos-debug` fixes); Windows/Linux/macOS configs all pin this SHA and all
+  enable `WITH_CYCLES_PATH_GUIDING=ON`. Probe scripts (`probe-plugins.py`,
+  `smoke-render.py`) pass on the rebuilt bundle.
+
+- **P2-D (done on VM):** `environment-macos.yml` pins Python 3.13 + libpython
+  3.13, Qt/PySide6 6.12.1 (documented Qt-minor exception vs Linux 6.8.3 /
+  Windows 6.11.2), OIIO 3.1.15, OCIO 2.5.2, OpenEXR 3.4.15, FFmpeg 8.1.2,
+  OpenVDB 13.0.0, Embree 4.4.1, OIDN 2.5.1, OpenSubdiv 3.7.0; Alembic 1.8.12
+  from source. Full clean rebuild (00-deps → 06-bundle) verified on the VM;
+  `00-deps.sh` refuses a stale env whose Python/PySide6 do not match the pins;
+  `macos-bundle.py` auto-detects the env's `lib/python3.X` tree.
+
+Still open: **P2-C** Windows archive closure refresh (Python 3.13, Qt/PySide6
+6.9.x/6.11.x, OIDN 2.5 exception or rebuild); matrix-driven comparator
+assertions; **CI**: first real Windows Build + Linux Portable runs with parity
+artifacts/smoke, then wire plugin-ID capture and flip `parityGate`. Baseline:
+`tools/parity/baseline/`.
