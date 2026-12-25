@@ -14,6 +14,8 @@ outside the explicit allow-list.
 | `compare-manifests.py` | Compares N manifests against `allowlist.json`, writes a Markdown report + optional JSON summary; exits 1 on unexplained differences. |
 | `allowlist.json` | Only OS-inherent differences go here, each with a reason. Everything else is a parity failure. |
 | `smoke-render.py` | Run inside `NatronRenderer -t` on every platform: PySide6 PNG write, openfx-io Read→Write render, CyclesRender CPU render; prints `SMOKE PASS/FAIL …` + `SMOKE RESULT DONE_OK`. Env: `PARITY_SMOKE_DIR`. |
+| `probe-plugins.py` | Run inside `NatronRenderer -t`: prints `PARITY_PLUGIN_IDS_JSON:[...]` (sorted unique plugin IDs) for cross-platform plugin-set comparison (P3-D). |
+| `matrix.json` | P2 candidate version matrix per platform + documented exceptions (Qt/PySide6 minor, OIDN, FFmpeg patch delta). |
 | `baseline/` | Manifests + report of the `natron-2.6-2026.12.24` release (baseline: 45 checks, 37 DIFF; Windows + macOS live probes). |
 | `../../PARITY.md` | The release contract (target versions, allowed exceptions, checklist). |
 
