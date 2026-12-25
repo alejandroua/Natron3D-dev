@@ -144,6 +144,15 @@ def main():
     if os.path.exists(stale) and os.path.exists(os.path.join(contents, "MacOS", "Natron")):
         os.remove(stale)
 
+    # natron-python: the Python launcher next to Natron / NatronRenderer, sharing
+    # the same Contents/Frameworks dylibs and Contents/Resources/python tree
+    # (parity with the Windows App/natron-python.exe and Linux usr/bin/natron-python).
+    py_launcher = os.path.join(args.build, "PythonBin", "natron-python")
+    if os.path.isfile(py_launcher):
+        shutil.copy2(py_launcher, os.path.join(contents, "MacOS", "natron-python"))
+    else:
+        print("  !! natron-python launcher not found at %s" % py_launcher)
+
     # --- resources -------------------------------------------------------
     res = os.path.join(contents, "Resources")
     os.makedirs(res, exist_ok=True)
