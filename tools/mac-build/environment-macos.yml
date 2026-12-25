@@ -4,7 +4,11 @@
 #
 # P2 parity pin (see tools/parity/matrix.json):
 #   Python 3.13 / OIIO 3.1.15 / OCIO 2.5.2 / OpenEXR 3.4.15 / FFmpeg 8.1.2 /
-#   OpenVDB 13.2.0 / Embree 4.4.1 / OIDN 2.5.1 / OpenSubdiv 3.7.0.
+#   OpenVDB 13.0.0 / Embree 4.4.1 / OIDN 2.5.1 / OpenSubdiv 3.7.0.
+#   libpython=3.13 is pinned explicitly: openvdb 13.2's osx-64 build pulls
+#   libpython 3.14, which leaves two libpython dylibs in the env and breaks
+#   CMake FindPython (use openvdb 13.0.0, matching Windows/Linux, whose py313
+#   build depends on libpython 3.13).
 #   Qt/PySide6 stay at 6.12.1 on macOS: conda-forge cannot co-install Qt 6.8.3 +
 #   PySide6 6.8.3 (ICU 75 / libxml2 2.13 ABI) with OIIO 3.1 / OCIO 2.5 / FFmpeg 8
 #   (ICU 78); Qt 6.12.1 is the solvable stack and is a documented P2 exception
@@ -14,6 +18,7 @@ channels:
   - conda-forge
 dependencies:
   - python=3.13
+  - libpython=3.13
   - cmake
   - ninja
   - pkg-config
@@ -43,7 +48,7 @@ dependencies:
   - freetype
   - glew
   # Cycles / FastVolumeRender / SplatRender
-  - openvdb=13.2.0
+  - openvdb=13.0.0
   - embree=4.4.1
   - openimagedenoise=2.5.1
   - nanovdb-dev

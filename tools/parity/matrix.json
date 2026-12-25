@@ -45,7 +45,7 @@
       "contract": "13.x",
       "windows": "13.0.0",
       "linux": "13 (image)",
-      "macos": "13.2.0"
+      "macos": "13.0.0"
     },
     "embree": {
       "contract": "4.4.x",
