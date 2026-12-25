@@ -107,6 +107,9 @@ jobs:
       - name: Build Natron + Cycles + OFX plugins
         env:
           MSYSTEM: MINGW64
+          NATRON_GIT_COMMIT: ${{ github.sha }}
+          NATRON_GIT_BRANCH: ${{ github.ref_name }}
+          NATRON_GIT_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
           $ErrorActionPreference = 'Stop'
           $rootPosix = (& 'C:\msys64\usr\bin\cygpath.exe' -u $env:GITHUB_WORKSPACE).Trim()

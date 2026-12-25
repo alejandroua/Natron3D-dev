@@ -5,15 +5,15 @@
   "anchor": "Python minor 3.13 exact; shared library targets below; Qt/PySide6 minor is a documented per-platform exception",
   "components": {
     "python": {
-      "contract": "minor 3.13",
-      "windows": "3.13.11 (MSYS2 archive has python-3.13.11-4; pin in refreshed archive closure)",
+      "contract": "3.13 on Linux + macOS; Windows 3.14.8 exception (MSYS2 archive PySide6 builds are cp312 6.8.2-6.10.1 or cp314 6.10.2-6.11.2, no cp313)",
+      "windows": "3.14.8 (current archived closure; exception)",
       "linux": "3.13 (ASWF VFXall CY2026 image)",
       "macos": "3.13.18 (conda-forge, pinned in tools/mac-build/environment-macos.yml)"
     },
     "qt_pyside6": {
       "contract": "major 6, PySide6 matches Qt within a platform",
       "exception": "conda-forge cannot co-install Qt 6.8.3 + PySide6 6.8.3 (ICU 75 / libxml2 2.13 ABI) with OIIO 3.1 / OCIO 2.5 / FFmpeg 8 (ICU 78); Qt 6.12.1 is the solvable macOS stack",
-      "windows": "6.11.2 (current archived closure, Python 3.14); Python 3.13 target candidates in MSYS2 archive: Qt 6.9.0-6.9.2 + PySide6 6.9.0-6.9.2 (archive has no qt6-base 6.8.x; PySide6 6.8.2 also archived)",
+      "windows": "6.11.2 (current archived closure, paired with Python 3.14 cp314 PySide6 6.11.2)",
       "linux": "6.8.3 (ASWF CY2026 image)",
       "macos": "6.12.1"
     },
@@ -91,7 +91,6 @@
     "linux": "ASWF VFXall CY2026 image already Python 3.13 / Qt 6.8.3 / OIIO 3.1 / OCIO 2.5 / OpenVDB 13; OpenPGL switched to v0.7.0"
   },
   "pending": [
-    "Windows: refresh tools/win-build/ci/msys2-mingw64-archive-packages.txt + bootstrap with Python 3.13 + PySide6/Qt 6.9.x (or 6.11.x if py313 build exists); reconcile OIDN version (2.3.3 archive only)",
     "Update compare-manifests.py / allowlist.json to assert matrix versions in place of exact cross-platform version equality",
     "First live Windows Build + Linux Portable CI + watcher parity run (plugin IDs now captured automatically by collect-manifest.py --probe)"
   ]
