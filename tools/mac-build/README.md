@@ -21,20 +21,22 @@ tools/mac-build/build-all.sh
 
 | Phase | What it does |
 |---|---|
-| `00-deps` | conda env from `environment-macos.yml`, C++ Alembic 1.8.8, flat Imath headers |
-| `01-sources` | Cycles / openfx-io / openfx-misc at pinned refs, wgpu-native v27 |
+| `00-deps` | pinned conda env from `environment-macos.yml` (Python 3.13, PySide6 6.12.1, OIIO 3.1.15, OCIO 2.5.2, FFmpeg 8.1.2, OpenEXR 3.4.15, OpenVDB 13.0.0, Embree 4.4.1, OIDN 2.5.1, OpenSubdiv 3.7.0), C++ Alembic 1.8.12, flat Imath headers; calls `00b-extra-deps.sh` |
+| `00b-extra-deps` | separate `extra-deps` conda prefix (ImageMagick 7.1.2-27, poppler 26.12, libxml2-devel, glib, autotools) + source librevenge 0.0.5 / libcdr 0.1.9 |
+| `01-sources` | Cycles / openfx-io / openfx-misc / openfx-arena / nik-kit-natron / openfx-upstream / natron-plugins at pinned refs, wgpu-native v27.0.4.0 |
 | `02-openpgl` | OpenPGL v0.7.0 into `../openpgl-install`, dylibs symlinked into the env |
 | `03-cycles` | Cycles static libs (CPU, deep output, OpenSubdiv, path guiding) |
 | `04-natron` | configure + build `build-mac/App/Natron.app` |
-| `05-plugins` | openfx-io + openfx-misc, as `.ofx.bundle` |
-| `06-bundle` | OCIO configs, `tools/macos-bundle.py`, `tools/macos-dmg.sh` |
+| `05-plugins` | 10 OFX bundles: openfx-io (with SeExpr 2.11), openfx-misc, Arena, NikKit + 5 OFX Lab plugins, installed as `.ofx.bundle` |
+| `06-bundle` | full Natron-v2.4 OCIO configs (9 dirs), community PyPlugs, `tools/macos-bundle.py`, `tools/macos-dmg.sh` |
 
 ## Layout
 
 The scripts expect the Natron checkout and its sibling builds to share a parent
-directory (`../cycles`, `../openfx-io`, `../openfx-misc`, `../wgpu`,
-`../openpgl-install`).  That is how the verified tree was laid out.  Override
-with `NATRON_ROOT=/some/other/dir`.
+directory (`../cycles`, `../openfx-io`, `../openfx-misc`, `../openfx-arena`,
+`../nik-kit-natron`, `../openfx`, `../natron-plugins`, `../wgpu`,
+`../openpgl-install`, `../extra-deps`).  That is how the verified tree was laid
+out.  Override with `NATRON_ROOT=/some/other/dir`.
 
 ## Configuration
 
@@ -42,6 +44,11 @@ with `NATRON_ROOT=/some/other/dir`.
 (`WITH_CYCLES`, `WITH_FASTVOLUME`, `WITH_OPENPGL`, `NATRON_ENABLE_TEST_HOOKS`),
 deployment target and the pinned commits.  Path guiding is compiled in but
 opt-in at run time (`NATRON_CYCLES_GUIDING=1`).
+
+The version contract and accepted exceptions are in `../../PARITY.md` and
+`../../tools/parity/matrix.json`; `environment-macos.yml` pins the macOS side
+of that contract and `00-deps.sh` refuses to reuse an env whose
+Python/PySide6 do not match.
 
 ## Things that are easy to get wrong
 
@@ -73,70 +80,87 @@ opt-in at run time (`NATRON_CYCLES_GUIDING=1`).
 - **Timing:** Cycles is the long phase (~40–60 min on 4 cores), Natron ~20 min,
   OpenPGL ~5 min.
 
-## Cross-platform parity (P0, in progress)
+## Cross-platform parity
 
 The release contract is `../../PARITY.md`; manifests + smoke render are in
 `../../tools/parity/`. The build script stays unchanged: the mac-build watcher
-runs `collect-refs.sh`, `collect-manifest.py --probe` and `smoke-render.py` on
-`dist/Natron.app` after `build-all.sh` and copies the results to
-`automation/logs/parity-macos-<short>.json` + `parity-smoke-macos-<short>.log`.
-Done in P1 so far (validated on the macOS VM against `build-mac`):
-- **P1-C:** `natron-plugins` cloned at the pinned `NATRON_PLUGINS_REF` (`b0c499fb`,
-  same as Windows/Linux) and merged into `Contents/Resources/PyPlugs` by
-  `macos-bundle.py --pyplugs` (`.git`/`.github`/`__pycache__` skipped) — 1709
-  PyPlug files, identical to the Windows/Linux bundles.
-- **P1-E:** `06-bundle.sh` passes `--full-ocio`; all 9 `Natron-v2.4` config dirs
-  ship in `Contents/Resources/OpenColorIO-Configs` (DMG ~605 MB instead of ~269 MB).
-- **P1-F:** `build-mac/PythonBin/natron-python` is copied to
-  `Contents/MacOS/natron-python` (rpath-fixed + signed); `python_main.cpp` calls
-  `setupMacBundleEnvironment()` so it uses `Contents/Resources/python`.
-  Verified with a clean env: `PySide6`/`shiboken6`/`qtpy` imports.
-- **P1-G:** PySide6 trimmed to the same 8-module allow-list as Windows/Linux
-  (`QtAsyncio`, `QtConcurrent`, `QtCore`, `QtGui`, `QtNetwork`, `QtOpenGL`,
-  `QtOpenGLWidgets`, `QtWidgets`); `site-packages` = `PySide6`, `shiboken6`,
-  `qtpy`, `packaging`; same stdlib prune list. No missing-Qt-dylib warnings
-  (bundle 1580 MB, 131 dylibs).
+mounts the freshly built `dist/Natron.dmg` read-only on the VM and runs
+`collect-refs.sh`, `collect-manifest.py --probe` and `smoke-render.py` against
+the mounted `Natron.app` (P1-H), copies the results to
+`automation/logs/parity-macos-<short>.json` + `parity-smoke-macos-<short>.log`,
+downloads the Windows/Linux parity artifacts of the same commit and compares
+all three (`compare-manifests.py` + `compare-smoke.py`). `"parityGate": true` in
+`automation/mac-build-watcher.json` blocks the DMG upload if collection fails or
+any unexplained diff remains.
 
-- **P1-A:** `01-sources.sh` clones `openfx-arena`, `nik-kit-natron` and upstream
-  `openfx` at the shared pins (+ submodules). `05-plugins.sh` applies
-  `openfx-misc.patch`, `nik-kit-natron.patch` and `openfx-arena.patch` (macOS
-  `-Wl,-exported_symbols_list` link fix), builds SeExpr 2.11 from source into
-  `extra-deps` (IO.ofx gets SeExpr/SeExprSimple/SeNoise/SeGrain nodes), builds
-  `Arena.ofx.bundle` (needs `00b-extra-deps.sh`: separate conda prefix with
-  ImageMagick 7.1.2-27, poppler 26.12, libxml2-devel, glib dev headers +
-  autotools, plus source-built librevenge 0.0.5 and libcdr 0.1.9 — the natron
-  env is not touched), installs `NikKit.ofx.bundle`, and runs `ofxlab/build.sh`
-  (macOS: bash 3.2 compatible, Darwin `-bundle` + deployment target, OpenGL/OpenCL
-  framework paths) with the 5 OFX Lab plugins staged as `.ofx.bundle`.
-  `06-bundle.sh` passes all 10 bundles plus `--lib-dir extra-deps/lib` and
-  `/usr/local/lib`; `macos-bundle.py` copies absolute-install-name dylibs from
-  their exact real path (avoids mixing prefixes). VM verification (new P2 env):
-  **10/10 OFX bundles load** (Misc, CImg, IO, Arena, NikKit + 5 OFX Lab),
-  `TOTAL_PLUGINS: 613` (plugin-ID set now identical to Windows, 613/613),
-  `verify_natron.py DONE_OK`, bundle 1658 MB / 174 dylibs / DMG 638 MB;
-  `ReadSVG`/`ReadPDF`/`ReadCDR`/SeExpr/SeNoise/SoftThreshold present.
+Verified state (commit `ff61a371a`, live 3-way report in
+`automation/logs/parity-ff61a37/`): **40 checks — 33 pass, 7 allowed, 0 DIFF**;
+smoke render identical on all three (`cycles` 1920x1080 max 255 mean 108.24,
+`io_read_write` 1920x1080 max 240 mean 0.43); **613 plugin IDs** identical;
+10 OFX bundles, 1709 PyPlugs, 9 OCIO configs, 3 launchers on all three.
 
-- **P1-B:** `openfx-misc` unified on `alejandroua/openfx-misc@3ca4afd` + patch
-  and `openfx-io` unified on `NatronGitHub/openfx-io@31ebb48` + regenerated
-  `openfx-io.patch` (macOS `-Wl,-exported_symbols_list` + FindSeExpr2 legacy
-  vars); macOS `05-plugins.sh` installs `IO.ofx.bundle` via `cmake --install`.
-
+MacOS specifics (validated on the macOS VM):
+- **P1-A/B:** `openfx-arena`, `nik-kit-natron`, upstream `openfx` (+ submodules)
+  cloned at the shared pins; `05-plugins.sh` applies `openfx-misc.patch`,
+  `nik-kit-natron.patch`, `openfx-arena.patch` and the regenerated
+  `openfx-io.patch` (`-Wl,-exported_symbols_list` + FindSeExpr2 legacy vars),
+  builds SeExpr 2.11 into `extra-deps`, `Arena.ofx.bundle`, `NikKit.ofx.bundle`
+  and the 5 OFX Lab `.ofx.bundle`s. `06-bundle.sh` passes `--lib-dir extra-deps/lib`
+  and `/usr/local/lib`; `macos-bundle.py` copies absolute-install-name dylibs.
+- **P1-C/E/F/G:** `natron-plugins` pinned (`b0c499fb`) merged into PyPlugs;
+  `--full-ocio` ships all 9 `Natron-v2.4` configs; `natron-python` launcher uses
+  `setupMacBundleEnvironment()`; PySide6 trimmed to the same 8-module allow-list,
+  `site-packages` = `PySide6`, `shiboken6`, `qtpy`, `packaging`, shared stdlib
+  prune list.
+- **P1-H:** DMG contents are verified by mounting (`hdiutil attach -nobrowse
+  -readonly`) and running the collector + smoke render against the mounted app;
+  ad-hoc signing stays; install note below + DMG `README.txt`.
+- **P2-D:** `environment-macos.yml` pins Python 3.13 + libpython 3.13,
+  Qt/PySide6 6.12.1 (documented Qt-minor exception vs Linux 6.8.3 / Windows
+  6.11.2), OIIO 3.1.15, OCIO 2.5.2, OpenEXR 3.4.15, FFmpeg 8.1.2, OpenVDB 13.0.0,
+  Embree 4.4.1, OIDN 2.5.1, OpenSubdiv 3.7.0; Alembic 1.8.12 from source.
+  `00-deps.sh` refuses a stale env; `macos-bundle.py` auto-detects `lib/python3.X`.
 - **P3-A/B:** Cycles unified on `alejandroua/cycles`
-  commit `f75e5c32caa131eabe35e7f771c54db19c7eaa82` (= `feature/cycles-deep` +
-  `macos-debug` fixes); Windows/Linux/macOS configs all pin this SHA and all
-  enable `WITH_CYCLES_PATH_GUIDING=ON`. Probe scripts (`probe-plugins.py`,
-  `smoke-render.py`) pass on the rebuilt bundle.
+  `f75e5c32caa131eabe35e7f771c54db19c7eaa82`; Windows/Linux/macOS pin the same
+  SHA and enable `WITH_CYCLES_PATH_GUIDING=ON`.
+- Windows keeps the archived MSYS2 closure (Python 3.14.8 / PySide6 6.11.2);
+  Linux uses the ASWF CY2026 image (Python 3.13 / PySide6 6.8.3). Accepted
+  exceptions are listed in `../../PARITY.md` + `../../tools/parity/allowlist.json`.
 
-- **P2-D (done on VM):** `environment-macos.yml` pins Python 3.13 + libpython
-  3.13, Qt/PySide6 6.12.1 (documented Qt-minor exception vs Linux 6.8.3 /
-  Windows 6.11.2), OIIO 3.1.15, OCIO 2.5.2, OpenEXR 3.4.15, FFmpeg 8.1.2,
-  OpenVDB 13.0.0, Embree 4.4.1, OIDN 2.5.1, OpenSubdiv 3.7.0; Alembic 1.8.12
-  from source. Full clean rebuild (00-deps → 06-bundle) verified on the VM;
-  `00-deps.sh` refuses a stale env whose Python/PySide6 do not match the pins;
-  `macos-bundle.py` auto-detects the env's `lib/python3.X` tree.
+## macOS install note
 
-Still open: **P2-C** Windows archive closure refresh (Python 3.13, Qt/PySide6
-6.9.x/6.11.x, OIDN 2.5 exception or rebuild); matrix-driven comparator
-assertions; **CI**: first real Windows Build + Linux Portable runs with parity
-artifacts/smoke, then wire plugin-ID capture and flip `parityGate`. Baseline:
-`tools/parity/baseline/`.
+The build is **ad-hoc signed, not Developer ID signed or notarized** (out of
+scope). On first launch either **right-click `Natron.app` → Open → Open**, or
+run:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Natron.app
+```
+
+The disk image contains `Natron.app`, an `Applications` symlink and `README.txt`
+with the build string and known gaps. `x86_64` only (Rosetta 2 on Apple Silicon),
+Cycles CPU-only, and `Histogram`/colour picker need
+`Preferences > GPU > OpenGL Rendering = Disabled` (default).
+
+## Manual QA checklist (release candidate)
+
+- `verify_natron.py` → `TOTAL_PLUGINS: 613` + `DONE_OK`; plugin IDs identical to
+  the Windows/Linux manifests (`probe-plugins.py`).
+- The three parity manifests compare clean with
+  `python3 tools/parity/compare-manifests.py --allowlist tools/parity/allowlist.json`
+  (0 DIFF; only allow-listed Python/Qt/packaging differences) and
+  `compare-smoke.py` passes on all three smoke logs.
+- Mount the DMG (`hdiutil attach -nobrowse -readonly dist/Natron.dmg`), copy
+  `Natron.app` to a clean `/Applications`, clear quarantine (`xattr -dr
+  com.apple.quarantine`), launch `Natron` (viewer opens, no missing-dylib error),
+  run `NatronRenderer --version` (prints the release commit/branch) and
+  `natron-python -c "import PySide6, shiboken6, qtpy; print('OK')"`.
+- Load a Read node, apply `Grade` + `SeExprSimple`, render a short sequence;
+  open the `CyclesRender` node and render a single frame (CPU, no GPU kernels).
+- Check OFX bundles load (Misc, CImg, IO, Arena, NikKit, GridWrap, UVGen,
+  SharpenZ, TimeWarp, ZDefocusZ), community PyPlugs appear in the Plugins menu,
+  and OCIO config selector lists all 9 `Natron-v2.4` configs.
+- Record DMG / zip / AppImage sizes (size sanity gate 5) and confirm the release
+  has exactly 6 assets in canonical order (no debug/tarball/glibc artifacts).
+
+Baseline (pre-P3 release `natron-2.6-2026.12.24`): `tools/parity/baseline/`.
