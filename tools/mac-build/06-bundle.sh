@@ -22,7 +22,7 @@ fi
 log "bundling (this copies ~150 dylibs, full OCIO configs, PyPlugs and ad-hoc signs everything)"
 python3 "$NATRON_DIR/tools/macos-bundle.py" \
   --build "$BUILD_DIR" --out "$DIST_DIR" --env "$CONDA_ENV" \
-  --ofx "$OPENFX_IO_DIR/build/Plugins" \
+  --ofx "$OPENFX_IO_DIR/build" \
   --ofx "$OPENFX_MISC_DIR/build" \
   --ofx "$OPENFX_ARENA_DIR/build" \
   --ofx "$NIK_KIT_DIR/build" \

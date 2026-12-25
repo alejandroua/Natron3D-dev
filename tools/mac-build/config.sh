@@ -53,7 +53,9 @@ CYCLES_REF="f75e5c32caa131eabe35e7f771c54db19c7eaa82"
 OPENFX_MISC_REPO="https://github.com/alejandroua/openfx-misc.git"
 OPENFX_MISC_REF="3ca4afdfa465bfd7bafcc4158e7e5191b409cb1f"  # macos: -Wl,-exported_symbols_list, no -bundle
 OPENFX_IO_REPO="https://github.com/NatronGitHub/openfx-io.git"
-OPENFX_IO_REF="407918b0ae12e1644c9b789f80a5a2aae2d322a6"
+# Same pinned commit as Windows/Linux + tools/win-build/patches/openfx-io.patch
+# (P1-B; macOS-specific -Wl,-exported_symbols_list and FindSeExpr2 fixes are in the patch).
+OPENFX_IO_REF="31ebb488d0b4aec52e92ec94cdc30da277091d30"
 # OFX plugins shared with Windows/Linux (same pins as tools/win-build/config.sh).
 OPENFX_ARENA_REPO="https://github.com/NatronGitHub/openfx-arena.git"
 OPENFX_ARENA_REF="49e4d5fc197a637196c1a7decab7f97751b867f6"

@@ -77,11 +77,14 @@ else
   ok "SeExpr $SEEXPR_VERSION installed in $EXTRA_DEPS_PREFIX"
 fi
 
-log "openfx-io: configure + build"
+log "openfx-io: configure + build + install"
+apply_patch "$OPENFX_IO_DIR" "$PATCHES/openfx-io.patch"
 cmake -S "$OPENFX_IO_DIR" -B "$OPENFX_IO_DIR/build" "${CMAKE_COMMON[@]}"
 cmake --build "$OPENFX_IO_DIR/build" -j"$(jobs_n)"
-[ -d "$OPENFX_IO_DIR/build/Plugins/IO.ofx.bundle" ] || die "openfx-io incomplete (IO.ofx.bundle missing)"
-ok "openfx-io built (IO.ofx)"
+cmake --install "$OPENFX_IO_DIR/build" --prefix "$OPENFX_IO_DIR/build"
+[ -f "$OPENFX_IO_DIR/build/IO.ofx.bundle/Contents/MacOS/IO.ofx" ] \
+  || die "openfx-io incomplete (IO.ofx.bundle/Contents/MacOS/IO.ofx missing)"
+ok "openfx-io bundle built (IO.ofx, with SeExpr)"
 
 log "openfx-arena: configure + build + install"
 apply_patch "$OPENFX_ARENA_DIR" "$PATCHES/openfx-arena.patch"
