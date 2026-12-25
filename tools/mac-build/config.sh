@@ -48,6 +48,10 @@ OPENFX_MISC_REPO="https://github.com/alejandroua/openfx-misc.git"
 OPENFX_MISC_REF="3ca4afdfa465bfd7bafcc4158e7e5191b409cb1f"  # macos: -Wl,-exported_symbols_list, no -bundle
 OPENFX_IO_REPO="https://github.com/NatronGitHub/openfx-io.git"
 OPENFX_IO_REF="407918b0ae12e1644c9b789f80a5a2aae2d322a6"
+# Community PyPlugs, same pinned commit as Windows/Linux (tools/win-build/config.sh).
+NATRON_PLUGINS_REPO="https://github.com/NatronGitHub/natron-plugins.git"
+NATRON_PLUGINS_REF="b0c499fb6391024f54be9f26ed41b5cf7475d574"
+NATRON_PLUGINS_DIR="$NATRON_ROOT/natron-plugins"
 OPENPGL_VERSION="v0.7.0"
 WGPU_VERSION="v27.0.4.0"
 ALEMBIC_VERSION="1.8.8"

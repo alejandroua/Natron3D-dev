@@ -55,7 +55,9 @@ NIK_KIT_REF="692201dde7e891895044a7ed224ffe6e37c0c66a"
 # SharpenZ, TimeWarp, ZDefocusZ), which are written against the upstream Support library and
 # not against libs/OpenFX. https://github.com/AcademySoftwareFoundation/openfx
 OFXLAB_OPENFX_REF="4249fe1b590a7e65caf4b1e4693b6b53220703f5"
-# natron-plugins is content only (no patch); tracks tip. Built-with: b0c499fb6391024f54be9f26ed41b5cf7475d574
+# natron-plugins is content only (no patch); pinned so all three platforms ship the
+# same community PyPlugs (was b0c499fb6391024f54be9f26ed41b5cf7475d574 tip).
+NATRON_PLUGINS_REF="b0c499fb6391024f54be9f26ed41b5cf7475d574"
 
 # ---- Toolchain location ---------------------------------------------
 MINGW="/c/msys64/mingw64"

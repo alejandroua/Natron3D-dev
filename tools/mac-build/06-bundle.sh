@@ -7,8 +7,9 @@ require_macos; use_env
 [ -d "$BUILD_DIR/App/Natron.app" ] || die "no $BUILD_DIR/App/Natron.app — run ./04-natron.sh first"
 
 # OCIO configs are mandatory at runtime (the OFX IO plugin aborts without one).
-# The bundler copies build-mac/Resources/OpenColorIO-Configs/<cfg>; "natron" is
-# the only config shipped by default (--full-ocio adds aces_1.0.1, ~830 MB).
+# The bundler copies build-mac/Resources/OpenColorIO-Configs/<cfg>; the full
+# Natron-v2.4 set is shipped for parity with the Windows/Linux bundles
+# (--full-ocio; aces_1.0.1 alone is ~830 MB).
 OCIO_ROOT="$BUILD_DIR/Resources/OpenColorIO-Configs"
 if [ ! -d "$OCIO_ROOT/natron" ]; then
   log "fetching the OCIO configs ($OCIO_CONFIGS_TAG)"
@@ -18,11 +19,13 @@ if [ ! -d "$OCIO_ROOT/natron" ]; then
   mv "$BUILD_DIR/Resources/OpenColorIO-Configs-$OCIO_CONFIGS_TAG" "$OCIO_ROOT"
 fi
 
-log "bundling (this copies ~150 dylibs and ad-hoc signs everything)"
+log "bundling (this copies ~150 dylibs, full OCIO configs, PyPlugs and ad-hoc signs everything)"
 python3 "$NATRON_DIR/tools/macos-bundle.py" \
   --build "$BUILD_DIR" --out "$DIST_DIR" --env "$CONDA_ENV" \
   --ofx "$OPENFX_IO_DIR/build/Plugins" \
-  --ofx "$OPENFX_MISC_DIR/build"
+  --ofx "$OPENFX_MISC_DIR/build" \
+  --pyplugs "$NATRON_PLUGINS_DIR" \
+  --full-ocio
 
 [ -x "$DIST_DIR/Natron.app/Contents/MacOS/Natron" ] || die "bundled app is incomplete"
 # The bundle must not depend on the conda env or on $HOME.

@@ -99,12 +99,14 @@ jobs:
           arena=$(grep -m1 '^OPENFX_ARENA_REF=' "$cfg" | cut -d'"' -f2)
           nikkit=$(grep -m1 '^NIK_KIT_REF=' "$cfg" | cut -d'"' -f2)
           ofxup=$(grep -m1 '^OFXLAB_OPENFX_REF=' "$cfg" | cut -d'"' -f2)
-          [ -n "$misc" ] && [ -n "$io" ] && [ -n "$arena" ] && [ -n "$nikkit" ] && [ -n "$ofxup" ] || { echo "::error::could not read plugin refs from $cfg"; exit 1; }
+          plugins=$(grep -m1 '^NATRON_PLUGINS_REF=' "$cfg" | cut -d'"' -f2)
+          [ -n "$misc" ] && [ -n "$io" ] && [ -n "$arena" ] && [ -n "$nikkit" ] && [ -n "$ofxup" ] && [ -n "$plugins" ] || { echo "::error::could not read plugin refs from $cfg"; exit 1; }
           echo "misc=$misc" >> "$GITHUB_OUTPUT"
           echo "io=$io" >> "$GITHUB_OUTPUT"
           echo "arena=$arena" >> "$GITHUB_OUTPUT"
           echo "nikkit=$nikkit" >> "$GITHUB_OUTPUT"
           echo "ofxup=$ofxup" >> "$GITHUB_OUTPUT"
+          echo "plugins=$plugins" >> "$GITHUB_OUTPUT"
 
       - name: Checkout openfx-misc
         uses: actions/checkout@v7.0.1
@@ -150,6 +152,7 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           repository: NatronGitHub/natron-plugins
+          ref: ${{ steps.refs.outputs.plugins }}
           path: natron-plugins
 
       - name: Checkout Cycles fork

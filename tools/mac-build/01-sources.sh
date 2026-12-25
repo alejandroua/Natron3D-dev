@@ -5,9 +5,10 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; source "$HERE/config.sh"; 
 require_macos
 mkdir -p "$NATRON_ROOT"
 
-clone_at "$CYCLES_REPO"      "$CYCLES_REF"      "$CYCLES_DIR"
-clone_at "$OPENFX_MISC_REPO" "$OPENFX_MISC_REF" "$OPENFX_MISC_DIR"
-clone_at "$OPENFX_IO_REPO"   "$OPENFX_IO_REF"   "$OPENFX_IO_DIR"
+clone_at "$CYCLES_REPO"        "$CYCLES_REF"        "$CYCLES_DIR"
+clone_at "$OPENFX_MISC_REPO"   "$OPENFX_MISC_REF"   "$OPENFX_MISC_DIR"
+clone_at "$OPENFX_IO_REPO"     "$OPENFX_IO_REF"     "$OPENFX_IO_DIR"
+clone_at "$NATRON_PLUGINS_REPO" "$NATRON_PLUGINS_REF" "$NATRON_PLUGINS_DIR"
 
 # This repo vendors OpenFX HostSupport, SequenceParsing and breakpad as
 # submodules.  A plain clone leaves them empty and CMake then fails on

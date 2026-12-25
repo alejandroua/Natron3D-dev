@@ -48,10 +48,12 @@ def is_macho(path):
     return magic in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbf\xba\xfe\xca")
 
 
-def copy_tree(src, dst):
+def copy_tree(src, dst, skip_dirs=()):
     if not os.path.isdir(src):
         return
     for root, dirs, files in os.walk(src):
+        if skip_dirs:
+            dirs[:] = [d for d in dirs if d not in skip_dirs]
         for d in dirs:
             rel = os.path.relpath(os.path.join(root, d), src)
             os.makedirs(os.path.join(dst, rel), exist_ok=True)
@@ -88,10 +90,13 @@ def main():
     ap.add_argument("--out", default="dist")
     ap.add_argument("--env", default=os.path.expanduser("~/miniforge3/envs/natron"))
     ap.add_argument("--full-ocio", action="store_true",
-                    help="ship every OCIO config (aces_1.0.1 alone is ~830 MB)")
+                    help="ship every OCIO config (all Natron-v2.4 configs; aces_1.0.1 alone is ~830 MB)")
     ap.add_argument("--ofx", action="append", metavar="DIR",
                     help="directory holding *.ofx.bundle (repeatable; default: "
                          "~/openfx-io/build/Plugins and ~/openfx-misc/build)")
+    ap.add_argument("--pyplugs", action="append", metavar="DIR",
+                    help="extra PyPlugs directory merged over build/Plugins/PyPlugs "
+                         "(e.g. the pinned community natron-plugins checkout; repeatable)")
     args = ap.parse_args()
     if not args.ofx:
         args.ofx = [os.path.expanduser("~/openfx-io/build/Plugins"),
@@ -183,9 +188,15 @@ def main():
     # PlugIns are treated as nested code, so the outer signature fails on the
     # first .png ("code object is not signed at all") and the whole .app stays
     # unsigned.
+    pyplugs_skip = ("__pycache__", ".git", ".github")
     pyplugs_src = os.path.join(args.build, "Plugins", "PyPlugs")
     pyplugs_dst = os.path.join(res, "PyPlugs")
-    copy_tree(pyplugs_src, pyplugs_dst)
+    copy_tree(pyplugs_src, pyplugs_dst, skip_dirs=pyplugs_skip)
+    for extra in (args.pyplugs or []):
+        if os.path.isdir(extra):
+            copy_tree(extra, pyplugs_dst, skip_dirs=pyplugs_skip)
+        else:
+            print("  !! PyPlugs dir not found: %s" % extra)
     if os.path.isdir(pyplugs_dst):
         pyplugs_link = os.path.join(plugins, "PyPlugs")
         if os.path.islink(pyplugs_link) or os.path.exists(pyplugs_link):
