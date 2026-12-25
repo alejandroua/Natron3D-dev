@@ -50,4 +50,7 @@ for h in "$CONDA_ENV"/include/Imath/*.h; do
   ln -sf "Imath/$(basename "$h")" "$CONDA_ENV/include/$(basename "$h")"
 done
 
+# --- extra-deps prefix: Arena (ImageMagick/poppler/libcdr/librevenge) ----
+bash "$HERE/00b-extra-deps.sh"
+
 ok "Phase 00 (deps) complete"
