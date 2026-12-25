@@ -1,8 +1,34 @@
 {
   "schema": 1,
-  "status": "p2-candidate",
+  "status": "active",
   "updated": "2026-12-25",
   "anchor": "Python minor 3.13 exact; shared library targets below; Qt/PySide6 minor is a documented per-platform exception",
+  "contract_assertions": {
+    "python.minor": {
+      "windows": "3\\.14",
+      "linux": "3\\.13",
+      "macos": "3\\.13"
+    },
+    "python.packages.pyside6": {
+      "windows": "6\\.11\\.[0-9]+",
+      "linux": "6\\.8\\.[0-9]+",
+      "macos": "6\\.12\\.[0-9]+"
+    },
+    "python.packages.shiboken6": {
+      "windows": "6\\.11\\.[0-9]+",
+      "linux": "6\\.8\\.[0-9]+",
+      "macos": "6\\.12\\.[0-9]+"
+    },
+    "python.packages.qtpy": {
+      "any": "2\\.4\\.[0-9]+"
+    },
+    "source_refs.wgpu.version": {
+      "any": "v27\\.0\\.4\\.0"
+    },
+    "source_refs.cycles.commit": {
+      "any": "f75e5c32caa131eabe35e7f771c54db19c7eaa82"
+    }
+  },
   "components": {
     "python": {
       "contract": "3.13 on Linux + macOS; Windows 3.14.8 exception (MSYS2 archive PySide6 builds are cp312 6.8.2-6.10.1 or cp314 6.10.2-6.11.2, no cp313)",
@@ -87,11 +113,9 @@
   "verification": {
     "macos_conda_solver": "2026-12-25: conda create --dry-run with the pinned tools/mac-build/environment-macos.yml dependency set solved (Python 3.13.18, libpython 3.13, Qt/PySide6 6.12.1, OIIO 3.1.15, OCIO 2.5.2, FFmpeg 8.1.2, OpenEXR 3.4.15, OpenVDB 13.0.0, Embree 4.4.1, OIDN 2.5.1, OpenSubdiv 3.7.0)",
     "macos_full_rebuild": "2026-12-25: clean VM rebuild (00-deps -> 06-bundle) verified: Python 3.13.18, PySide6 6.12.1, 10/10 OFX bundles, 613 plugin IDs identical to Windows, verify_natron DONE_OK, smoke-render DONE_OK, bundle 1658 MB / DMG 638 MB",
-    "windows_archive": "2026-12-25: repo.msys2.org/mingw/mingw64 lists Python 3.13.11, Qt 6.9.0-6.9.2 / PySide6 6.8.2-6.9.2 / Qt 6.10-6.12, OIIO 3.1.15, OCIO 2.5.2, FFmpeg 8.1.2, OpenEXR 3.4.9/3.4.16, OpenVDB 13.0.0, OpenPGL 0.7.0, OIDN 2.3.3, Embree 4.4.1; closure repin pending (Python 3.13 + PySide6 6.9.x likely with Qt 6.9.x)",
-    "linux": "ASWF VFXall CY2026 image already Python 3.13 / Qt 6.8.3 / OIIO 3.1 / OCIO 2.5 / OpenVDB 13; OpenPGL switched to v0.7.0"
+    "windows_archive": "2026-12-25: repo.msys2.org/mingw/mingw64 archive has no cp313 PySide6/Shiboken6 (only cp312 6.8.2-6.10.1 and cp314 6.10.2-6.11.2) and no qt6-base 6.8.x, so Windows keeps the pinned closure Python 3.14.8 + Qt/PySide6 6.11.2 + OIDN 2.3.3",
+    "linux": "ASWF VFXall CY2026 image provides Python 3.13 / Qt+PySide6 6.8.3 / OIIO 3.1 / OCIO 2.5 / OpenVDB 13; OpenPGL switched to v0.7.0; FFmpeg n8.0.3 source build",
+    "live_three_way": "2026-12-25: ff61a371a Windows Build + Linux Portable + macOS watcher parity report green: 40 checks (33 pass, 7 allowed, 0 DIFF), smoke PASS (0 diffs), 613 plugin IDs identical; parityGate=true enabled"
   },
-  "pending": [
-    "Update compare-manifests.py / allowlist.json to assert matrix versions in place of exact cross-platform version equality",
-    "First live Windows Build + Linux Portable CI + watcher parity run (plugin IDs now captured automatically by collect-manifest.py --probe)"
-  ]
+  "pending": []
 }

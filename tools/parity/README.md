@@ -16,7 +16,7 @@ outside the explicit allow-list.
 | `smoke-render.py` | Run inside `NatronRenderer -t` on every platform: PySide6 PNG write, openfx-io Read→Write render, CyclesRender CPU render; prints `SMOKE PASS/FAIL …` + `SMOKE RESULT DONE_OK`. Env: `PARITY_SMOKE_DIR`. |
 | `probe-plugins.py` | Run inside `NatronRenderer -t`: prints `PARITY_PLUGIN_IDS_JSON:[...]` (sorted unique plugin IDs) for cross-platform plugin-set comparison (P3-D). |
 | `compare-smoke.py` | Compares `smoke-render.py` logs from the three platforms: requires `SMOKE RESULT DONE_OK`, exact `dims`, `max_rgb`/`mean_rgb` within tolerance (P3-C). |
-| `matrix.json` | P2 candidate version matrix per platform + documented exceptions (Qt/PySide6 minor, OIDN, FFmpeg patch delta). |
+| `matrix.json` | Pinned version matrix per platform + documented exceptions (Qt/PySide6 minor, Windows Python 3.14, OIDN, FFmpeg patch delta) + `contract_assertions`: per-platform regex assertions on manifest values, enforced by `compare-manifests.py` (P2-B). |
 | `baseline/` | Manifests + report of the `natron-2.6-2026.12.24` release (baseline: 45 checks, 8 pass, 1 allowed, 36 DIFF; Windows + macOS live probes). |
 | `../../PARITY.md` | The release contract (target versions, allowed exceptions, checklist). |
 
@@ -73,6 +73,15 @@ drift, and `python.stdlib_dirs` (Python-minor/OS-specific modules; the shared
 prune list is enforced by the build scripts and `site_packages`/`pyside6_modules`
 are checked exactly).
 
+Matrix assertions (`matrix.json` → `contract_assertions`) are checked
+independently of cross-platform equality: each key lists either a regex per
+platform (`{"windows": "...", "linux": "...", "macos": "..."}`) or
+`{"any": "..."}` for the same value on every platform. `compare-manifests.py`
+auto-loads `matrix.json` from the allow-list directory (override with
+`--matrix <path>`) and reports them as `matrix.<key>` rows. The pinned values are Python minor
+(3.14 Windows / 3.13 Linux+macOS), PySide6/shiboken6 minor per platform, qtpy
+2.4.x, wgpu `v27.0.4.0`, and the unified Cycles commit `f75e5c32…`.
+
 ## Usage
 
 ```bash
@@ -108,10 +117,18 @@ inspection of a foreign-platform tree. Without `--probe`, version fields are
 - **Linux Portable** (`.github/workflows/linux-portable.yml`): inside the build
   container, extracts `Natron-$NAME.AppImage` with `--appimage-extract`, collects
   refs + manifest from `squashfs-root`, uploads internal artifact `parity-linux`.
-- **macOS watcher** (`automation/mac-build-watcher.ps1`): after the VM build, runs
-  the collector on `dist/Natron.app` over SSH, copies `parity-macos-<short>.json`
-  and `parity-refs-macos-<short>.json` into `automation/logs/` and records the
-  manifest path in `mac-build-watcher-state.json`.
+- **macOS watcher** (`automation/mac-build-watcher.ps1`): after the VM build,
+  mounts `dist/Natron.dmg` read-only on the VM (`hdiutil attach -nobrowse
+  -readonly -mountpoint …`), runs the collector + smoke render against the
+  mounted `Natron.app` (P1-H), copies `parity-macos-<short>.json`,
+  `parity-refs-macos-<short>.json` and `parity-smoke-macos-<short>.log` into
+  `automation/logs/`, downloads the `parity-windows` / `parity-linux` artifacts
+  of the same commit, and runs `compare-manifests.py` + `compare-smoke.py`
+  (`automation/logs/parity-<short>/`). `parityGate: true` (default in
+  `automation/mac-build-watcher.json`) blocks the upload on any failure/DIFF.
 
-These manifests are **internal CI artifacts**, never release assets. Once a
-baseline exists, the comparator becomes a release gate (P0/P1 completion).
+These manifests are **internal CI artifacts**, never release assets. The
+comparator + smoke comparison are the release gate: live 3-way report for
+`ff61a371a` is `automation/logs/parity-ff61a37/` (40 checks — 33 pass, 7
+allowed, 0 DIFF before the six matrix assertion rows; smoke PASS with 0 diffs;
+613 plugin IDs identical).

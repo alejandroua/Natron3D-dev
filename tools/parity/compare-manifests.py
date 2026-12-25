@@ -150,6 +150,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("manifests", nargs="+", help="manifest JSON files (one per platform)")
     ap.add_argument("--allowlist", default=None, help="allowlist JSON (see README.md)")
+    ap.add_argument("--matrix", default=None, help="version matrix JSON (default: matrix.json next to the allowlist, if present)")
     ap.add_argument("--out", default=None, help="write the Markdown report here")
     ap.add_argument("--json-out", default=None, help="write machine-readable results here")
     args = ap.parse_args()
@@ -184,6 +185,23 @@ def main():
             allow["allowed_differences"] = dict(raw.get("allowed_differences", {}))
         except Exception as e:  # noqa: BLE001
             sys.exit("cannot read allowlist %s: %s" % (args.allowlist, e))
+
+    # Matrix-driven contract assertions (P2-B): matrix.json carries
+    # platform-specific regex patterns for the pinned manifest values. It is
+    # picked up automatically when it sits next to the allow-list.
+    assertions = {}
+    matrix_path = args.matrix
+    if not matrix_path and args.allowlist:
+        candidate = os.path.join(os.path.dirname(os.path.abspath(args.allowlist)), "matrix.json")
+        if os.path.isfile(candidate):
+            matrix_path = candidate
+    if matrix_path:
+        try:
+            with open(matrix_path, "r", encoding="utf-8") as f:
+                raw_matrix = json.load(f)
+            assertions = dict(raw_matrix.get("contract_assertions", {}))
+        except Exception as e:  # noqa: BLE001
+            sys.exit("cannot read matrix %s: %s" % (matrix_path, e))
 
     # Build the list of checks: (key, label, kind, getter).
     checks = []
@@ -290,6 +308,35 @@ def main():
                     details.append("- " + "; ".join("%s=%s" % (p, "—" if vals[p] is None else "`%s`" % vals[p]) for p in ordered))
         results.append({"key": key, "label": label, "kind": kind, "status": status,
                         "values": {p: vals[p] for p in ordered}, "details": details})
+
+    # Matrix contract assertions: validate each platform's value against the
+    # matrix pattern ({"<platform>": regex} or {"any": regex}).
+    for key in sorted(assertions):
+        spec = assertions[key] or {}
+        vals = {p: canon(dig(manifests[p], key)) for p in ordered}
+        if "any" in spec:
+            pats = {p: spec["any"] for p in ordered}
+        else:
+            pats = {p: spec.get(p) for p in ordered}
+        ok = True
+        for p in ordered:
+            v = vals[p]
+            pat = pats.get(p)
+            if isinstance(v, bool):
+                text = "true" if v else "false"
+            elif isinstance(v, (list, dict)):
+                text = json.dumps(v, sort_keys=True)
+            elif v is None:
+                text = ""
+            else:
+                text = str(v)
+            if pat is None or v is None or not re.fullmatch(str(pat), text):
+                ok = False
+        details = []
+        if not ok:
+            details.append("- does not match matrix contract patterns (expected %s)" % json.dumps(pats, sort_keys=True))
+        results.append({"key": "matrix." + key, "label": "Matrix " + key, "kind": "assert",
+                        "status": "PASS" if ok else "DIFF", "values": vals, "details": details})
 
     n_pass = sum(1 for r in results if r["status"] == "PASS")
     n_allowed = sum(1 for r in results if r["status"] == "ALLOWED")
