@@ -15,10 +15,19 @@ apply_patch() { # repo patch-file
 }
 
 CMAKE_COMMON=(-G Ninja -DCMAKE_BUILD_TYPE=Release
-  -DCMAKE_PREFIX_PATH="$CONDA_ENV"
+  -DCMAKE_PREFIX_PATH="$CONDA_ENV;$EXTRA_DEPS_PREFIX"
   -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET"
   -DBUILD_TESTING=OFF
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5)
+ARENA_CMAKE=(-G Ninja -DCMAKE_BUILD_TYPE=Release
+  -DCMAKE_PREFIX_PATH="$EXTRA_DEPS_PREFIX;$CONDA_ENV"
+  -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET"
+  -DBUILD_TESTING=OFF
+  -DCMAKE_POLICY_VERSION_MINIMUM=3.5)
+
+# Extra deps (Arena: ImageMagick/poppler in extra-deps, libcdr/librevenge from
+# Homebrew; SeExpr installed into extra-deps below).
+export PKG_CONFIG_PATH="$EXTRA_DEPS_PREFIX/lib/pkgconfig:$EXTRA_DEPS_PREFIX/share/pkgconfig:/usr/local/lib/pkgconfig:/usr/local/share/pkgconfig:$CONDA_ENV/lib/pkgconfig:$CONDA_ENV/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 
 log "openfx-misc: fetch CImg.h"
 apply_patch "$OPENFX_MISC_DIR" "$PATCHES/openfx-misc.patch"
@@ -43,11 +52,45 @@ for b in Misc CImg; do
 done
 ok "openfx-misc bundles installed (Misc.ofx, CImg.ofx)"
 
+log "SeExpr $SEEXPR_VERSION: build + install into extra-deps (IO.ofx SeExpr nodes)"
+if [ -f "$EXTRA_DEPS_PREFIX/include/SeExpression.h" ] && ls "$EXTRA_DEPS_PREFIX"/lib/libSeExpr.dylib >/dev/null 2>&1; then
+  ok "SeExpr already installed in $EXTRA_DEPS_PREFIX"
+else
+  SEEXPR_SRC="$NATRON_ROOT/tmp-seexpr"
+  rm -rf "$SEEXPR_SRC" && mkdir -p "$SEEXPR_SRC"
+  curl -fsSL "https://github.com/wdas/SeExpr/archive/refs/tags/v$SEEXPR_VERSION.tar.gz" | tar xz -C "$SEEXPR_SRC" \
+    || die "SeExpr $SEEXPR_VERSION download failed"
+  (
+    cd "$SEEXPR_SRC/SeExpr-$SEEXPR_VERSION"
+    for pt in "$NATRON_DIR"/tools/jenkins/include/patches/SeExpr/000*.patch; do
+      patch -Np1 -i "$pt" || exit 1
+    done
+    mkdir -p build && cd build
+    cmake .. -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_INSTALL_PREFIX="$EXTRA_DEPS_PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
+      -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_CXX_STANDARD=14 \
+      -DCMAKE_CXX_FLAGS="-fPIC -Wno-error" \
+      -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" || exit 1
+    cmake --build . -j"$(jobs_n)" || exit 1
+    cmake --install . || exit 1
+  ) || die "SeExpr $SEEXPR_VERSION build/install failed"
+  ok "SeExpr $SEEXPR_VERSION installed in $EXTRA_DEPS_PREFIX"
+fi
+
 log "openfx-io: configure + build"
 cmake -S "$OPENFX_IO_DIR" -B "$OPENFX_IO_DIR/build" "${CMAKE_COMMON[@]}"
 cmake --build "$OPENFX_IO_DIR/build" -j"$(jobs_n)"
 [ -d "$OPENFX_IO_DIR/build/Plugins/IO.ofx.bundle" ] || die "openfx-io incomplete (IO.ofx.bundle missing)"
 ok "openfx-io built (IO.ofx)"
+
+log "openfx-arena: configure + build + install"
+apply_patch "$OPENFX_ARENA_DIR" "$PATCHES/openfx-arena.patch"
+cmake -S "$OPENFX_ARENA_DIR" -B "$OPENFX_ARENA_DIR/build" "${ARENA_CMAKE[@]}"
+cmake --build "$OPENFX_ARENA_DIR/build" -j"$(jobs_n)"
+cmake --install "$OPENFX_ARENA_DIR/build" --prefix "$OPENFX_ARENA_DIR/build"
+[ -f "$OPENFX_ARENA_DIR/build/Arena.ofx.bundle/Contents/MacOS/Arena.ofx" ] \
+  || die "openfx-arena incomplete (Arena.ofx.bundle/Contents/MacOS/Arena.ofx missing)"
+ok "openfx-arena bundle built (Arena.ofx)"
 
 log "nik-kit-natron: configure + build + install"
 apply_patch "$NIK_KIT_DIR" "$PATCHES/nik-kit-natron.patch"

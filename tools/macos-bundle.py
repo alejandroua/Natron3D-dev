@@ -129,6 +129,9 @@ def main():
     ap.add_argument("--pyplugs", action="append", metavar="DIR",
                     help="extra PyPlugs directory merged over build/Plugins/PyPlugs "
                          "(e.g. the pinned community natron-plugins checkout; repeatable)")
+    ap.add_argument("--lib-dir", action="append", metavar="DIR",
+                    help="extra directory searched for @rpath/@loader_path dylibs "
+                         "(e.g. an extra-deps conda prefix lib; repeatable)")
     args = ap.parse_args()
     if not args.ofx:
         args.ofx = [os.path.expanduser("~/openfx-io/build/Plugins"),
@@ -289,6 +292,9 @@ def main():
               os.path.join(os.path.expanduser("~"), "wgpu", "lib"),
               os.path.join(args.build, "App", "Natron.app", "Contents", "MacOS"),
               os.path.join(args.build, "Renderer")]
+    # Extra dependency prefixes (e.g. natron-fresh/extra-deps for Arena's
+    # ImageMagick/poppler/SeExpr) come first so @rpath deps resolve there.
+    search = [d for d in (args.lib_dir or [])] + search
 
     def find_lib(name):
         for d in search:
@@ -315,7 +321,15 @@ def main():
             if name == os.path.basename(m) or name.endswith(".ofx"):
                 continue  # the image's own install name
             if name not in copied:
-                src = find_lib(name)
+                # Absolute install names (Homebrew /usr/local/opt/.../, conda
+                # prefix libs) are copied from that exact path when it exists on
+                # the build host, avoiding ABI mixups with same-named libs in
+                # other prefixes; @rpath/@loader_path names use the search list.
+                src = None
+                if os.path.isabs(dep) and os.path.exists(dep):
+                    src = os.path.realpath(dep)
+                if src is None:
+                    src = find_lib(name)
                 if src is None:
                     print("  !! missing dep %s (needed by %s)" % (name, os.path.basename(m)))
                     continue

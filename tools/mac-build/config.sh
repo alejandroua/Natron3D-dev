@@ -67,3 +67,8 @@ OPENPGL_VERSION="v0.7.0"
 WGPU_VERSION="v27.0.4.0"
 ALEMBIC_VERSION="1.8.8"
 OCIO_CONFIGS_TAG="Natron-v2.4"
+# Extra dependency prefix for Arena (ImageMagick/poppler from conda-forge) and
+# SeExpr (built from source; IO.ofx SeExpr nodes); Homebrew supplies libcdr /
+# librevenge in /usr/local. See 05-plugins.sh.
+EXTRA_DEPS_PREFIX="${EXTRA_DEPS_PREFIX:-$NATRON_ROOT/extra-deps}"
+SEEXPR_VERSION="2.11"
