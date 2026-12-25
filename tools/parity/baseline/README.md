@@ -10,7 +10,7 @@ kept as the "before" picture for the P1–P3 parity work. Generated with
 | `parity-windows.json` | `Natron-2.6-windows-x86_64.zip` (staged install tree) | yes (live Windows probe) |
 | `parity-linux.json` | `Natron-2.6-linux-x86_64.AppImage` (extracted AppDir) | no (structural only; collected on Windows) |
 | `parity-macos.json` | `Natron-2.6-macos-x86_64.dmg` (`Natron.app`) | **yes** (live probe + smoke render on the macOS VM; artifacts in `automation/logs/parity-*d1325b1*`) |
-| `baseline-report.md` | comparator output | 45 checks: 8 pass, 0 allowed, **37 DIFF** |
+| `baseline-report.md` | comparator output (re-run with the P2 allowlist) | 45 checks: 8 pass, 1 allowed (`python.stdlib_dirs`, Python-minor/OS exception), **36 DIFF** |
 
 The `root` fields were replaced with the artifact names (the manifests were
 collected from temporary extraction folders); `source_refs` for Windows/Linux
@@ -43,5 +43,5 @@ Verdict lines are reproducible with:
 ```bash
 python tools/parity/compare-manifests.py --allowlist tools/parity/allowlist.json \
     --out /tmp/parity-report.md tools/parity/baseline/parity-*.json
-# exit 1: 37 differences
+# exit 1: 36 differences (1 allowlisted: python.stdlib_dirs)
 ```

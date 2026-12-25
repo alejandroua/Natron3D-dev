@@ -1,5 +1,66 @@
 {
   "schema": 1,
   "ignore_keys": [],
-  "allowed_differences": {}
+  "allowed_differences": {
+    "python.minor": {
+      "reason": "Windows keeps Python 3.14.8 (MSYS2 archive has PySide6 only for cp312/cp314, no cp313); Linux and macOS use 3.13",
+      "patterns": {
+        "windows": "3\\.14",
+        "linux": "3\\.13",
+        "macos": "3\\.13"
+      }
+    },
+    "python.version": {
+      "reason": "Patch releases differ per platform (Windows 3.14.x, Linux/macOS 3.13.x)",
+      "patterns": {
+        "windows": "3\\.14\\.[0-9]+",
+        "linux": "3\\.13\\.[0-9]+",
+        "macos": "3\\.13\\.[0-9]+"
+      }
+    },
+    "python.packages.python": {
+      "reason": "Same as python.version (probe value)",
+      "patterns": {
+        "windows": "3\\.14\\.[0-9]+",
+        "linux": "3\\.13\\.[0-9]+",
+        "macos": "3\\.13\\.[0-9]+"
+      }
+    },
+    "python.stdlib_dir": {
+      "reason": "Matches the platform Python minor (python3.14 on Windows, python3.13 on Linux/macOS)",
+      "patterns": {
+        "windows": "python3\\.14",
+        "linux": "python3\\.13",
+        "macos": "python3\\.13"
+      }
+    },
+    "python.stdlib_dirs": {
+      "reason": "Stdlib module sets differ between Python 3.13 and 3.14 and include OS-specific modules; the build scripts enforce the shared prune list (test/idlelib/tkinter/turtledemo/ensurepip/venv/pydoc_data/lib2to3/Tools/__pycache__) and site-packages/PySide6 sets are checked exactly",
+      "ignore": true
+    },
+    "python.packages.pyside6": {
+      "reason": "Qt/PySide6 minor is a documented per-platform exception (Linux ASWF 6.8.3, Windows 6.11.2, macOS 6.12.1)",
+      "patterns": {
+        "windows": "6\\.11\\.[0-9]+",
+        "linux": "6\\.8\\.[0-9]+",
+        "macos": "6\\.12\\.[0-9]+"
+      }
+    },
+    "python.packages.shiboken6": {
+      "reason": "Matches PySide6 per platform (6.8.x / 6.11.x / 6.12.x)",
+      "patterns": {
+        "windows": "6\\.11\\.[0-9]+",
+        "linux": "6\\.8\\.[0-9]+",
+        "macos": "6\\.12\\.[0-9]+"
+      }
+    },
+    "python.packages.packaging": {
+      "reason": "Pure-Python packaging patch version from each platform package set (MSYS2 26.x, conda-forge 26.x, ASWF image Python pip packaging)",
+      "patterns": {
+        "windows": "2[6-9]\\.[0-9]+",
+        "linux": "2[4-9]\\.[0-9]+",
+        "macos": "2[6-9]\\.[0-9]+"
+      }
+    }
+  }
 }

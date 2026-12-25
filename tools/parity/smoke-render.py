@@ -110,13 +110,22 @@ try:
         if ok2:
             ri = QImage(out2)
             if not ri.isNull() and ri.width() > 0 and ri.height() > 0:
+                total = 0
+                count = 0
                 for y in range(0, ri.height(), max(1, ri.height() // 32)):
                     for x in range(0, ri.width(), max(1, ri.width() // 32)):
                         c = ri.pixel(x, y)
-                        v = ((c >> 16 & 255) + (c >> 8 & 255) + (c & 255)) // 3
+                        r = (c >> 16) & 255
+                        g = (c >> 8) & 255
+                        b = c & 255
+                        total += r + g + b
+                        count += 3
+                        v = (r + g + b) // 3
                         if v > max_rgb:
                             max_rgb = v
                 lit = max_rgb > 8
+                emit("STATS cycles dims=%dx%d max_rgb=%d mean_rgb=%.2f" % (
+                    ri.width(), ri.height(), max_rgb, (total / count) if count else 0.0))
         check("cycles_cpu_render(max_rgb=%d,size=%d)" % (max_rgb, os.path.getsize(out2) if os.path.isfile(out2) else 0),
               ok2 and os.path.getsize(out2) > 0 and lit)
     except Exception as e:  # noqa: BLE001
@@ -137,6 +146,23 @@ try:
             _a.render(writer, 1, 1)
             ok1 = wait_file(out1, 120)
             check("io_read_write", ok1 and os.path.getsize(out1) > 0)
+            if ok1:
+                ri1 = QImage(out1)
+                if not ri1.isNull() and ri1.width() > 0 and ri1.height() > 0:
+                    total = 0
+                    count = 0
+                    mx = 0
+                    for yy in range(0, ri1.height(), max(1, ri1.height() // 32)):
+                        for xx in range(0, ri1.width(), max(1, ri1.width() // 32)):
+                            cc = ri1.pixel(xx, yy)
+                            r = (cc >> 16) & 255
+                            g = (cc >> 8) & 255
+                            b = cc & 255
+                            total += r + g + b
+                            count += 3
+                            mx = max(mx, r, g, b)
+                    emit("STATS io_read_write dims=%dx%d max_rgb=%d mean_rgb=%.2f" % (
+                        ri1.width(), ri1.height(), mx, (total / count) if count else 0.0))
     except Exception as e:  # noqa: BLE001
         check("io_read_write_exception(%r)" % (e,), False)
 except Exception as e:  # noqa: BLE001

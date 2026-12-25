@@ -14,6 +14,7 @@ import datetime
 import fnmatch
 import json
 import os
+import re
 import sys
 
 SCHEMA = 1
@@ -239,13 +240,36 @@ def main():
         details = []
         allowed_entry = allow["allowed_differences"].get(key)
         if allowed_entry is not None:
-            expected = allowed_entry.get("values") or {}
-            ok = all(p in expected and canon(norm_set(vals[p]) if kind == "set" else vals[p]) == canon(expected[p]) for p in ordered)
-            if ok:
+            if allowed_entry.get("ignore"):
                 status = "ALLOWED"
+                if allowed_entry.get("reason"):
+                    details.append("- allowed: %s" % allowed_entry["reason"])
+            elif allowed_entry.get("patterns"):
+                expected = allowed_entry.get("patterns") or {}
+
+                def as_text(v):
+                    if v is None:
+                        return ""
+                    if isinstance(v, bool):
+                        return "true" if v else "false"
+                    if isinstance(v, (list, dict)):
+                        return json.dumps(v, sort_keys=True)
+                    return str(v)
+
+                ok = all(p in expected and re.fullmatch(str(expected[p]), as_text(vals[p])) for p in ordered)
+                if ok:
+                    status = "ALLOWED"
+                else:
+                    status = "DIFF"
+                    details.append("- does not match allowlisted patterns (expected %s)" % json.dumps(expected, sort_keys=True))
             else:
-                status = "DIFF"
-                details.append("- allowlisted values do not match (expected %s)" % json.dumps(expected, sort_keys=True))
+                expected = allowed_entry.get("values") or {}
+                ok = all(p in expected and canon(norm_set(vals[p]) if kind == "set" else vals[p]) == canon(expected[p]) for p in ordered)
+                if ok:
+                    status = "ALLOWED"
+                else:
+                    status = "DIFF"
+                    details.append("- allowlisted values do not match (expected %s)" % json.dumps(expected, sort_keys=True))
         elif kind == "true":
             if all(vals[p] is True for p in ordered):
                 status = "PASS"

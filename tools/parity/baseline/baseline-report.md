@@ -1,10 +1,12 @@
 # Cross-platform parity report
 
-Generated: 2026-12-25T08:34:04Z
+Generated: 2026-12-25T15:52:13Z
 
 Platforms: `windows` (Natron-2.6-windows-x86_64.zip (staged Natron-install)), `linux` (Natron-2.6-linux-x86_64.AppImage (extracted AppDir)), `macos` (Natron-2.6-macos-x86_64.dmg (Natron.app, live probe))
 
-**Summary:** 45 check(s) — 8 pass, 0 allowed, 37 **DIFF**
+**Summary:** 45 check(s) — 8 pass, 1 allowed, 36 **DIFF**
+
+Allow-listed differences: `python.minor`, `python.packages.packaging`, `python.packages.pyside6`, `python.packages.python`, `python.packages.shiboken6`, `python.stdlib_dir`, `python.stdlib_dirs`, `python.version`
 
 | Check | windows | linux | macos | Result |
 |---|---|---|---|---|
@@ -17,7 +19,7 @@ Platforms: `windows` (Natron-2.6-windows-x86_64.zip (staged Natron-install)), `l
 | Cycles GPU kernels | NO | NO | NO | PASS |
 | PyPlugs files | 1709 item(s) | 1709 item(s) | 17 item(s) | **DIFF** |
 | OCIO configs | 9 item(s) | 9 item(s) | 1 item(s) | **DIFF** |
-| Python stdlib dirs | 191 item(s) | 185 item(s) | 200 item(s) | **DIFF** |
+| Python stdlib dirs | 191 item(s) | 185 item(s) | 200 item(s) | ALLOWED |
 | site-packages | 13 item(s) | 4 item(s) | 4 item(s) | **DIFF** |
 | dist-packages | 1 item(s) | 0 item(s) | 0 item(s) | **DIFF** |
 | PySide6 modules | 49 item(s) | 8 item(s) | 46 item(s) | **DIFF** |
@@ -70,15 +72,15 @@ Platforms: `windows` (Natron-2.6-windows-x86_64.zip (staged Natron-install)), `l
 
 ### `python.minor` — Python minor
 
-- windows=`3.14`; linux=`3.13`; macos=`3.12`
+- does not match allowlisted patterns (expected {"linux": "3\\.13", "macos": "3\\.13", "windows": "3\\.14"})
 
 ### `python.version` — Python version
 
-- windows=`3.14.8`; linux=—; macos=—
+- does not match allowlisted patterns (expected {"linux": "3\\.13\\.[0-9]+", "macos": "3\\.13\\.[0-9]+", "windows": "3\\.14\\.[0-9]+"})
 
 ### `python.stdlib_dir` — Python stdlib dir
 
-- windows=`python3.14`; linux=`python3.13`; macos=`python3.12`
+- does not match allowlisted patterns (expected {"linux": "python3\\.13", "macos": "python3\\.13", "windows": "python3\\.14"})
 
 ### `pyplugs` — PyPlugs files
 
@@ -87,13 +89,6 @@ Platforms: `windows` (Natron-2.6-windows-x86_64.zip (staged Natron-install)), `l
 ### `ocio_configs` — OCIO configs
 
 - `macos` missing 8: `aces_0.1.1`, `aces_0.7.1`, `aces_1.0.1`, `blender`, `blender-cycles`, `nuke-default`, `spi-anim`, `spi-vfx`
-
-### `python.stdlib_dirs` — Python stdlib dirs
-
-- `linux` missing 12: `EXTERNALLY-MANAGED`, `Tools`, `_ast_unparse.py`, `_py_warnings.py`, `_sysconfig_vars__win32_.json`, `_sysconfigdata__win32_.py`, `annotationlib.py`, `build-details.json`, `compression`, `config-3.14`, `string`, `tkinter`
-- `linux` extra 6: `_compression.py`, `_sysconfigdata__linux_x86_64-linux-gnu.py`, `config-3.13-x86_64-linux-gnu`, `pydoc_data`, `string.py`, `venv`
-- `macos` missing 19: `EXTERNALLY-MANAGED`, `Tools`, `_android_support.py`, `_apple_support.py`, `_ast_unparse.py`, `_colorize.py`, `_ios_support.py`, `_opcode_metadata.py`, `_py_warnings.py`, `_pyrepl`, `_sysconfig_vars__win32_.json`, `_sysconfigdata__win32_.py`, `annotationlib.py`, `build-details.json`, `compression`, `config-3.14`, `pathlib`, `string`, `sysconfig`
-- `macos` extra 28: `_compression.py`, `_sysconfigdata__darwin_darwin.py`, `_sysconfigdata__darwin_darwin.py.orig`, `_sysconfigdata_x86_64_apple_darwin13_4_0.py`, `aifc.py`, `cgi.py`, `cgitb.py`, `chunk.py`, `config-3.12-darwin`, `crypt.py`, `ensurepip`, `idlelib`, `imghdr.py`, `lib2to3`, `mailcap.py`, `nntplib.py`, `pathlib.py`, `pipes.py`, `pydoc_data`, `sndhdr.py` …
 
 ### `python.site_packages` — site-packages
 
@@ -131,11 +126,11 @@ Platforms: `windows` (Natron-2.6-windows-x86_64.zip (staged Natron-install)), `l
 
 ### `python.packages.pyside6` — Python package pyside6
 
-- windows=`6.11.2`; linux=—; macos=—
+- does not match allowlisted patterns (expected {"linux": "6\\.8\\.[0-9]+", "macos": "6\\.12\\.[0-9]+", "windows": "6\\.11\\.[0-9]+"})
 
 ### `python.packages.shiboken6` — Python package shiboken6
 
-- windows=`6.11.2`; linux=—; macos=—
+- does not match allowlisted patterns (expected {"linux": "6\\.8\\.[0-9]+", "macos": "6\\.12\\.[0-9]+", "windows": "6\\.11\\.[0-9]+"})
 
 ### `python.packages.qtpy` — Python package qtpy
 
@@ -143,7 +138,7 @@ Platforms: `windows` (Natron-2.6-windows-x86_64.zip (staged Natron-install)), `l
 
 ### `python.packages.packaging` — Python package packaging
 
-- windows=`26.3`; linux=—; macos=—
+- does not match allowlisted patterns (expected {"linux": "2[4-9]\\.[0-9]+", "macos": "2[6-9]\\.[0-9]+", "windows": "2[6-9]\\.[0-9]+"})
 
 ### `python.packages.OpenImageIO` — Python package OpenImageIO
 

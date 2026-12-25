@@ -15,8 +15,9 @@ outside the explicit allow-list.
 | `allowlist.json` | Only OS-inherent differences go here, each with a reason. Everything else is a parity failure. |
 | `smoke-render.py` | Run inside `NatronRenderer -t` on every platform: PySide6 PNG write, openfx-io Read→Write render, CyclesRender CPU render; prints `SMOKE PASS/FAIL …` + `SMOKE RESULT DONE_OK`. Env: `PARITY_SMOKE_DIR`. |
 | `probe-plugins.py` | Run inside `NatronRenderer -t`: prints `PARITY_PLUGIN_IDS_JSON:[...]` (sorted unique plugin IDs) for cross-platform plugin-set comparison (P3-D). |
+| `compare-smoke.py` | Compares `smoke-render.py` logs from the three platforms: requires `SMOKE RESULT DONE_OK`, exact `dims`, `max_rgb`/`mean_rgb` within tolerance (P3-C). |
 | `matrix.json` | P2 candidate version matrix per platform + documented exceptions (Qt/PySide6 minor, OIDN, FFmpeg patch delta). |
-| `baseline/` | Manifests + report of the `natron-2.6-2026.12.24` release (baseline: 45 checks, 37 DIFF; Windows + macOS live probes). |
+| `baseline/` | Manifests + report of the `natron-2.6-2026.12.24` release (baseline: 45 checks, 8 pass, 1 allowed, 36 DIFF; Windows + macOS live probes). |
 | `../../PARITY.md` | The release contract (target versions, allowed exceptions, checklist). |
 
 ## What is compared (manifest schema 1)
@@ -48,16 +49,29 @@ Allow-list format (`allowlist.json`):
   "schema": 1,
   "ignore_keys": ["some.key.pattern.*"],
   "allowed_differences": {
-    "python.packages.packaging": {
+    "python.packages.pyside6": {
       "reason": "why this platform may differ (link to plan/task)",
-      "values": { "windows": "26.3", "linux": "26.3", "macos": "25.0" }
+      "patterns": {
+        "windows": "6\\.11\\.[0-9]+",
+        "linux": "6\\.8\\.[0-9]+",
+        "macos": "6\\.12\\.[0-9]+"
+      }
+    },
+    "python.stdlib_dirs": {
+      "reason": "why this check is ignored",
+      "ignore": true
     }
   }
 }
 ```
 
-`allowed_differences` is meant to stay empty or tiny; anything listed there
-must have a reason and follow-up in `PARITY.md`.
+An entry supports `values` (exact per-platform expected values), `patterns`
+(regex full-match per platform) or `ignore: true`; every entry carries a
+`reason` mirrored in `PARITY.md`. Current exceptions: Windows Python 3.14 /
+Linux+macOS 3.13, Qt/PySide6 minor per platform, pure-Python `packaging` patch
+drift, and `python.stdlib_dirs` (Python-minor/OS-specific modules; the shared
+prune list is enforced by the build scripts and `site_packages`/`pyside6_modules`
+are checked exactly).
 
 ## Usage
 
