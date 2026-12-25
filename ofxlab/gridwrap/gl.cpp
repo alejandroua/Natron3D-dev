@@ -14,10 +14,15 @@ namespace {
 // slower way of reaching the same refusal.
 #ifdef _WIN32
 const char kLibraryNames[][13] = { "opengl32.dll", "opengl32.dll" };
+const int kNumLibraries = 2;
+#elif defined(__APPLE__)
+// macOS has no libGL.so; OpenGL lives in the framework bundle.
+const char kLibraryNames[][64] = { "/System/Library/Frameworks/OpenGL.framework/OpenGL" };
+const int kNumLibraries = 1;
 #else
 const char kLibraryNames[][13] = { "libGL.so.1", "libGL.so" };
-#endif
 const int kNumLibraries = 2;
+#endif
 
 // The entry points, and the slot each one lands in. Spelled as raw function-pointer types rather than
 // pulled from `<GL/gl.h>` — that header is the thing rule 2 forbids here.

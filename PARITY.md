@@ -35,6 +35,7 @@ Exact pinned versions live in `tools/parity/matrix.json` once P2-B lands;
 |---|---|---|
 | Binary formats / file suffixes (`.exe`/`.dll` vs ELF/`.so` vs Mach-O/`.dylib`) | OS ABI | ignored by comparator (not a parity key) |
 | Layout prefixes (`App/`+`lib/` sitting next to the exe on Windows, `usr/bin/` in the AppImage, `Contents/MacOS/`+`Resources/` in `Natron.app`) | Natron path resolution per OS | `tools/parity/README.md` layout mapping |
+| MCP bridge / tooling not bundled on any platform | MCP is a separate side app, not part of Natron (user decision 2026-12-25, P1-D) | omitted from Windows zip, Linux AppImage and macOS DMG |
 | macOS ad-hoc signature only (no Developer ID / notarization) | **out of scope** (paid Apple Developer Program) | install note: right-click Open or `xattr -dr com.apple.quarantine /Applications/Natron.app` |
 | GPU Cycles (CUDA/OptiX) OFF everywhere | parity state is CPU-only; enabling CUDA is a separate feature decision (Windows needs MSVC/CUDA toolkit) | P4-A |
 | arm64 builds, G'MIC, paid signing | out of scope | P4-B |

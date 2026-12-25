@@ -24,6 +24,8 @@ python3 "$NATRON_DIR/tools/macos-bundle.py" \
   --build "$BUILD_DIR" --out "$DIST_DIR" --env "$CONDA_ENV" \
   --ofx "$OPENFX_IO_DIR/build/Plugins" \
   --ofx "$OPENFX_MISC_DIR/build" \
+  --ofx "$NIK_KIT_DIR/build" \
+  --ofx "$OFXLAB_BUILD_DIR/bundles" \
   --pyplugs "$NATRON_PLUGINS_DIR" \
   --full-ocio
 

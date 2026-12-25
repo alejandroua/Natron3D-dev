@@ -6,9 +6,9 @@
 #                 Support library, not Natron's fork of it; ref in tools/win-build/config.sh)
 #   <out-dir>     receives <Name>.ofx for each plugin, plus obj/
 #
-# Works with GCC on Linux and with MinGW-w64 GCC on Windows (MSYS2). No dependencies besides the
-# OpenFX headers: GridWrap opens the system OpenGL library and ZDefocusZ the OpenCL loader at run
-# time, by name, and both carry on without them.
+# Works with GCC on Linux, MinGW-w64 GCC on Windows (MSYS2) and clang on macOS. No dependencies
+# besides the OpenFX headers: GridWrap opens the system OpenGL library and ZDefocusZ the OpenCL
+# loader at run time, by name, and both carry on without them.
 set -euo pipefail
 
 [ $# -eq 2 ] || { echo "Usage: $0 <openfx-dir> <out-dir>"; exit 2; }
@@ -26,6 +26,9 @@ case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*)
     INC="$INC -I$HERE/common/win"   # dlfcn.h shim over LoadLibrary
     LINK="-static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic" ;;
+  Darwin*)
+    CXXFLAGS="$CXXFLAGS -fPIC"
+    LINK="-bundle" ;;
   *)
     CXXFLAGS="$CXXFLAGS -fPIC -pthread"
     LINK="-pthread -ldl -Wl,--no-undefined" ;;

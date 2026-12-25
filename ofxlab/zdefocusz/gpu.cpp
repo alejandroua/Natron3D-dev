@@ -35,6 +35,8 @@ namespace {
 // the host happens to have — which is the other half of why the route is dlopen rather than a link.
 #ifdef _WIN32
 const char *const kLibraryNames[] = { "OpenCL.dll", 0 };
+#elif defined(__APPLE__)
+const char *const kLibraryNames[] = { "/System/Library/Frameworks/OpenCL.framework/OpenCL", "libOpenCL.dylib", 0 };
 #else
 const char *const kLibraryNames[] = { "libOpenCL.so.1", "libOpenCL.so", 0 };
 #endif

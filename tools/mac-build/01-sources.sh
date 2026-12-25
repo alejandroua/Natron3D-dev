@@ -5,9 +5,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; source "$HERE/config.sh"; 
 require_macos
 mkdir -p "$NATRON_ROOT"
 
-clone_at "$CYCLES_REPO"        "$CYCLES_REF"        "$CYCLES_DIR"
-clone_at "$OPENFX_MISC_REPO"   "$OPENFX_MISC_REF"   "$OPENFX_MISC_DIR"
-clone_at "$OPENFX_IO_REPO"     "$OPENFX_IO_REF"     "$OPENFX_IO_DIR"
+clone_at "$CYCLES_REPO"         "$CYCLES_REF"         "$CYCLES_DIR"
+clone_at "$OPENFX_MISC_REPO"    "$OPENFX_MISC_REF"    "$OPENFX_MISC_DIR"
+clone_at "$OPENFX_IO_REPO"      "$OPENFX_IO_REF"      "$OPENFX_IO_DIR"
+clone_at "$OPENFX_ARENA_REPO"   "$OPENFX_ARENA_REF"   "$OPENFX_ARENA_DIR"
+clone_at "$NIK_KIT_REPO"        "$NIK_KIT_REF"        "$NIK_KIT_DIR"
+clone_at "$OFXLAB_OPENFX_REPO"  "$OFXLAB_OPENFX_REF"  "$OPENFX_UPSTREAM_DIR"
 clone_at "$NATRON_PLUGINS_REPO" "$NATRON_PLUGINS_REF" "$NATRON_PLUGINS_DIR"
 
 # This repo vendors OpenFX HostSupport, SequenceParsing and breakpad as
@@ -20,7 +23,7 @@ if [ -f "$NATRON_DIR/.gitmodules" ]; then
 fi
 
 # openfx-* need their Support / CImg submodules before cmake.
-for d in "$OPENFX_MISC_DIR" "$OPENFX_IO_DIR"; do
+for d in "$OPENFX_MISC_DIR" "$OPENFX_IO_DIR" "$OPENFX_ARENA_DIR" "$NIK_KIT_DIR"; do
   log "submodules: $(basename "$d")"
   git -C "$d" submodule update --init --recursive --depth 1
 done
