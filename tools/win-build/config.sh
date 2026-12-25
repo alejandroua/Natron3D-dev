@@ -42,7 +42,10 @@ NATRON_BRANCH="RB-2.6"
 # etc.; = v5.0.0 + deep port 787be0655 + MinGW fixes) and the NODE_DEFINE mutex init-order fix
 # (4e576f7e4; see patches/cycles-node-type-mutex.patch for the backport guard).
 CYCLES_REPO="https://github.com/alejandroua/cycles.git"
-CYCLES_REF="feature/cycles-deep"
+# Pinned commit: feature/cycles-deep + macos-debug fixes (NanoVDB 32.x bufferSize,
+# NATRON_DEEP_DEBUG/NATRON_GUIDING_DEBUG reports) + NODE_DEFINE mutex init fix.
+# Same commit is used by Windows, Linux and macOS (tools/mac-build/config.sh).
+CYCLES_REF="f75e5c32caa131eabe35e7f771c54db19c7eaa82"
 # openfx-misc: alejandroua fork = upstream 0abd46b + macOS -Wl,-exported_symbols_list
 # CMake fix (3ca4afd); used by Windows, Linux and macOS so all three build the same commit.
 OPENFX_MISC_REPO="https://github.com/alejandroua/openfx-misc.git"

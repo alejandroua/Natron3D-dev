@@ -47,7 +47,9 @@ NATRON_JOBS="${NATRON_JOBS:-}"   # empty = JOBS, capped at 8 (moc/autogen race)
 # Pinned commits (previously branch tips); see patches/macos/README.md.
 # Fork of Niik-l/cycles carrying the macos-debug and feature/cycles-deep branches.
 CYCLES_REPO="https://github.com/alejandroua/cycles.git"
-CYCLES_REF="5e561fff0086fa72ec637dd22e7689be6262c9a3"  # macos-debug: NanoVDB 32.x fix + NATRON_*_DEBUG reports
+# Same pinned commit as Windows/Linux: feature/cycles-deep + macos-debug fixes
+# (merged on alejandroua/cycles feature/cycles-deep 2026-12-25, P3-A).
+CYCLES_REF="f75e5c32caa131eabe35e7f771c54db19c7eaa82"
 OPENFX_MISC_REPO="https://github.com/alejandroua/openfx-misc.git"
 OPENFX_MISC_REF="3ca4afdfa465bfd7bafcc4158e7e5191b409cb1f"  # macos: -Wl,-exported_symbols_list, no -bundle
 OPENFX_IO_REPO="https://github.com/NatronGitHub/openfx-io.git"

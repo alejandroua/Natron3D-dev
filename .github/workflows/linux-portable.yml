@@ -43,16 +43,17 @@ env:
   ASWF_TAG: 2026-clang19.6
   OPENVDB_VERSION: 13.0.0    # the image's OpenVDB; NanoVDB headers must match
   # Built from source into /usr/local and cached (see "extra deps" below).
-  OPENPGL_VERSION: v0.7.1    # same as Fedora 44 ships
+  OPENPGL_VERSION: v0.7.0    # same as Windows (MSYS2 0.7.0) and macOS build
   FFMPEG_VERSION: n8.0.3     # FFmpeg 8 (libavcodec 62) is what the Fedora build uses
   X264_COMMIT: b35605ace3ddf7c1a5d67a2eb553f034aef41d55   # stable branch, 2026-09
   X265_VERSION: 4.1
   IMAGEMAGICK_VERSION: 7.1.2-27   # same as MSYS2 (Windows package); shared libs, no coder modules
   LIBCDR_VERSION: 0.1.9           # no libcdr-devel in Rocky 8 / EPEL 8: built from source
   SEEXPR_VERSION: "2.11"          # SeExpr/SeExprSimple/SeNoise/SeGrain nodes in IO.ofx (35 PyPlugs need them)
-  DEPS_KEY: openpgl-v0.7.1_ffmpeg-n8.0.3_x264-b35605a_x265-4.1_im-7.1.2-27_libcdr-0.1.9_hbglib_seexpr-2.11
+  DEPS_KEY: openpgl-v0.7.0_ffmpeg-n8.0.3_x264-b35605a_x265-4.1_im-7.1.2-27_libcdr-0.1.9_hbglib_seexpr-2.11
   CYCLES_REPO: alejandroua/cycles
-  CYCLES_REF: feature/cycles-deep
+  # Pinned commit: feature/cycles-deep + macos-debug fixes (same as Windows/macOS, P3-A)
+  CYCLES_REF: f75e5c32caa131eabe35e7f771c54db19c7eaa82
   WGPU_VERSION: v27.0.4.0
   WGPU_SHA256: 271481ef76fbf3ea09631a6079e9493636ecf813cd9c92306c44a1a452991ba1
   # Release files: Natron-2.6-linux-x86_64.AppImage / .tar.gz and their .sha256
@@ -445,6 +446,8 @@ jobs:
               -DWITH_CYCLES_EMBREE=ON -DWITH_CYCLES_OPENIMAGEDENOISE=ON \
               -DWITH_CYCLES_OPENCOLORIO=ON -DWITH_CYCLES_OPENSUBDIV=ON \
               -DWITH_CYCLES_OPENVDB=ON -DWITH_CYCLES_ALEMBIC=OFF \
+              -DWITH_CYCLES_PATH_GUIDING=ON \
+              -Dopenpgl_DIR="$(ls -d /usr/local/lib/cmake/openpgl-* | head -1)" \
               -DWITH_CYCLES_LOGGING=OFF -DWITH_LIBS_PRECOMPILED=OFF \
               -DTBB_ROOT_DIR=/usr/local -DOPENVDB_ROOT_DIR=/usr/local
             ninja -C build -j"$(nproc)"

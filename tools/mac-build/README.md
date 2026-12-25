@@ -115,11 +115,16 @@ Done in P1 so far (validated on the macOS VM against `build-mac`):
   614`, `verify_natron.py DONE_OK`, bundle 1621 MB / 174 dylibs / DMG 619 MB;
   `ReadSVG`/`ReadPDF`/`ReadCDR`/SeExpr/SeNoise/SoftThreshold present.
 
-Still open on macOS: **P1-B:** unify `openfx-misc` on `3ca4afd` + patch, and
-point `openfx-io` at `31ebb48` + patch once conda FFmpeg is pinned to 8.x
-(FFmpeg 9.1 removed `AVCodec::pix_fmts` used by the pinned source; macOS
-currently still builds `openfx-io` at `407918b`). **P3:** merge Cycles
-`macos-debug` (`5e561fff`) into `feature/cycles-deep`; plugin count is 614 vs
-613 on Windows (newer openfx-io on macOS adds one plugin — reconcile with P1-B).
-**P2** version pinning (Python 3.12 vs 3.13/3.14, Qt 6.12 vs 6.8/6.11 along with
-FFmpeg 8.x, OIIO/OCIO/OpenEXR/OpenVDB majors). Baseline: `tools/parity/baseline/`.
+- **P3-A/B done upstream-side:** Cycles is unified on `alejandroua/cycles`
+  commit `f75e5c32caa131eabe35e7f771c54db19c7eaa82` (= `feature/cycles-deep` +
+  `macos-debug` fixes: NanoVDB 32.x `bufferSize`, `NATRON_*_DEBUG` reports,
+  `NODE_DEFINE` mutex order); Windows/Linux/macOS configs all pin this SHA and
+  all enable `WITH_CYCLES_PATH_GUIDING=ON`.
+
+Still open on macOS: **P1-B:** point `openfx-io` at `31ebb48` + patch once conda
+FFmpeg is pinned to 8.x (FFmpeg 9.1 removed `AVCodec::pix_fmts`; macOS currently
+builds `openfx-io` at `407918b`; plugin count 614 vs 613 on Windows reconciles
+with that switch). `openfx-misc` is already unified on `3ca4afd` + patch across
+all three. **P2** version pinning (Python 3.12 vs 3.13/3.14, Qt 6.12 vs 6.8/6.11,
+FFmpeg 8.1.2, OIIO 3.1.x, OCIO 2.5.2, OpenEXR 3.4.x, OpenVDB 13.x — P2-A spike
+confirmed conda-forge has all of these for osx-64). Baseline: `tools/parity/baseline/`.
