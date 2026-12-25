@@ -76,7 +76,8 @@ for name in $NAMES; do
 done
 
 fail=0
-for p in "${pids[@]}"; do wait "$p" || fail=1; done
+# ${pids[@]+...}: bash 3.2 (macOS) treats an empty array as unbound under set -u
+for p in ${pids[@]+"${pids[@]}"}; do wait "$p" || fail=1; done
 [ $fail -eq 0 ] || { echo "ofxlab: compile failed"; exit 1; }
 
 for name in $NAMES; do
