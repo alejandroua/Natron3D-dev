@@ -67,7 +67,7 @@ NATRON_PLUGINS_REF="b0c499fb6391024f54be9f26ed41b5cf7475d574"
 NATRON_PLUGINS_DIR="$NATRON_ROOT/natron-plugins"
 OPENPGL_VERSION="v0.7.0"
 WGPU_VERSION="v27.0.4.0"
-ALEMBIC_VERSION="1.8.8"
+ALEMBIC_VERSION="1.8.12"   # same as Windows/Linux (P2)
 OCIO_CONFIGS_TAG="Natron-v2.4"
 # Extra dependency prefix for Arena (ImageMagick/poppler from conda-forge) and
 # SeExpr (built from source; IO.ofx SeExpr nodes); Homebrew supplies libcdr /

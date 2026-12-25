@@ -16,13 +16,13 @@ listed under *Exceptions* here **and** in `tools/parity/allowlist.json`.
 | PyPlugs | built-in + community `natron-plugins` (pinned commit), identical file list across platforms |
 | OCIO configs | full `Natron-v2.4` config set (9 config dirs: `natron`, `aces_*`, `blender*`, `nuke-default`, `spi-*`) on all three |
 | Launchers | `Natron`, `NatronRenderer`, `natron-python` present on all three |
-| Python | **3.13** minor on all three (anchor: Linux ASWF image); same stdlib prune (no `test`, `idlelib`, `tkinter`, `turtledemo`, `ensurepip`, `venv`, `pydoc_data`, `lib2to3`, `Tools`, `__pycache__`); `site-packages` = `PySide6` (8 modules: `QtAsyncio`, `QtConcurrent`, `QtCore`, `QtGui`, `QtNetwork`, `QtOpenGL`, `QtOpenGLWidgets`, `QtWidgets`), `shiboken6`, `qtpy`, `packaging`; no `dist-packages`; optional `OpenImageIO`/`PyOpenColorIO`/`imath`/`openvdb` Python bindings absent on all three (C++ only) |
-| Qt / PySide6 | **6.8.x** minor on all three (anchor: Linux ASWF image 6.8.3) — P2-A spike decides if Windows/macOS can pin this; otherwise record the exception here |
-| OpenImageIO / OpenColorIO | OIIO **3.1.x** / OCIO **2.5.x** on all three |
-| OpenEXR / OpenVDB | OpenEXR **3.4.x** / OpenVDB **13.x** |
-| Embree / OIDN / OpenSubdiv | Embree **4.4.x** / OIDN **2.3.x or 2.5.x (one choice)** / OpenSubdiv **3.7.x** |
-| OpenPGL / path guiding | OpenPGL **0.7.x (one choice)**, `WITH_CYCLES_PATH_GUIDING=ON` on all three |
-| FFmpeg / wgpu-native | FFmpeg **8.x** (8.0.3 vs 8.1.2 recorded in matrix) / **wgpu-native v27.0.4.0** |
+| Python | **3.13** minor on all three (anchor: Linux ASWF image; macOS pinned 3.13.15, Windows archive 3.13.x); same stdlib prune (no `test`, `idlelib`, `tkinter`, `turtledemo`, `ensurepip`, `venv`, `pydoc_data`, `lib2to3`, `Tools`, `__pycache__`); `site-packages` = `PySide6` (8 modules: `QtAsyncio`, `QtConcurrent`, `QtCore`, `QtGui`, `QtNetwork`, `QtOpenGL`, `QtOpenGLWidgets`, `QtWidgets`), `shiboken6`, `qtpy`, `packaging`; no `dist-packages`; optional `OpenImageIO`/`PyOpenColorIO`/`imath`/`openvdb` Python bindings absent on all three (C++ only) |
+| Qt / PySide6 | **major 6**, PySide6 matches Qt within a platform. **Exception (P2-A):** conda-forge cannot co-install Qt/PySide6 6.8.3 (ICU 75 / libxml2 2.13) with OIIO 3.1 / OCIO 2.5 / FFmpeg 8 (ICU 78), so macOS uses **6.12.1**; Linux ASWF image **6.8.3**; Windows **6.11.2** (archive has 6.8.x/6.11.x). See `tools/parity/matrix.json` |
+| OpenImageIO / OpenColorIO | OIIO **3.1.x** (macOS 3.1.15) / OCIO **2.5.2** (Linux image 2.5) |
+| OpenEXR / OpenVDB | OpenEXR **3.4.x** (macOS 3.4.15) / OpenVDB **13.x** (macOS 13.2.0) |
+| Embree / OIDN / OpenSubdiv | Embree **4.4.x** (macOS 4.4.1) / OIDN **2.5.x** on macOS (2.5.1), Windows archive 2.3.3 pending exception or rebuild / OpenSubdiv **3.7.x** (macOS 3.7.0) |
+| OpenPGL / path guiding | OpenPGL **0.7.0** (Linux changed from v0.7.1), `WITH_CYCLES_PATH_GUIDING=ON` on all three |
+| FFmpeg / wgpu-native | FFmpeg **8.x** (Windows + macOS 8.1.2; Linux 8.0.3 patch delta) / **wgpu-native v27.0.4.0** |
 | Cycles devices | CPU only on all three (CUDA/OptiX/HIP/oneAPI/Metal OFF) — see Exceptions |
 | Verification | `tools/parity/collect-manifest.py` + `compare-manifests.py` green on the three build artifacts; shared headless smoke render passes on all three |
 

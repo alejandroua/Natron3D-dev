@@ -2,34 +2,36 @@
 #
 #   conda env create -f tools/mac-build/environment-macos.yml
 #
-# Works for osx-64 and osx-arm64 (every package ships both).  This is the
-# requested-package list, not a full lock: conda resolves the versions.  The
-# tree that was verified shipped Qt 6.12.1, PySide6 6.12.1, Python 3.12.14,
-# OpenImageIO 3.2, OpenColorIO 2.6, OpenEXR 3.5, OpenVDB 14, TBB 2023.2,
-# Embree 4.4, OpenImageDenoise 2.5, OpenSubdiv 3.7.
+# P2 parity pin (see tools/parity/matrix.json):
+#   Python 3.13 / OIIO 3.1.15 / OCIO 2.5.2 / OpenEXR 3.4.15 / FFmpeg 8.1.2 /
+#   OpenVDB 13.2.0 / Embree 4.4.1 / OIDN 2.5.1 / OpenSubdiv 3.7.0.
+#   Qt/PySide6 stay at 6.12.1 on macOS: conda-forge cannot co-install Qt 6.8.3 +
+#   PySide6 6.8.3 (ICU 75 / libxml2 2.13 ABI) with OIIO 3.1 / OCIO 2.5 / FFmpeg 8
+#   (ICU 78); Qt 6.12.1 is the solvable stack and is a documented P2 exception
+#   (Linux ASWF image 6.8.3, Windows 6.11.2).
 name: natron
 channels:
   - conda-forge
 dependencies:
-  - python=3.12
+  - python=3.13
   - cmake
   - ninja
   - pkg-config
   # Qt 6 + Python binding (shiboken/PySide6 are linked statically into the app,
   # but libshiboken imports PySide6.QtCore at startup, so it must be importable)
-  - qt6-main
-  - pyside6
+  - qt6-main=6.12.1
+  - pyside6=6.12.1
   - qtpy
   # image / colour / video
-  - openimageio
-  - opencolorio
-  - openexr
+  - openimageio=3.1.15
+  - opencolorio=2.5.2
+  - openexr=3.4.15
   - imath
   - libpng
   - libtiff
   - libjpeg-turbo
   - libraw
-  - ffmpeg
+  - ffmpeg=8.1.2
   - libdeflate
   - zlib
   # core build dependencies
@@ -41,14 +43,14 @@ dependencies:
   - freetype
   - glew
   # Cycles / FastVolumeRender / SplatRender
-  - openvdb
-  - embree
-  - openimagedenoise
+  - openvdb=13.2.0
+  - embree=4.4.1
+  - openimagedenoise=2.5.1
   - nanovdb-dev
   - tbb-devel
-  - libopensubdiv           # Cycles OpenSubdiv (3.7)
+  - libopensubdiv=3.7.0
   - pugixml
 # Deliberately absent:
 #  * "alembic" on conda-forge is the Python SQLAlchemy migration tool, not the
-#    C++ library — 00-deps.sh builds C++ Alembic 1.8.8 from source.
+#    C++ library — 00-deps.sh builds C++ Alembic from source (1.8.12).
 #  * openpgl is not packaged for conda — 02-openpgl.sh builds v0.7.0 from source.

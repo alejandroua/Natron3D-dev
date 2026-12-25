@@ -1,0 +1,97 @@
+{
+  "schema": 1,
+  "status": "p2-candidate",
+  "updated": "2026-12-25",
+  "anchor": "Python minor 3.13 exact; shared library targets below; Qt/PySide6 minor is a documented per-platform exception",
+  "components": {
+    "python": {
+      "contract": "minor 3.13",
+      "windows": "3.13.x (MSYS2 archive has 3.13.11; pin in refreshed archive closure)",
+      "linux": "3.13 (ASWF VFXall CY2026 image)",
+      "macos": "3.13.15 (conda-forge, pinned in tools/mac-build/environment-macos.yml)"
+    },
+    "qt_pyside6": {
+      "contract": "major 6, PySide6 matches Qt within a platform",
+      "exception": "conda-forge cannot co-install Qt 6.8.3 + PySide6 6.8.3 (ICU 75 / libxml2 2.13 ABI) with OIIO 3.1 / OCIO 2.5 / FFmpeg 8 (ICU 78); Qt 6.12.1 is the solvable macOS stack",
+      "windows": "6.11.2 (current archived closure; 6.8.2/6.8.3 available in archive)",
+      "linux": "6.8.3 (ASWF CY2026 image)",
+      "macos": "6.12.1"
+    },
+    "openimageio": {
+      "contract": "3.1.x",
+      "windows": "3.1.15",
+      "linux": "3.1 (image)",
+      "macos": "3.1.15"
+    },
+    "opencolorio": {
+      "contract": "2.5.2",
+      "windows": "2.5.2",
+      "linux": "2.5 (image)",
+      "macos": "2.5.2"
+    },
+    "ffmpeg": {
+      "contract": "8.x",
+      "windows": "8.1.2",
+      "linux": "8.0.3 (source build; patch delta accepted)",
+      "macos": "8.1.2"
+    },
+    "openexr": {
+      "contract": "3.4.x",
+      "windows": "3.4.16",
+      "linux": "image (3.x)",
+      "macos": "3.4.15"
+    },
+    "openvdb": {
+      "contract": "13.x",
+      "windows": "13.0.0",
+      "linux": "13 (image)",
+      "macos": "13.2.0"
+    },
+    "embree": {
+      "contract": "4.4.x",
+      "windows": "4.4.1",
+      "linux": "image",
+      "macos": "4.4.1"
+    },
+    "openimagedenoise": {
+      "contract": "2.5.x where available (Windows archive has 2.3.3: exception unless rebuilt)",
+      "windows": "2.3.3 (exception) / 2.5.x if rebuilt",
+      "linux": "image (check)",
+      "macos": "2.5.1"
+    },
+    "openpgl": {
+      "contract": "0.7.0",
+      "windows": "0.7.0 (MSYS2 archive)",
+      "linux": "0.7.0 (source build, OPENPGL_VERSION)",
+      "macos": "0.7.0 (source build)"
+    },
+    "opensubdiv": {
+      "contract": "3.7.x",
+      "windows": "image/archive (check exact)",
+      "linux": "image",
+      "macos": "3.7.0"
+    },
+    "alembic": {
+      "contract": "1.8.12 (C++ source build on macOS and Linux)",
+      "windows": "1.8.12 (MSYS2 archive)",
+      "linux": "image (check exact)",
+      "macos": "1.8.12 (source build; ALEMBIC_VERSION in tools/mac-build/config.sh)"
+    },
+    "wgpu_native": {
+      "contract": "v27.0.4.0",
+      "windows": "v27.0.4.0",
+      "linux": "v27.0.4.0",
+      "macos": "v27.0.4.0"
+    }
+  },
+  "verification": {
+    "macos_conda_solver": "2026-12-25: conda create --dry-run with the pinned tools/mac-build/environment-macos.yml dependency set solved (Python 3.13.15, Qt/PySide6 6.12.1, OIIO 3.1.15, OCIO 2.5.2, FFmpeg 8.1.2, OpenEXR 3.4.15, OpenVDB 13.2.0, Embree 4.4.1, OIDN 2.5.1, OpenSubdiv 3.7.0)",
+    "windows_archive": "2026-12-25: repo.msys2.org/mingw/mingw64 lists Python 3.13.11, PySide6/shiboken6 6.8.2, OIIO 3.1.x, OCIO 2.5.2, FFmpeg 8.1.x, OpenEXR 3.4.9, OpenVDB 13.0.0, OpenPGL 0.7.0, OIDN 2.3.3, Embree 4.4.1; closure repin pending",
+    "linux": "ASWF VFXall CY2026 image already Python 3.13 / Qt 6.8.3 / OIIO 3.1 / OCIO 2.5 / OpenVDB 13; OpenPGL switched to v0.7.0"
+  },
+  "pending": [
+    "macOS: recreate natron conda env from pinned environment-macos.yml, bump ALEMBIC_VERSION 1.8.12, rebuild build-mac and verify",
+    "Windows: refresh tools/win-build/ci/msys2-mingw64-archive-packages.txt + bootstrap with Python 3.13/Qt 6.8.x or 6.11.x pins; reconcile OIDN version",
+    "Update compare-manifests.py to assert matrix versions in place of exact cross-platform version equality"
+  ]
+}
