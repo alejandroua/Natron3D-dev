@@ -111,7 +111,7 @@ jobs:
       - name: Checkout openfx-misc
         uses: actions/checkout@v7.0.1
         with:
-          repository: NatronGitHub/openfx-misc
+          repository: alejandroua/openfx-misc
           ref: ${{ steps.refs.outputs.misc }}
           path: openfx-misc
           submodules: recursive

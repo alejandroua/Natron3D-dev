@@ -24,7 +24,7 @@ if [ "${WITH_CYCLES:-1}" = "1" ]; then
   else log "Cloning cycles @ $CYCLES_REF (shallow)"; git clone --branch "$CYCLES_REF" --depth 1 "$CYCLES_REPO" cycles; fi
 fi
 
-clone_at https://github.com/NatronGitHub/openfx-misc.git openfx-misc "$OPENFX_MISC_REF"
+clone_at "$OPENFX_MISC_REPO" openfx-misc "$OPENFX_MISC_REF"
 log "openfx-misc submodules"; git -C openfx-misc submodule update --init --recursive
 clone_at https://github.com/NatronGitHub/openfx-io.git   openfx-io   "$OPENFX_IO_REF"
 log "openfx-io submodules";  git -C openfx-io  submodule update --init --recursive
