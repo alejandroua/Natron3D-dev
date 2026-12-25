@@ -6,14 +6,14 @@
   "components": {
     "python": {
       "contract": "minor 3.13",
-      "windows": "3.13.x (MSYS2 archive has 3.13.11; pin in refreshed archive closure)",
+      "windows": "3.13.11 (MSYS2 archive has python-3.13.11-4; pin in refreshed archive closure)",
       "linux": "3.13 (ASWF VFXall CY2026 image)",
       "macos": "3.13.18 (conda-forge, pinned in tools/mac-build/environment-macos.yml)"
     },
     "qt_pyside6": {
       "contract": "major 6, PySide6 matches Qt within a platform",
       "exception": "conda-forge cannot co-install Qt 6.8.3 + PySide6 6.8.3 (ICU 75 / libxml2 2.13 ABI) with OIIO 3.1 / OCIO 2.5 / FFmpeg 8 (ICU 78); Qt 6.12.1 is the solvable macOS stack",
-      "windows": "6.11.2 (current archived closure; 6.8.2/6.8.3 available in archive)",
+      "windows": "6.11.2 (current archived closure, Python 3.14); Python 3.13 target candidates in MSYS2 archive: Qt 6.9.0-6.9.2 + PySide6 6.9.0-6.9.2 (archive has no qt6-base 6.8.x; PySide6 6.8.2 also archived)",
       "linux": "6.8.3 (ASWF CY2026 image)",
       "macos": "6.12.1"
     },
