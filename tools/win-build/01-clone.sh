@@ -21,7 +21,15 @@ log "Natron submodules"; git -C Natron submodule update --init --recursive
 
 if [ "${WITH_CYCLES:-1}" = "1" ]; then
   if [ -d cycles/.git ]; then ok "cycles already present (skipping clone)"
-  else log "Cloning cycles @ $CYCLES_REF (shallow)"; git clone --branch "$CYCLES_REF" --depth 1 "$CYCLES_REPO" cycles; fi
+  else
+    # CYCLES_REF is a pinned full SHA (P3-A); `git clone --branch` only accepts
+    # branch/tag names, so fetch the commit explicitly like natron-plugins.
+    log "Cloning cycles @ $CYCLES_REF (shallow)"
+    git init -q cycles
+    git -C cycles remote add origin "$CYCLES_REPO"
+    git -C cycles fetch --depth 1 origin "$CYCLES_REF"
+    git -C cycles checkout -q --detach FETCH_HEAD
+  fi
 fi
 
 clone_at "$OPENFX_MISC_REPO" openfx-misc "$OPENFX_MISC_REF"

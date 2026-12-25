@@ -290,6 +290,7 @@ jobs:
               git clone -q --depth 1 --branch "$OPENPGL_VERSION" https://github.com/RenderKit/openpgl /tmp/openpgl
               run "OpenPGL configure" openpgl-cfg.log cmake -S /tmp/openpgl -B /tmp/openpgl/build -G Ninja \
                 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
+                -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
                 -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DTBB_ROOT=/usr/local -DOPENPGL_BUILD_STATIC=OFF
               run "OpenPGL build" openpgl-build.log env DESTDIR=$D ninja -C /tmp/openpgl/build install
               stage
