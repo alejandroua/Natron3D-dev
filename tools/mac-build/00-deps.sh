@@ -12,8 +12,10 @@ export PATH="$MINIFORGE/bin:$PATH"
 if [ ! -x "$CONDA_ENV/bin/python" ]; then
   log "creating conda env '$CONDA_ENV_NAME' from environment-macos.yml"
   conda env create -f "$HERE/environment-macos.yml" || die "conda env create failed"
+elif ! "$CONDA_ENV/bin/python" -c 'import sys, PySide6; raise SystemExit(0 if (sys.version_info[:2] == (3, 13) and PySide6.__version__.startswith("6.12.")) else 1)' 2>/dev/null; then
+  die "conda env '$CONDA_ENV_NAME' does not match the pinned environment-macos.yml (Python 3.13 + PySide6 6.12.x). Recreate it: conda env remove -n $CONDA_ENV_NAME && ./00-deps.sh"
 else
-  ok "conda env '$CONDA_ENV_NAME' already exists"
+  ok "conda env '$CONDA_ENV_NAME' already exists (pinned Python 3.13 / PySide6 6.12.x)"
 fi
 use_env
 log "python: $("$CONDA_ENV/bin/python" -V 2>&1)"
@@ -21,8 +23,8 @@ log "python: $("$CONDA_ENV/bin/python" -V 2>&1)"
 
 # --- C++ Alembic -------------------------------------------------------
 # The fork's Alembic-off code paths are extensively broken (ReadGeo,
-# ReadAlembicArchive), so build the library into the env.  1.8.8 is the
-# version the Windows build pins.
+# ReadAlembicArchive), so build the library into the env.  1.8.12 is the
+# version the Windows build pins (P2).
 if [ ! -f "$CONDA_ENV/lib/libAlembic.dylib" ]; then
   log "building Alembic $ALEMBIC_VERSION"
   SRC="$NATRON_ROOT/alembic-$ALEMBIC_VERSION"
