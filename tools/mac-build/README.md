@@ -97,7 +97,21 @@ Done in P1 so far (validated on the macOS VM against `build-mac`):
   `qtpy`, `packaging`; same stdlib prune list. No missing-Qt-dylib warnings
   (bundle 1580 MB, 131 dylibs).
 
-Still open on macOS: **P1-A/P1-B** (Arena, NikKit, OFX Lab from the same pinned
-OFX/cross-platform commits; Cycles `macos-debug` merge), and **P2** version
-pinning (Python 3.12 vs 3.13/3.14, Qt 6.12 vs 6.8/6.11, OIIO/OCIO/OpenEXR/OpenVDB
+- **P1-A (part 1):** `01-sources.sh` also clones `openfx-arena`, `nik-kit-natron`
+  and upstream `openfx` at the shared pins (+ submodules). `05-plugins.sh`
+  applies `openfx-misc.patch` + `nik-kit-natron.patch` (new; macOS link flags),
+  builds/installs `NikKit.ofx.bundle`, and runs `ofxlab/build.sh` (macOS: bash 3.2
+  compatible, Darwin `-bundle` + deployment target, OpenGL/OpenCL framework
+  paths); the 5 OFX Lab plugins are staged as `.ofx.bundle` with `Info.plist`.
+  `06-bundle.sh` passes NikKit + OFX Lab bundles. VM verification: **9/10 OFX
+  bundles load** (`TOTAL_PLUGINS: 586`, all 5 `net.ofxlab.*` + `com.nikkit.*`
+  registered), bundle 1583 MB / DMG 610 MB.
+
+Still open on macOS: **P1-A (part 2):** Arena (conda/source deps ImageMagick,
+poppler, librsvg/pango, librevenge, libcdr + `openfx-arena.patch`) and SeExpr
+2.11 for `IO.ofx` (currently "not building SeExpr"; plugin count 586 vs 613 on
+Windows). **P1-B:** unify `openfx-misc` on `3ca4afd` + patch, and point
+`openfx-io` at `31ebb48` + patch once conda FFmpeg is pinned to 8.x (FFmpeg 9.1
+removed `AVCodec::pix_fmts` used by the pinned source). **P2** version pinning
+(Python 3.12 vs 3.13/3.14, Qt 6.12 vs 6.8/6.11, OIIO/OCIO/OpenEXR/OpenVDB
 majors). Baseline: `tools/parity/baseline/`.

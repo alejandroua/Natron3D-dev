@@ -28,7 +28,7 @@ case "$(uname -s)" in
     INC="$INC -I$HERE/common/win"   # dlfcn.h shim over LoadLibrary
     LINK="-static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic" ;;
   Darwin*)
-    CXXFLAGS="$CXXFLAGS -fPIC"
+    CXXFLAGS="$CXXFLAGS -fPIC -mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET:-14.0}"
     SHARED=""          # -bundle already implies a Mach-O bundle; -shared adds -dynamiclib
     LINK="-bundle" ;;
   *)
