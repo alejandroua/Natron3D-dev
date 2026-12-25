@@ -16,7 +16,7 @@ listed under *Exceptions* here **and** in `tools/parity/allowlist.json`.
 | PyPlugs | built-in + community `natron-plugins` (pinned commit), identical file list across platforms |
 | OCIO configs | full `Natron-v2.4` config set (9 config dirs: `natron`, `aces_*`, `blender*`, `nuke-default`, `spi-*`) on all three |
 | Launchers | `Natron`, `NatronRenderer`, `natron-python` present on all three |
-| Python | **3.13** minor on all three (anchor: Linux ASWF image); same stdlib prune list; same `site-packages`/`dist-packages` package surface; same PySide6 module set |
+| Python | **3.13** minor on all three (anchor: Linux ASWF image); same stdlib prune (no `test`, `idlelib`, `tkinter`, `turtledemo`, `ensurepip`, `venv`, `pydoc_data`, `lib2to3`, `Tools`, `__pycache__`); `site-packages` = `PySide6` (8 modules: `QtAsyncio`, `QtConcurrent`, `QtCore`, `QtGui`, `QtNetwork`, `QtOpenGL`, `QtOpenGLWidgets`, `QtWidgets`), `shiboken6`, `qtpy`, `packaging`; no `dist-packages`; optional `OpenImageIO`/`PyOpenColorIO`/`imath`/`openvdb` Python bindings absent on all three (C++ only) |
 | Qt / PySide6 | **6.8.x** minor on all three (anchor: Linux ASWF image 6.8.3) — P2-A spike decides if Windows/macOS can pin this; otherwise record the exception here |
 | OpenImageIO / OpenColorIO | OIIO **3.1.x** / OCIO **2.5.x** on all three |
 | OpenEXR / OpenVDB | OpenEXR **3.4.x** / OpenVDB **13.x** |
@@ -35,7 +35,6 @@ Exact pinned versions live in `tools/parity/matrix.json` once P2-B lands;
 |---|---|---|
 | Binary formats / file suffixes (`.exe`/`.dll` vs ELF/`.so` vs Mach-O/`.dylib`) | OS ABI | ignored by comparator (not a parity key) |
 | Layout prefixes (`App/`+`lib/` sitting next to the exe on Windows, `usr/bin/` in the AppImage, `Contents/MacOS/`+`Resources/` in `Natron.app`) | Natron path resolution per OS | `tools/parity/README.md` layout mapping |
-| `python.dist_packages.Ogre` on Windows only | MSYS2 `ogre3d` package ships Python bindings; Ogre DLLs stay in the Windows DLL closure for OIIO `Codec_*` plugins | audit in P1-G; remove if unused or keep here |
 | macOS ad-hoc signature only (no Developer ID / notarization) | **out of scope** (paid Apple Developer Program) | install note: right-click Open or `xattr -dr com.apple.quarantine /Applications/Natron.app` |
 | GPU Cycles (CUDA/OptiX) OFF everywhere | parity state is CPU-only; enabling CUDA is a separate feature decision (Windows needs MSVC/CUDA toolkit) | P4-A |
 | arm64 builds, G'MIC, paid signing | out of scope | P4-B |

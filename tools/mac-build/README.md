@@ -80,7 +80,24 @@ The release contract is `../../PARITY.md`; manifests + smoke render are in
 runs `collect-refs.sh`, `collect-manifest.py --probe` and `smoke-render.py` on
 `dist/Natron.app` after `build-all.sh` and copies the results to
 `automation/logs/parity-macos-<short>.json` + `parity-smoke-macos-<short>.log`.
-Known macOS gaps against Windows/Linux (baseline: `tools/parity/baseline/`):
-Arena/NikKit/OFX Lab/community PyPlugs not built yet (P1-A/P1-B/P1-C), OCIO
-configs are `natron` only (P1-E), no `natron-python` launcher (P1-F), Python/Qt
-versions differ (P2).
+Done in P1 so far (validated on the macOS VM against `build-mac`):
+- **P1-C:** `natron-plugins` cloned at the pinned `NATRON_PLUGINS_REF` (`b0c499fb`,
+  same as Windows/Linux) and merged into `Contents/Resources/PyPlugs` by
+  `macos-bundle.py --pyplugs` (`.git`/`.github`/`__pycache__` skipped) — 1709
+  PyPlug files, identical to the Windows/Linux bundles.
+- **P1-E:** `06-bundle.sh` passes `--full-ocio`; all 9 `Natron-v2.4` config dirs
+  ship in `Contents/Resources/OpenColorIO-Configs` (DMG ~605 MB instead of ~269 MB).
+- **P1-F:** `build-mac/PythonBin/natron-python` is copied to
+  `Contents/MacOS/natron-python` (rpath-fixed + signed); `python_main.cpp` calls
+  `setupMacBundleEnvironment()` so it uses `Contents/Resources/python`.
+  Verified with a clean env: `PySide6`/`shiboken6`/`qtpy` imports.
+- **P1-G:** PySide6 trimmed to the same 8-module allow-list as Windows/Linux
+  (`QtAsyncio`, `QtConcurrent`, `QtCore`, `QtGui`, `QtNetwork`, `QtOpenGL`,
+  `QtOpenGLWidgets`, `QtWidgets`); `site-packages` = `PySide6`, `shiboken6`,
+  `qtpy`, `packaging`; same stdlib prune list. No missing-Qt-dylib warnings
+  (bundle 1580 MB, 131 dylibs).
+
+Still open on macOS: **P1-A/P1-B** (Arena, NikKit, OFX Lab from the same pinned
+OFX/cross-platform commits; Cycles `macos-debug` merge), and **P2** version
+pinning (Python 3.12 vs 3.13/3.14, Qt 6.12 vs 6.8/6.11, OIIO/OCIO/OpenEXR/OpenVDB
+majors). Baseline: `tools/parity/baseline/`.
