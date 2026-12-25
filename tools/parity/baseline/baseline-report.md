@@ -1,16 +1,16 @@
 # Cross-platform parity report
 
-Generated: 2026-12-25T08:03:32Z
+Generated: 2026-12-25T08:34:04Z
 
-Platforms: `windows` (Natron-2.6-windows-x86_64.zip (staged Natron-install)), `linux` (Natron-2.6-linux-x86_64.AppImage (extracted AppDir)), `macos` (Natron-2.6-macos-x86_64.dmg (Natron.app))
+Platforms: `windows` (Natron-2.6-windows-x86_64.zip (staged Natron-install)), `linux` (Natron-2.6-linux-x86_64.AppImage (extracted AppDir)), `macos` (Natron-2.6-macos-x86_64.dmg (Natron.app, live probe))
 
-**Summary:** 44 check(s) — 7 pass, 0 allowed, 37 **DIFF**
+**Summary:** 45 check(s) — 8 pass, 0 allowed, 37 **DIFF**
 
 | Check | windows | linux | macos | Result |
 |---|---|---|---|---|
-| Natron version | `2.6` | — | — | **DIFF** |
-| Natron commit | `d1325b1fc3197e189881bd66d23a6dcb15335ddd` | — | — | **DIFF** |
-| Natron branch | `RB-2.6` | — | — | **DIFF** |
+| Natron version | `2.6` | — | `2.6` | **DIFF** |
+| Natron commit | `d1325b1fc3197e189881bd66d23a6dcb15335ddd` | — | `d1325b1fc3197e189881bd66d23a6dcb15335ddd` | **DIFF** |
+| Natron branch | `RB-2.6` | — | `RB-2.6` | **DIFF** |
 | Python minor | `3.14` | `3.13` | `3.12` | **DIFF** |
 | Python version | `3.14.8` | — | — | **DIFF** |
 | Python stdlib dir | `python3.14` | `python3.13` | `python3.12` | **DIFF** |
@@ -25,7 +25,7 @@ Platforms: `windows` (Natron-2.6-windows-x86_64.zip (staged Natron-install)), `l
 | launcher Natron | yes | yes | yes | PASS |
 | launcher NatronRenderer | yes | yes | yes | PASS |
 | launcher natron-python | yes | yes | NO | **DIFF** |
-| Cycles OIDN CPU device | yes | yes | NO | **DIFF** |
+| Cycles OIDN CPU device | yes | yes | yes | PASS |
 | Cycles OpenPGL | NO | yes | yes | **DIFF** |
 | wgpu GPU support | yes | yes | yes | PASS |
 | FastVolumeRender GPU node | yes | yes | yes | PASS |
@@ -51,21 +51,22 @@ Platforms: `windows` (Natron-2.6-windows-x86_64.zip (staged Natron-install)), `l
 | Source ref openfx-misc.commit | `0abd46b5a8cbc98fa24579042129460d0aa87b8f` | `0abd46b5a8cbc98fa24579042129460d0aa87b8f` | `3ca4afdfa465bfd7bafcc4158e7e5191b409cb1f` | **DIFF** |
 | Source ref openfx-upstream | — | — | — | **DIFF** |
 | Source ref openfx-upstream.commit | `4249fe1b590a7e65caf4b1e4693b6b53220703f5` | `4249fe1b590a7e65caf4b1e4693b6b53220703f5` | — | **DIFF** |
+| Source ref schema | — | — | `1` | **DIFF** |
 | Source ref wgpu.version | `v27.0.4.0` | `v27.0.4.0` | `v27.0.4.0` | PASS |
 
 ## Differences
 
 ### `natron.version` — Natron version
 
-- windows=`2.6`; linux=—; macos=—
+- windows=`2.6`; linux=—; macos=`2.6`
 
 ### `natron.commit` — Natron commit
 
-- windows=`d1325b1fc3197e189881bd66d23a6dcb15335ddd`; linux=—; macos=—
+- windows=`d1325b1fc3197e189881bd66d23a6dcb15335ddd`; linux=—; macos=`d1325b1fc3197e189881bd66d23a6dcb15335ddd`
 
 ### `natron.branch` — Natron branch
 
-- windows=`RB-2.6`; linux=—; macos=—
+- windows=`RB-2.6`; linux=—; macos=`RB-2.6`
 
 ### `python.minor` — Python minor
 
@@ -121,10 +122,6 @@ Platforms: `windows` (Natron-2.6-windows-x86_64.zip (staged Natron-install)), `l
 - `ZDefocusZ`: windows=ZDefocusZ.ofx; linux=ZDefocusZ.ofx; macos=None
 
 ### `launchers.natron-python` — launcher natron-python
-
-- required on all platforms: windows=True, linux=True, macos=False
-
-### `cycles.oidn_device_cpu` — Cycles OIDN CPU device
 
 - required on all platforms: windows=True, linux=True, macos=False
 
@@ -215,3 +212,7 @@ Platforms: `windows` (Natron-2.6-windows-x86_64.zip (staged Natron-install)), `l
 ### `source_refs.openfx-upstream.commit` — Source ref openfx-upstream.commit
 
 - windows=`4249fe1b590a7e65caf4b1e4693b6b53220703f5`; linux=`4249fe1b590a7e65caf4b1e4693b6b53220703f5`; macos=—
+
+### `source_refs.schema` — Source ref schema
+
+- windows=—; linux=—; macos=`1`

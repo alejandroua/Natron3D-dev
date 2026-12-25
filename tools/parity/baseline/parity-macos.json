@@ -1,12 +1,12 @@
 {
   "counts": {
-    "bytes": 601580008,
-    "files": 2576
+    "bytes": 603245242,
+    "files": 2624
   },
   "cycles": {
     "cuda_kernels": false,
     "fastvolume": true,
-    "oidn_device_cpu": false,
+    "oidn_device_cpu": true,
     "openpgl": true,
     "wgpu": true
   },
@@ -28,10 +28,10 @@
     }
   },
   "natron": {
-    "branch": null,
-    "commit": null,
-    "raw": null,
-    "version": null
+    "branch": "RB-2.6",
+    "commit": "d1325b1fc3197e189881bd66d23a6dcb15335ddd",
+    "raw": "Natron version 2.6 at commit d1325b1fc3197e189881bd66d23a6dcb15335ddd on branch RB-2.6",
+    "version": "2.6"
   },
   "ocio_configs": [
     "natron"
@@ -330,7 +330,7 @@
     ],
     "version": null
   },
-  "root": "Natron-2.6-macos-x86_64.dmg (Natron.app)",
+  "root": "Natron-2.6-macos-x86_64.dmg (Natron.app, live probe)",
   "schema": 1,
   "source_refs": {
     "cycles": {
@@ -349,6 +349,7 @@
       "commit": "3ca4afdfa465bfd7bafcc4158e7e5191b409cb1f"
     },
     "openfx-upstream": null,
+    "schema": 1,
     "wgpu": {
       "version": "v27.0.4.0"
     }

@@ -278,8 +278,8 @@ def run_capture(cmd, cwd=None, timeout=60):
     env = os.environ.copy()
     try:
         p = subprocess.run(
-            cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            timeout=timeout, text=True, errors="replace",
+            cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, timeout=timeout, text=True, errors="replace",
         )
         return {"returncode": p.returncode, "stdout": p.stdout or "", "stderr": p.stderr or ""}
     except Exception as e:  # noqa: BLE001 - probe failures are recorded, never fatal
@@ -303,12 +303,15 @@ def binary_has_markers(paths, markers):
 
 def collect_cycles(root, layout):
     found = {"oidn_device_cpu": [], "openpgl": [], "wgpu": [], "cuda_kernels": []}
+    oidn_libs = []
     for base, dirs, names in os.walk(root):
         for n in names:
             low = n.lower()
             if "openimagedenoise_device_cpu" in low:
                 found["oidn_device_cpu"].append(norm_rel(os.path.join(base, n), root))
-            elif "openpgl" in low:
+            elif "openimagedenoise" in low:
+                oidn_libs.append(os.path.join(base, n))
+            if "openpgl" in low:
                 found["openpgl"].append(norm_rel(os.path.join(base, n), root))
             elif low == "wgpu_native.dll" or low.startswith("libwgpu_native"):
                 found["wgpu"].append(norm_rel(os.path.join(base, n), root))
@@ -323,8 +326,12 @@ def collect_cycles(root, layout):
     ]
     fastvolume = binary_has_markers(bins, [b"FastVolumeRender"])
     wgpu_compiled = binary_has_markers(bins, [b"FastVolumeRender", b"wgpuCreateInstance"])
+    # Some OIDN builds (macOS conda-forge) compile the CPU device into
+    # libOpenImageDenoise itself instead of shipping a separate
+    # OpenImageDenoise_device_cpu module (Windows MSYS2 / Linux do ship it).
+    oidn_embedded = binary_has_markers(oidn_libs, [b"OIDN_DEVICE_CPU"])
     return {
-        "oidn_device_cpu": bool(found["oidn_device_cpu"]),
+        "oidn_device_cpu": bool(found["oidn_device_cpu"]) or oidn_embedded,
         "openpgl": bool(found["openpgl"]),
         "wgpu": bool(found["wgpu"]) or wgpu_compiled,
         "fastvolume": fastvolume,

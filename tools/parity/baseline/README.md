@@ -9,8 +9,8 @@ kept as the "before" picture for the P1–P3 parity work. Generated with
 |---|---|---|
 | `parity-windows.json` | `Natron-2.6-windows-x86_64.zip` (staged install tree) | yes (live Windows probe) |
 | `parity-linux.json` | `Natron-2.6-linux-x86_64.AppImage` (extracted AppDir) | no (structural only; collected on Windows) |
-| `parity-macos.json` | `Natron-2.6-macos-x86_64.dmg` (`Natron.app`) | no (structural only; collected on Windows) |
-| `baseline-report.md` | comparator output | 44 checks: 7 pass, 0 allowed, **37 DIFF** |
+| `parity-macos.json` | `Natron-2.6-macos-x86_64.dmg` (`Natron.app`) | **yes** (live probe + smoke render on the macOS VM; artifacts in `automation/logs/parity-*d1325b1*`) |
+| `baseline-report.md` | comparator output | 45 checks: 8 pass, 0 allowed, **37 DIFF** |
 
 The `root` fields were replaced with the artifact names (the manifests were
 collected from temporary extraction folders); `source_refs` for Windows/Linux
@@ -30,11 +30,12 @@ Windows — the CI runs (Linux container, macOS VM) collect them live with
   PyPlugs absent on macOS, Cycles and natron-plugins unpinned on Windows/Linux.
 - **Versions:** Python 3.14.8 / 3.13 / 3.12; PySide6 6.11.2 / trimmed 6.8.3 /
   6.12.1; site-packages/dist-packages/PySide6 module sets differ.
-- **Cycles / GPU features:** OpenPGL shipped only on Linux (Windows build has path
-  guiding off; Linux portable configure enables it); OIDN CPU device module not
-  found in the macOS bundle scan; `wgpu` + `FastVolumeRender` pass on all three
-  (Linux links `wgpu_native.a` statically — detected by markers in the launcher
-  binary, not by a separate `.so`).
+- **Cycles / GPU features:** OpenPGL shipped only on Linux/macOS (Windows build
+  has path guiding off; Linux portable configure enables it); `wgpu` +
+  `FastVolumeRender` pass on all three (Linux links `wgpu_native.a` statically —
+  detected by markers in the launcher binary, not by a separate `.so`); OIDN CPU
+  device passes on all three (macOS 2.5.1 embeds CPU device in
+  `libOpenImageDenoise.2.dylib`; Windows/Linux ship a separate module).
 - **Windows-only excess:** `dist-packages/Ogre` (audit in P1-G).
 
 Verdict lines are reproducible with:

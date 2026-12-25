@@ -14,7 +14,7 @@ outside the explicit allow-list.
 | `compare-manifests.py` | Compares N manifests against `allowlist.json`, writes a Markdown report + optional JSON summary; exits 1 on unexplained differences. |
 | `allowlist.json` | Only OS-inherent differences go here, each with a reason. Everything else is a parity failure. |
 | `smoke-render.py` | Run inside `NatronRenderer -t` on every platform: PySide6 PNG write, openfx-io Read→Write render, CyclesRender CPU render; prints `SMOKE PASS/FAIL …` + `SMOKE RESULT DONE_OK`. Env: `PARITY_SMOKE_DIR`. |
-| `baseline/` | Manifests + report of the `natron-2.6-2026.12.24` release (baseline: 44 checks, 37 DIFF). |
+| `baseline/` | Manifests + report of the `natron-2.6-2026.12.24` release (baseline: 45 checks, 37 DIFF; Windows + macOS live probes). |
 | `../../PARITY.md` | The release contract (target versions, allowed exceptions, checklist). |
 
 ## What is compared (manifest schema 1)
@@ -29,7 +29,9 @@ outside the explicit allow-list.
 - `python.packages.{pyside6,shiboken6,qtpy,packaging,OpenImageIO,PyOpenColorIO,imath,openvdb}` (probe)
 - `cycles.{oidn_device_cpu,openpgl,wgpu,fastvolume}` — required true (`wgpu`/`fastvolume`
   accept a separate wgpu native library or compiled-in markers, since Linux statically
-  links `wgpu_native.a`); `cycles.cuda_kernels` — equal across platforms
+  links `wgpu_native.a`; `oidn_device_cpu` accepts a separate device module or the
+  `OIDN_DEVICE_CPU` marker embedded in `libOpenImageDenoise`, as in macOS conda builds);
+  `cycles.cuda_kernels` — equal across platforms
 - `source_refs.*`: every commit leaf from `collect-refs.sh` (cycles, all OFX repos, natron-plugins, wgpu version)
 
 Info-only fields (not compared): `root`, `counts`, launcher paths/sizes, raw
