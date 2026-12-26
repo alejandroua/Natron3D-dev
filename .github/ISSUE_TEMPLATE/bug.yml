@@ -1,35 +1,35 @@
 name: Bug report
-description: A crash, a wrong result, or something that does not work in this fork's Windows build (Qt6 / Cycles / 3D / deep / particles).
+description: A crash, a wrong result, or something that does not work in this fork's builds (Windows, Linux, macOS; Qt6 / Cycles / 3D / deep / particles / volumes).
 title: "(Bug): "
 labels: ["type:bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting. This tracker is for **this fork** (the Windows Qt6/Cycles build with the 3D, deep and particle nodes). Bugs in stock Natron nodes that also happen in the official release belong on the [upstream tracker](https://github.com/NatronGitHub/Natron/issues).
+        Thanks for reporting. This tracker is for **this fork** (the cross-platform Qt6/Cycles build with the 3D, deep, volume and particle nodes). Bugs in stock Natron nodes that also happen in the official release belong on the [upstream tracker](https://github.com/NatronGitHub/Natron/issues).
   - type: checkboxes
     attributes:
       label: Before you post
       options:
-        - label: I'm on the latest release from this fork's [Releases page](https://github.com/Niik-l/Natron/releases), or a build of the current RB-2.6
+        - label: I'm on the latest release from this fork's [Releases page](https://github.com/alejandroua/Natron3D-dev/releases), or a build of the current RB-2.6
           required: true
         - label: I've restarted Natron and the problem persists
           required: true
-        - label: I searched the [open issues](https://github.com/Niik-l/Natron/issues) and this is not a duplicate
+        - label: I searched the [open issues](https://github.com/alejandroua/Natron3D-dev/issues) and this is not a duplicate
           required: true
   - type: input
     id: build-version
     attributes:
       label: Build version
       description: The release date from the archive name or the Releases page, or the commit if you built it yourself.
-      placeholder: "natron-2.6-2026.09.07"
+      placeholder: "natron-2.6-YYYY.MM.DD"
     validations:
       required: true
   - type: input
     id: os-version
     attributes:
       label: Operating system and GPU
-      placeholder: "Windows 11 23H2, NVIDIA RTX 4070 (driver 560)"
+      placeholder: "Windows 11 23H2, NVIDIA RTX 4070 (driver 560) / Ubuntu 24.04, Mesa / macOS 14, Apple M-series (Rosetta)"
     validations:
       required: true
   - type: dropdown
@@ -62,7 +62,7 @@ body:
     attributes:
       label: What happened, and what did you expect?
       description: |
-        Screenshots help a lot. For a crash, paste the text from the terminal if you launched from one, or attach the `natron_crash_*.log` file from your `%TEMP%` folder. For a wrong render, a small project (.ntp) that reproduces it is the fastest way to get it fixed.
+        Screenshots help a lot. For a crash, paste the text from the terminal if you launched from one, or attach the `natron_crash_*.log` file from your temp folder (`%TEMP%` on Windows). For a wrong render, a small project (.ntp) that reproduces it is the fastest way to get it fixed.
 
         Tip: drag images, logs or a zipped project into this box to attach them.
     validations:

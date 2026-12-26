@@ -4,10 +4,10 @@ blank_issues_enabled: true
 
 contact_links:
   - name: Download the latest build
-    url: https://github.com/Niik-l/Natron/releases
-    about: Portable Windows archives (Qt6 / Cycles). Check you are on the latest one before reporting.
+    url: https://github.com/alejandroua/Natron3D-dev/releases
+    about: Windows zip, Linux AppImage and macOS DMG (Qt6 / Cycles). Check you are on the latest one before reporting.
   - name: Node reference for the dev nodes
-    url: https://github.com/Niik-l/Natron/blob/RB-2.6/NODE_REGISTRY.md
+    url: https://github.com/alejandroua/Natron3D-dev/blob/RB-2.6/NODE_REGISTRY.md
     about: One-line description of every node this fork adds (3D, Cycles, deep, particles, volumes).
   - name: Bugs in stock Natron
     url: https://github.com/NatronGitHub/Natron/issues
