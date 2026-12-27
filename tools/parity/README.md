@@ -80,7 +80,7 @@ platform (`{"windows": "...", "linux": "...", "macos": "..."}`) or
 auto-loads `matrix.json` from the allow-list directory (override with
 `--matrix <path>`) and reports them as `matrix.<key>` rows. The pinned values are Python minor
 (3.14 Windows / 3.13 Linux+macOS), PySide6/shiboken6 minor per platform, qtpy
-2.4.x, wgpu `v27.0.4.0`, and the unified Cycles commit `f75e5c32…`.
+2.4.x, wgpu `v27.0.4.0`, and the unified Cycles commit `b4e2d9e7…`.
 
 ## Usage
 

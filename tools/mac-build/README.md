@@ -121,7 +121,7 @@ MacOS specifics (validated on the macOS VM):
   Embree 4.4.1, OIDN 2.5.1, OpenSubdiv 3.7.0; Alembic 1.8.12 from source.
   `00-deps.sh` refuses a stale env; `macos-bundle.py` auto-detects `lib/python3.X`.
 - **P3-A/B:** Cycles unified on `alejandroua/cycles`
-  `f75e5c32caa131eabe35e7f771c54db19c7eaa82`; Windows/Linux/macOS pin the same
+  `b4e2d9e7f73b565feb0a15e4444256b6909f5168`; Windows/Linux/macOS pin the same
   SHA and enable `WITH_CYCLES_PATH_GUIDING=ON`.
 - Windows keeps the archived MSYS2 closure (Python 3.14.8 / PySide6 6.11.2);
   Linux uses the ASWF CY2026 image (Python 3.13 / PySide6 6.8.3). Accepted

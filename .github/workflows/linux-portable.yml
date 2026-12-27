@@ -52,8 +52,8 @@ env:
   SEEXPR_VERSION: "2.11"          # SeExpr/SeExprSimple/SeNoise/SeGrain nodes in IO.ofx (35 PyPlugs need them)
   DEPS_KEY: openpgl-v0.7.0_ffmpeg-n8.0.3_x264-b35605a_x265-4.1_im-7.1.2-27_libcdr-0.1.9_hbglib_seexpr-2.11
   CYCLES_REPO: alejandroua/cycles
-  # Pinned commit: feature/cycles-deep + macos-debug fixes (same as Windows/macOS, P3-A)
-  CYCLES_REF: f75e5c32caa131eabe35e7f771c54db19c7eaa82
+  # Pinned commit: feature/cycles-deep + macos-debug fixes + MaterialX kernel (same as Windows/macOS)
+  CYCLES_REF: b4e2d9e7f73b565feb0a15e4444256b6909f5168
   WGPU_VERSION: v27.0.4.0
   WGPU_SHA256: 271481ef76fbf3ea09631a6079e9493636ecf813cd9c92306c44a1a452991ba1
   # Release files: Natron-2.6-linux-x86_64.AppImage / .tar.gz and their .sha256

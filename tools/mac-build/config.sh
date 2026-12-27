@@ -48,8 +48,8 @@ NATRON_JOBS="${NATRON_JOBS:-}"   # empty = JOBS, capped at 8 (moc/autogen race)
 # Fork of Niik-l/cycles carrying the macos-debug and feature/cycles-deep branches.
 CYCLES_REPO="https://github.com/alejandroua/cycles.git"
 # Same pinned commit as Windows/Linux: feature/cycles-deep + macos-debug fixes
-# (merged on alejandroua/cycles feature/cycles-deep 2026-12-25, P3-A).
-CYCLES_REF="f75e5c32caa131eabe35e7f771c54db19c7eaa82"
+# (P3-A), merged with the Natron-2.7 line (MaterialX kernel node, 2026-12-27).
+CYCLES_REF="b4e2d9e7f73b565feb0a15e4444256b6909f5168"
 OPENFX_MISC_REPO="https://github.com/alejandroua/openfx-misc.git"
 OPENFX_MISC_REF="3ca4afdfa465bfd7bafcc4158e7e5191b409cb1f"  # macos: -Wl,-exported_symbols_list, no -bundle
 OPENFX_IO_REPO="https://github.com/NatronGitHub/openfx-io.git"
