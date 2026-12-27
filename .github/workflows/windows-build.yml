@@ -39,7 +39,7 @@ jobs:
 
     steps:
       - name: Checkout Natron
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           # tools/win-build expects the main repo as <workspace>/Natron with
           # the sibling source checkouts next to it.
@@ -70,9 +70,10 @@ jobs:
           Get-PSDrive C | ForEach-Object { "after:  used=$([math]::Round($_.Used/1GB,1))GB free=$([math]::Round($_.Free/1GB,1))GB" }
 
       - name: Set up MSYS2
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@v2.35.0
         with:
           msystem: MINGW64
+          suppress-deprecation-warnings: msystem-mingw64
           update: false
 
       - name: Restore archived MINGW64 toolchain
@@ -106,6 +107,9 @@ jobs:
       - name: Build Natron + Cycles + OFX plugins
         env:
           MSYSTEM: MINGW64
+          NATRON_GIT_COMMIT: ${{ github.sha }}
+          NATRON_GIT_BRANCH: ${{ github.ref_name }}
+          NATRON_GIT_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
           $ErrorActionPreference = 'Stop'
           $rootPosix = (& 'C:\msys64\usr\bin\cygpath.exe' -u $env:GITHUB_WORKSPACE).Trim()
@@ -123,12 +127,60 @@ jobs:
           & 'C:\msys64\usr\bin\bash.exe' -lc $script
           if ($LASTEXITCODE -ne 0) { throw "Natron Windows build failed (exit $LASTEXITCODE)" }
 
+      - name: Parity manifest (internal)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ws = $env:GITHUB_WORKSPACE
+          $rootPosix = (& 'C:\msys64\usr\bin\cygpath.exe' -u $ws).Trim()
+          $sh = @'
+          set -euo pipefail
+          bash "__ROOT__/Natron/tools/parity/collect-refs.sh" "__ROOT__" "__ROOT__/parity-refs-windows.json"
+          '@
+          $sh = $sh.Replace('__ROOT__', $rootPosix) -replace "`r`n", "`n"
+          & 'C:\msys64\usr\bin\bash.exe' -lc $sh
+          if ($LASTEXITCODE -ne 0) { throw "collect-refs failed ($LASTEXITCODE)" }
+          $py = 'C:\msys64\mingw64\bin\python3.exe'
+          $out = Join-Path $ws 'parity-windows.json'
+          & $py "$ws\Natron\tools\parity\collect-manifest.py" --root (Join-Path $ws 'Natron-install') --platform windows --probe --refs (Join-Path $ws 'parity-refs-windows.json') --out $out
+          if ($LASTEXITCODE -ne 0) { throw "collect-manifest failed ($LASTEXITCODE)" }
+
+      - name: Parity smoke render (internal)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = Join-Path $env:GITHUB_WORKSPACE 'Natron-install\App'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'parity-smoke-windows'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $env:PARITY_SMOKE_DIR = $out
+          $script = Join-Path $env:GITHUB_WORKSPACE 'Natron\tools\parity\smoke-render.py'
+          $log = Join-Path $out 'smoke.log'
+          Push-Location $app
+          try {
+            & .\NatronRenderer.exe -t $script 2>&1 | Tee-Object -FilePath $log
+            $rc = $LASTEXITCODE
+          } finally { Pop-Location }
+          if ($rc -ne 0 -or -not (Select-String -Quiet -Path $log -Pattern 'SMOKE RESULT DONE_OK')) {
+            throw "Windows parity smoke render failed (exit $rc)"
+          }
+
       - name: Upload build logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: windows-logs
           path: Natron/tools/win-build/logs/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload parity manifest (internal)
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: parity-windows
+          path: |
+            parity-windows.json
+            parity-refs-windows.json
+            parity-smoke-windows/smoke.log
           if-no-files-found: ignore
           retention-days: 14
 
@@ -164,7 +216,7 @@ jobs:
           Get-Item $zip, "$zip.sha256" | Select-Object Name, @{n='SizeMB';e={[math]::Round($_.Length/1MB,1)}}
 
       - name: Upload Windows build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: Natron-2.6-windows-x86_64
           path: |

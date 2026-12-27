@@ -55,7 +55,10 @@ What is included
     OpenPGL path guiding
   * SplatRender (3D Gaussian splats, Metal via wgpu)
   * FastVolumeRender, VR filters + VR viewer
-  * OFX: openfx-io (Read/Write/OCIO) and openfx-misc (Grade, Merge, Blur, ...)
+  * OFX bundles: Misc, CImg, IO (openfx-io with SeExpr), Arena, NikKit,
+    GridWrap, UVGen, SharpenZ, TimeWarp, ZDefocusZ
+  * Community PyPlugs (natron-plugins) and the full Natron-v2.4 OCIO configs
+  * Launchers in Contents/MacOS: Natron, NatronRenderer, natron-python
 
 Known gaps
   * x86_64 only (runs under Rosetta on Apple Silicon)

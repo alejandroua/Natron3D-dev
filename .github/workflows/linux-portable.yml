@@ -43,21 +43,24 @@ env:
   ASWF_TAG: 2026-clang19.6
   OPENVDB_VERSION: 13.0.0    # the image's OpenVDB; NanoVDB headers must match
   # Built from source into /usr/local and cached (see "extra deps" below).
-  OPENPGL_VERSION: v0.7.1    # same as Fedora 44 ships
+  OPENPGL_VERSION: v0.7.0    # same as Windows (MSYS2 0.7.0) and macOS build
   FFMPEG_VERSION: n8.0.3     # FFmpeg 8 (libavcodec 62) is what the Fedora build uses
   X264_COMMIT: b35605ace3ddf7c1a5d67a2eb553f034aef41d55   # stable branch, 2026-09
   X265_VERSION: 4.1
   IMAGEMAGICK_VERSION: 7.1.2-27   # same as MSYS2 (Windows package); shared libs, no coder modules
   LIBCDR_VERSION: 0.1.9           # no libcdr-devel in Rocky 8 / EPEL 8: built from source
   SEEXPR_VERSION: "2.11"          # SeExpr/SeExprSimple/SeNoise/SeGrain nodes in IO.ofx (35 PyPlugs need them)
-  DEPS_KEY: openpgl-v0.7.1_ffmpeg-n8.0.3_x264-b35605a_x265-4.1_im-7.1.2-27_libcdr-0.1.9_hbglib_seexpr-2.11
+  DEPS_KEY: openpgl-v0.7.0_ffmpeg-n8.0.3_x264-b35605a_x265-4.1_im-7.1.2-27_libcdr-0.1.9_hbglib_seexpr-2.11
   CYCLES_REPO: alejandroua/cycles
-  CYCLES_REF: feature/cycles-deep
+  # Pinned commit: feature/cycles-deep + macos-debug fixes (same as Windows/macOS, P3-A)
+  CYCLES_REF: f75e5c32caa131eabe35e7f771c54db19c7eaa82
   WGPU_VERSION: v27.0.4.0
   WGPU_SHA256: 271481ef76fbf3ea09631a6079e9493636ecf813cd9c92306c44a1a452991ba1
-  # Public file names: Natron-2.6-linux-x86_64.AppImage / .tar.gz / -debug-symbols.tar.gz
-  # (built on Rocky 8 for glibc 2.28, but that is an implementation detail); a
-  # non-default build type is appended so a Debug build cannot be mistaken for it.
+  # Release files: Natron-2.6-linux-x86_64.AppImage / .tar.gz and their .sha256
+  # files (built on Rocky 8 for glibc 2.28, but that is an implementation
+  # detail). -debug-symbols.tar.gz and the AppImage .glibc.txt are internal
+  # artifacts for appimage-test, not release assets. A non-default build type
+  # is appended so a Debug build cannot be mistaken for it.
   NAME: 2.6-linux-x86_64${{ inputs.build_type != 'RelWithDebInfo' && format('-{0}', inputs.build_type) || '' }}
 
 jobs:
@@ -82,7 +85,7 @@ jobs:
           df -h /
 
       - name: Checkout Natron
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           path: natron
           submodules: recursive
@@ -97,23 +100,25 @@ jobs:
           arena=$(grep -m1 '^OPENFX_ARENA_REF=' "$cfg" | cut -d'"' -f2)
           nikkit=$(grep -m1 '^NIK_KIT_REF=' "$cfg" | cut -d'"' -f2)
           ofxup=$(grep -m1 '^OFXLAB_OPENFX_REF=' "$cfg" | cut -d'"' -f2)
-          [ -n "$misc" ] && [ -n "$io" ] && [ -n "$arena" ] && [ -n "$nikkit" ] && [ -n "$ofxup" ] || { echo "::error::could not read plugin refs from $cfg"; exit 1; }
+          plugins=$(grep -m1 '^NATRON_PLUGINS_REF=' "$cfg" | cut -d'"' -f2)
+          [ -n "$misc" ] && [ -n "$io" ] && [ -n "$arena" ] && [ -n "$nikkit" ] && [ -n "$ofxup" ] && [ -n "$plugins" ] || { echo "::error::could not read plugin refs from $cfg"; exit 1; }
           echo "misc=$misc" >> "$GITHUB_OUTPUT"
           echo "io=$io" >> "$GITHUB_OUTPUT"
           echo "arena=$arena" >> "$GITHUB_OUTPUT"
           echo "nikkit=$nikkit" >> "$GITHUB_OUTPUT"
           echo "ofxup=$ofxup" >> "$GITHUB_OUTPUT"
+          echo "plugins=$plugins" >> "$GITHUB_OUTPUT"
 
       - name: Checkout openfx-misc
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
-          repository: NatronGitHub/openfx-misc
+          repository: alejandroua/openfx-misc
           ref: ${{ steps.refs.outputs.misc }}
           path: openfx-misc
           submodules: recursive
 
       - name: Checkout openfx-io
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: NatronGitHub/openfx-io
           ref: ${{ steps.refs.outputs.io }}
@@ -121,7 +126,7 @@ jobs:
           submodules: recursive
 
       - name: Checkout openfx-arena
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: NatronGitHub/openfx-arena
           ref: ${{ steps.refs.outputs.arena }}
@@ -129,7 +134,7 @@ jobs:
           submodules: recursive
 
       - name: Checkout nik-kit-natron
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: Niik-l/nik-kit-natron
           ref: ${{ steps.refs.outputs.nikkit }}
@@ -138,21 +143,22 @@ jobs:
 
       # Upstream OpenFX Support library, for the OFX Lab plugins in natron/ofxlab.
       - name: Checkout openfx (upstream)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: AcademySoftwareFoundation/openfx
           ref: ${{ steps.refs.outputs.ofxup }}
           path: openfx-upstream
 
       - name: Checkout natron-plugins
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: NatronGitHub/natron-plugins
+          ref: ${{ steps.refs.outputs.plugins }}
           path: natron-plugins
 
       - name: Checkout Cycles fork
         if: inputs.cycles
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: ${{ env.CYCLES_REPO }}
           ref: ${{ env.CYCLES_REF }}
@@ -166,13 +172,13 @@ jobs:
       - name: Restore Cycles build
         if: inputs.cycles
         id: cycles-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: cycles/build
           key: portable-cycles-${{ env.ASWF_TAG }}-${{ steps.cycles-key.outputs.sha }}-${{ inputs.build_type }}
 
       - name: Restore ccache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6.1.0
         with:
           path: .ccache
           key: portable-ccache-${{ env.ASWF_TAG }}-${{ inputs.build_type }}-${{ github.sha }}
@@ -182,7 +188,7 @@ jobs:
       # staged under extra-deps/, cached per image tag + versions.
       - name: Restore extra deps
         id: deps-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6.1.0
         with:
           path: extra-deps
           key: portable-deps-${{ env.ASWF_TAG }}-${{ env.DEPS_KEY }}
@@ -284,6 +290,7 @@ jobs:
               git clone -q --depth 1 --branch "$OPENPGL_VERSION" https://github.com/RenderKit/openpgl /tmp/openpgl
               run "OpenPGL configure" openpgl-cfg.log cmake -S /tmp/openpgl -B /tmp/openpgl/build -G Ninja \
                 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
+                -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
                 -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DTBB_ROOT=/usr/local -DOPENPGL_BUILD_STATIC=OFF
               run "OpenPGL build" openpgl-build.log env DESTDIR=$D ninja -C /tmp/openpgl/build install
               stage
@@ -440,6 +447,8 @@ jobs:
               -DWITH_CYCLES_EMBREE=ON -DWITH_CYCLES_OPENIMAGEDENOISE=ON \
               -DWITH_CYCLES_OPENCOLORIO=ON -DWITH_CYCLES_OPENSUBDIV=ON \
               -DWITH_CYCLES_OPENVDB=ON -DWITH_CYCLES_ALEMBIC=OFF \
+              -DWITH_CYCLES_PATH_GUIDING=ON \
+              -Dopenpgl_DIR="$(ls -d /usr/local/lib/cmake/openpgl-* | head -1)" \
               -DWITH_CYCLES_LOGGING=OFF -DWITH_LIBS_PRECOMPILED=OFF \
               -DTBB_ROOT_DIR=/usr/local -DOPENVDB_ROOT_DIR=/usr/local
             ninja -C build -j"$(nproc)"
@@ -570,6 +579,40 @@ jobs:
           '
           echo "Minimum glibc: $(cat appimage/*.glibc.txt)" >> "$GITHUB_STEP_SUMMARY"
 
+      # Internal parity manifest + smoke render (P0 of CROSS-PLATFORM-PARITY-PLAN.md):
+      # collected from the extracted AppImage inside the build container, never released.
+      - name: Parity manifest (internal)
+        run: |
+          docker exec -e NAME natron-build bash -eo pipefail -c '
+            cd /w
+            rm -rf /tmp/parity-appdir && mkdir -p /tmp/parity-appdir && cd /tmp/parity-appdir
+            /w/appimage/Natron-$NAME.AppImage --appimage-extract >/dev/null
+            bash /w/natron/tools/parity/collect-refs.sh /w /w/parity-refs-linux.json
+            python3 /w/natron/tools/parity/collect-manifest.py --root squashfs-root --platform linux --probe --refs /w/parity-refs-linux.json --out /w/parity-linux.json
+            mkdir -p /w/parity-smoke-linux
+            set +e
+            PARITY_SMOKE_DIR=/w/parity-smoke-linux QT_QPA_PLATFORM=offscreen \
+              ./squashfs-root/usr/bin/NatronRenderer -t /w/natron/tools/parity/smoke-render.py > /w/parity-smoke-linux.log 2>&1
+            rc=$?
+            set -e
+            cat /w/parity-smoke-linux.log
+            if [ "$rc" -ne 0 ] || ! grep -q "SMOKE RESULT DONE_OK" /w/parity-smoke-linux.log; then
+              echo "::error::Linux parity smoke render failed (exit $rc)"; exit 1
+            fi
+          '
+
+      # One checksum file per release asset (sha256sum format), like the
+      # Windows zip and the macOS DMG.
+      - name: Write SHA-256 checksums
+        run: |
+          docker exec -e NAME natron-build bash -eo pipefail -c '
+            cd /w
+            sha256sum "Natron-$NAME.tar.gz" > "Natron-$NAME.tar.gz.sha256"
+            cd appimage
+            sha256sum "Natron-$NAME.AppImage" > "Natron-$NAME.AppImage.sha256"
+            cat "../Natron-$NAME.tar.gz.sha256" "Natron-$NAME.AppImage.sha256"
+          '
+
       # Files written in the container are root-owned; hand them back to the
       # runner user so the cache and upload steps can read them.
       - name: Fix workspace ownership
@@ -588,14 +631,14 @@ jobs:
 
       - name: Save extra deps
         if: always() && steps.deps-cache.outputs.cache-hit != 'true' && steps.deps-check.outputs.complete == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6.1.0
         with:
           path: extra-deps
           key: portable-deps-${{ env.ASWF_TAG }}-${{ env.DEPS_KEY }}
 
       - name: Save ccache
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6.1.0
         with:
           path: .ccache
           key: portable-ccache-${{ env.ASWF_TAG }}-${{ inputs.build_type }}-${{ github.sha }}
@@ -628,7 +671,7 @@ jobs:
 
       - name: Upload logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: logs-${{ env.NAME }}
           path: |
@@ -640,24 +683,40 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: Natron-${{ env.NAME }}
-          path: Natron-${{ env.NAME }}.tar.gz
+          path: |
+            Natron-${{ env.NAME }}.tar.gz
+            Natron-${{ env.NAME }}.tar.gz.sha256
           retention-days: 14
 
       - name: Upload debug symbols
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: Natron-${{ env.NAME }}-debug-symbols
           path: Natron-${{ env.NAME }}-debug-symbols.tar.gz
           retention-days: 7
 
       - name: Upload AppImage
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: Natron-${{ env.NAME }}-AppImage
-          path: appimage/
+          path: |
+            appimage/Natron-${{ env.NAME }}.AppImage
+            appimage/Natron-${{ env.NAME }}.AppImage.sha256
+            appimage/Natron-${{ env.NAME }}.AppImage.glibc.txt
+          retention-days: 14
+
+      - name: Upload parity manifest (internal)
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: parity-linux
+          path: |
+            parity-linux.json
+            parity-refs-linux.json
+            parity-smoke-linux.log
+          if-no-files-found: ignore
           retention-days: 14
 
       - name: Stop the build container
@@ -694,20 +753,20 @@ jobs:
         shell: bash -eo pipefail {0}
     steps:
       - name: Checkout test tools
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           path: natron
           sparse-checkout: tools/linux
           sparse-checkout-cone-mode: false
 
       - name: Download AppImage
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: Natron-${{ env.NAME }}-AppImage
           path: t
 
       - name: Download debug symbols
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: Natron-${{ env.NAME }}-debug-symbols
           path: t
@@ -735,7 +794,7 @@ jobs:
 
       - name: Upload screenshot + logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: appimage-test-${{ matrix.label }}
           path: t/out/

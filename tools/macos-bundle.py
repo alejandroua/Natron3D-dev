@@ -48,10 +48,44 @@ def is_macho(path):
     return magic in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbf\xba\xfe\xca")
 
 
-def copy_tree(src, dst):
+PYSIDE6_KEEP = ("QtAsyncio", "QtConcurrent", "QtCore", "QtGui", "QtNetwork",
+                "QtOpenGL", "QtOpenGLWidgets", "QtWidgets")
+
+STDLIB_SKIP = ("site-packages", "test", "idlelib", "tkinter", "turtledemo",
+               "ensurepip", "venv", "pydoc_data", "lib2to3", "__pycache__")
+
+
+def copy_pyside6(src, dst, keep):
+    """Copy only the PySide6 modules on the cross-platform allow-list.
+
+    Full PySide6 drags in Qt modules (3D, Multimedia, Quick3D, WebEngine, ...)
+    that are neither bundled nor needed; Linux keeps the same allow-list in
+    build-appimage.sh.  Non-Qt support files/dirs (support/, __init__.py, ...)
+    are copied; __pycache__ is skipped.
+    """
+    if not os.path.isdir(src):
+        return
+    os.makedirs(dst, exist_ok=True)
+    for name in sorted(os.listdir(src)):
+        s = os.path.join(src, name)
+        base = name.split(".")[0]
+        if name == "__pycache__":
+            continue
+        if base.startswith("Qt") and base not in keep:
+            continue
+        t = os.path.join(dst, name)
+        if os.path.isdir(s):
+            copy_tree(s, t, skip_dirs=("__pycache__",))
+        else:
+            shutil.copy2(os.path.realpath(s) if os.path.islink(s) else s, t)
+
+
+def copy_tree(src, dst, skip_dirs=()):
     if not os.path.isdir(src):
         return
     for root, dirs, files in os.walk(src):
+        if skip_dirs:
+            dirs[:] = [d for d in dirs if d not in skip_dirs]
         for d in dirs:
             rel = os.path.relpath(os.path.join(root, d), src)
             os.makedirs(os.path.join(dst, rel), exist_ok=True)
@@ -88,10 +122,16 @@ def main():
     ap.add_argument("--out", default="dist")
     ap.add_argument("--env", default=os.path.expanduser("~/miniforge3/envs/natron"))
     ap.add_argument("--full-ocio", action="store_true",
-                    help="ship every OCIO config (aces_1.0.1 alone is ~830 MB)")
+                    help="ship every OCIO config (all Natron-v2.4 configs; aces_1.0.1 alone is ~830 MB)")
     ap.add_argument("--ofx", action="append", metavar="DIR",
                     help="directory holding *.ofx.bundle (repeatable; default: "
                          "~/openfx-io/build/Plugins and ~/openfx-misc/build)")
+    ap.add_argument("--pyplugs", action="append", metavar="DIR",
+                    help="extra PyPlugs directory merged over build/Plugins/PyPlugs "
+                         "(e.g. the pinned community natron-plugins checkout; repeatable)")
+    ap.add_argument("--lib-dir", action="append", metavar="DIR",
+                    help="extra directory searched for @rpath/@loader_path dylibs "
+                         "(e.g. an extra-deps conda prefix lib; repeatable)")
     args = ap.parse_args()
     if not args.ofx:
         args.ofx = [os.path.expanduser("~/openfx-io/build/Plugins"),
@@ -144,6 +184,15 @@ def main():
     if os.path.exists(stale) and os.path.exists(os.path.join(contents, "MacOS", "Natron")):
         os.remove(stale)
 
+    # natron-python: the Python launcher next to Natron / NatronRenderer, sharing
+    # the same Contents/Frameworks dylibs and Contents/Resources/python tree
+    # (parity with the Windows App/natron-python.exe and Linux usr/bin/natron-python).
+    py_launcher = os.path.join(args.build, "PythonBin", "natron-python")
+    if os.path.isfile(py_launcher):
+        shutil.copy2(py_launcher, os.path.join(contents, "MacOS", "natron-python"))
+    else:
+        print("  !! natron-python launcher not found at %s" % py_launcher)
+
     # --- resources -------------------------------------------------------
     res = os.path.join(contents, "Resources")
     os.makedirs(res, exist_ok=True)
@@ -174,9 +223,15 @@ def main():
     # PlugIns are treated as nested code, so the outer signature fails on the
     # first .png ("code object is not signed at all") and the whole .app stays
     # unsigned.
+    pyplugs_skip = ("__pycache__", ".git", ".github")
     pyplugs_src = os.path.join(args.build, "Plugins", "PyPlugs")
     pyplugs_dst = os.path.join(res, "PyPlugs")
-    copy_tree(pyplugs_src, pyplugs_dst)
+    copy_tree(pyplugs_src, pyplugs_dst, skip_dirs=pyplugs_skip)
+    for extra in (args.pyplugs or []):
+        if os.path.isdir(extra):
+            copy_tree(extra, pyplugs_dst, skip_dirs=pyplugs_skip)
+        else:
+            print("  !! PyPlugs dir not found: %s" % extra)
     if os.path.isdir(pyplugs_dst):
         pyplugs_link = os.path.join(plugins, "PyPlugs")
         if os.path.islink(pyplugs_link) or os.path.exists(pyplugs_link):
@@ -203,14 +258,19 @@ def main():
     pyhome = os.path.join(res, "python")
     # stdlib without site-packages (numpy/pip/setuptools/sqlalchemy are not used
     # by Natron itself and pull openblas/lapack, ~400 MB)
-    libdst = os.path.join(pyhome, "lib", "python3.12")
-    for entry in os.listdir(os.path.join(E, "lib", "python3.12")):
-        if entry in ("site-packages", "test", "__pycache__"):
+    py_dirs = sorted(d for d in os.listdir(os.path.join(E, "lib"))
+                     if d.startswith("python3.") and os.path.isdir(os.path.join(E, "lib", d)))
+    if not py_dirs:
+        sys.exit("no lib/python3.X directory in %s" % E)
+    py_dir = py_dirs[-1]  # e.g. python3.13 (pinned by environment-macos.yml)
+    libdst = os.path.join(pyhome, "lib", py_dir)
+    for entry in os.listdir(os.path.join(E, "lib", py_dir)):
+        if entry in STDLIB_SKIP:
             continue
-        src = os.path.join(E, "lib", "python3.12", entry)
+        src = os.path.join(E, "lib", py_dir, entry)
         dst = os.path.join(libdst, entry)
         if os.path.isdir(src):
-            copy_tree(src, dst)
+            copy_tree(src, dst, skip_dirs=("__pycache__",))
         else:
             os.makedirs(libdst, exist_ok=True)
             shutil.copy2(src, dst) if not os.path.islink(src) else None
@@ -220,12 +280,15 @@ def main():
     # bindings from the Python side; without it every launch logs
     # "Failed to import qtpy.QtCore" and PyPlugs that use Qt cannot run.
     # packaging is qtpy's only dependency.
-    sp = os.path.join(pyhome, "lib", "python3.12", "site-packages")
+    sp = os.path.join(pyhome, "lib", py_dir, "site-packages")
     for pkg in ("PySide6", "shiboken6", "qtpy", "packaging"):
-        srcpkg = os.path.join(E, "lib", "python3.12", "site-packages", pkg)
+        srcpkg = os.path.join(E, "lib", py_dir, "site-packages", pkg)
         if not os.path.isdir(srcpkg):
             continue
-        copy_tree(srcpkg, os.path.join(sp, pkg))
+        if pkg == "PySide6":
+            copy_pyside6(srcpkg, os.path.join(sp, pkg), PYSIDE6_KEEP)
+        else:
+            copy_tree(srcpkg, os.path.join(sp, pkg), skip_dirs=("__pycache__",))
 
     # --- dylibs ----------------------------------------------------------
     os.makedirs(frameworks, exist_ok=True)
@@ -234,6 +297,9 @@ def main():
               os.path.join(os.path.expanduser("~"), "wgpu", "lib"),
               os.path.join(args.build, "App", "Natron.app", "Contents", "MacOS"),
               os.path.join(args.build, "Renderer")]
+    # Extra dependency prefixes (e.g. natron-fresh/extra-deps for Arena's
+    # ImageMagick/poppler/SeExpr) come first so @rpath deps resolve there.
+    search = [d for d in (args.lib_dir or [])] + search
 
     def find_lib(name):
         for d in search:
@@ -260,7 +326,15 @@ def main():
             if name == os.path.basename(m) or name.endswith(".ofx"):
                 continue  # the image's own install name
             if name not in copied:
-                src = find_lib(name)
+                # Absolute install names (Homebrew /usr/local/opt/.../, conda
+                # prefix libs) are copied from that exact path when it exists on
+                # the build host, avoiding ABI mixups with same-named libs in
+                # other prefixes; @rpath/@loader_path names use the search list.
+                src = None
+                if os.path.isabs(dep) and os.path.exists(dep):
+                    src = os.path.realpath(dep)
+                if src is None:
+                    src = find_lib(name)
                 if src is None:
                     print("  !! missing dep %s (needed by %s)" % (name, os.path.basename(m)))
                     continue

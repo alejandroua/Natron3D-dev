@@ -21,10 +21,18 @@ log "Natron submodules"; git -C Natron submodule update --init --recursive
 
 if [ "${WITH_CYCLES:-1}" = "1" ]; then
   if [ -d cycles/.git ]; then ok "cycles already present (skipping clone)"
-  else log "Cloning cycles @ $CYCLES_REF (shallow)"; git clone --branch "$CYCLES_REF" --depth 1 "$CYCLES_REPO" cycles; fi
+  else
+    # CYCLES_REF is a pinned full SHA (P3-A); `git clone --branch` only accepts
+    # branch/tag names, so fetch the commit explicitly like natron-plugins.
+    log "Cloning cycles @ $CYCLES_REF (shallow)"
+    git init -q cycles
+    git -C cycles remote add origin "$CYCLES_REPO"
+    git -C cycles fetch --depth 1 origin "$CYCLES_REF"
+    git -C cycles checkout -q --detach FETCH_HEAD
+  fi
 fi
 
-clone_at https://github.com/NatronGitHub/openfx-misc.git openfx-misc "$OPENFX_MISC_REF"
+clone_at "$OPENFX_MISC_REPO" openfx-misc "$OPENFX_MISC_REF"
 log "openfx-misc submodules"; git -C openfx-misc submodule update --init --recursive
 clone_at https://github.com/NatronGitHub/openfx-io.git   openfx-io   "$OPENFX_IO_REF"
 log "openfx-io submodules";  git -C openfx-io  submodule update --init --recursive
@@ -35,6 +43,12 @@ log "nik-kit-natron submodules"; git -C nik-kit-natron submodule update --init -
 clone_at https://github.com/AcademySoftwareFoundation/openfx.git openfx-upstream "$OFXLAB_OPENFX_REF"
 
 if [ -d natron-plugins/.git ]; then ok "natron-plugins already present (skipping clone)"
-else log "Cloning natron-plugins (tip, shallow)"; git clone --depth 1 https://github.com/NatronGitHub/natron-plugins.git natron-plugins; fi
+else
+  log "Cloning natron-plugins @ $NATRON_PLUGINS_REF (shallow)"
+  git init -q natron-plugins
+  git -C natron-plugins remote add origin https://github.com/NatronGitHub/natron-plugins.git
+  git -C natron-plugins fetch --depth 1 origin "$NATRON_PLUGINS_REF"
+  git -C natron-plugins checkout -q --detach FETCH_HEAD
+fi
 
 ok "Phase 01 (clone) complete"

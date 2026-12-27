@@ -42,8 +42,14 @@ NATRON_BRANCH="Natron-2.7"
 # etc.; = v5.0.0 + deep port 787be0655 + MinGW fixes) and the NODE_DEFINE mutex init-order fix
 # (4e576f7e4; see patches/cycles-node-type-mutex.patch for the backport guard).
 CYCLES_REPO="https://github.com/alejandroua/cycles.git"
-CYCLES_REF="feature/cycles-deep"
-OPENFX_MISC_REF="0abd46b5a8cbc98fa24579042129460d0aa87b8f"
+# Pinned commit: feature/cycles-deep + macos-debug fixes (NanoVDB 32.x bufferSize,
+# NATRON_DEEP_DEBUG/NATRON_GUIDING_DEBUG reports) + NODE_DEFINE mutex init fix.
+# Same commit is used by Windows, Linux and macOS (tools/mac-build/config.sh).
+CYCLES_REF="f75e5c32caa131eabe35e7f771c54db19c7eaa82"
+# openfx-misc: alejandroua fork = upstream 0abd46b + macOS -Wl,-exported_symbols_list
+# CMake fix (3ca4afd); used by Windows, Linux and macOS so all three build the same commit.
+OPENFX_MISC_REPO="https://github.com/alejandroua/openfx-misc.git"
+OPENFX_MISC_REF="3ca4afdfa465bfd7bafcc4158e7e5191b409cb1f"
 OPENFX_IO_REF="31ebb488d0b4aec52e92ec94cdc30da277091d30"
 # openfx-arena (Arena.ofx: ReadSVG, ReadPSD, ReadKrita, ReadCDR, ReadPDF, Text, Magick
 # filters) — master @ 2026-07-16; patched to C++20 for MSYS2 poppler (patches/openfx-arena.patch).
@@ -55,7 +61,9 @@ NIK_KIT_REF="692201dde7e891895044a7ed224ffe6e37c0c66a"
 # SharpenZ, TimeWarp, ZDefocusZ), which are written against the upstream Support library and
 # not against libs/OpenFX. https://github.com/AcademySoftwareFoundation/openfx
 OFXLAB_OPENFX_REF="4249fe1b590a7e65caf4b1e4693b6b53220703f5"
-# natron-plugins is content only (no patch); tracks tip. Built-with: b0c499fb6391024f54be9f26ed41b5cf7475d574
+# natron-plugins is content only (no patch); pinned so all three platforms ship the
+# same community PyPlugs (was b0c499fb6391024f54be9f26ed41b5cf7475d574 tip).
+NATRON_PLUGINS_REF="b0c499fb6391024f54be9f26ed41b5cf7475d574"
 
 # ---- Toolchain location ---------------------------------------------
 MINGW="/c/msys64/mingw64"

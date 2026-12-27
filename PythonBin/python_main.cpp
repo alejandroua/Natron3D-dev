@@ -26,6 +26,7 @@
 #include "Global/StrUtils.h"
 #include "Global/ProcInfo.h"
 #include "Global/PythonUtils.h"
+#include "Global/MacBundlePaths.h"
 #include "Global/StrUtils.h"
 
 #include <vector>
@@ -68,6 +69,12 @@ extern "C" {
     if (commandLineArgsUtf8.empty() || (int)commandLineArgsUtf8.size() != argc) {
         return 1;
     }
+
+#ifdef __APPLE__
+    // Inside Natron.app, derive PYTHONHOME (Contents/Resources/python) and the
+    // plugin/resource paths from the bundle layout, like Natron/NatronRenderer.
+    NATRON_NAMESPACE::setupMacBundleEnvironment();
+#endif
 
     std::string binPath = NATRON_NAMESPACE::ProcInfo::applicationDirPath(commandLineArgsUtf8[0].c_str());
     binPath = NATRON_NAMESPACE::StrUtils::toNativeSeparators(binPath);

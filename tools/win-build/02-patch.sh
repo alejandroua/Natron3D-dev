@@ -16,6 +16,7 @@ apply_patch() {
 apply_patch openfx-io   "$PATCHES/openfx-io.patch"
 apply_patch openfx-misc "$PATCHES/openfx-misc.patch"
 apply_patch openfx-arena "$PATCHES/openfx-arena.patch"
+apply_patch nik-kit-natron "$PATCHES/nik-kit-natron.patch"
 
 if [ "${WITH_CYCLES:-1}" = "1" ]; then
   cd "$NATRON_ROOT/cycles"

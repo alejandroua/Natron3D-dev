@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 88fa919..077771f 100644
+index 88fa919..ee63a2a 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -50,13 +50,15 @@ find_package(PkgConfig REQUIRED)
@@ -30,6 +30,15 @@ index 88fa919..077771f 100644
  
  # Use -Ofast when applicable (implies -ffast-math)
  if("${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU")
+@@ -251,7 +254,7 @@ SET_TARGET_PROPERTIES(${PROJECT_NAME} PROPERTIES SUFFIX ".ofx")
+ 
+ # Add extra flags to the link step of the plugin
+ if(APPLE)
+-    set_target_properties(${PROJECT_NAME} PROPERTIES LINK_FLAGS "-fvisibility=hidden -exported_symbols_list,${OFX_SUPPORT_HEADER_DIR}/osxSymbols")
++    set_target_properties(${PROJECT_NAME} PROPERTIES LINK_FLAGS "-fvisibility=hidden -Wl,-exported_symbols_list,${OFX_SUPPORT_HEADER_DIR}/osxSymbols")
+     set_target_properties(${PROJECT_NAME} PROPERTIES INSTALL_RPATH "@loader_path/../Frameworks;@loader_path/../Libraries")
+ elseif(MINGW)
+     set_target_properties(${PROJECT_NAME} PROPERTIES LINK_FLAGS "-shared -fvisibility=hidden -Xlinker --version-script=${OFX_SUPPORT_HEADER_DIR}/linuxSymbols")
 @@ -306,6 +309,10 @@ target_link_libraries(
      ${REVENGE_LDFLAGS}
      ${CDR_LDFLAGS}
