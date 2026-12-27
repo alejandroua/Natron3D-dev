@@ -2,7 +2,7 @@
 
 Run with NatronRenderer (helper enabled via NATRON_USD_OPENUSD=1):
   $env:NATRON_USD_PROBE='.../city.usd'
-  Natron-install\\Renderer\\NatronRenderer.exe Natron\\tools\\usdhelper\\probe_load.py
+  Natron-install\\App\\NatronRenderer.exe Natron\\tools\\usdhelper\\probe_load.py
 """
 import os
 import sys

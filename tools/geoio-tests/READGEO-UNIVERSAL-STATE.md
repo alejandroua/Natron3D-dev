@@ -43,7 +43,7 @@ Phase 3 (abc multi-emit) is IN PROGRESS, UNCOMMITTED in ReadGeo.cpp/ReadGeo.h.
 $env:MSYSTEM='MINGW64'; $env:LLVM_INSTALL_DIR='C:/msys64/mingw64'
 & C:\msys64\usr\bin\bash.exe -lc "cd /c/Users/filmc/Documents/OpenCode_Natron3D/Natron/build-qt6 && mingw32-make -j8"
 cmd /c "build.cmd 06-install"
-cmd /c '"...\Natron-install\Renderer\NatronRenderer.exe" "<test>.py" > "%TEMP%\out.txt" 2>&1'
+cmd /c '"...\Natron-install\App\NatronRenderer.exe" "<test>.py" > "%TEMP%\out.txt" 2>&1'
 ```
 New source files ONLY → `cmake .. -G "MinGW Makefiles"` first (regenerate globs).
 NOTE: if a build appears to change nothing after an edit, force `touch` the

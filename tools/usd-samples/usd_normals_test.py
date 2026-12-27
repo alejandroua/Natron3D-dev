@@ -1,7 +1,7 @@
 # Authored-normals test: per-vertex normals from USD (archive level).
 #
 # Run inside Natron's headless interpreter:
-#   Natron-install\Renderer\NatronRenderer.exe \
+#   Natron-install\App\NatronRenderer.exe \
 #       Natron\tools\usd-samples\usd_normals_test.py
 #
 # Fixture: usd_normals_cube.usda (make_usd_normals_sample.py).

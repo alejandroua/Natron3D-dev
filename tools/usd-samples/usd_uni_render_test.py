@@ -1,7 +1,7 @@
 # Cycles render test for unifiednoise2d/3d + flake2d (helper 0.29.0).
 #
 # Run inside Natron's headless interpreter:
-#   Natron-install\Renderer\NatronRenderer.exe \
+#   Natron-install\App\NatronRenderer.exe \
 #       Natron\tools\usd-samples\usd_uni_render_test.py
 #
 # Builds a 3x3 grid of emission-only quads under %TEMP%:

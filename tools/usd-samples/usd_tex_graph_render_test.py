@@ -1,7 +1,7 @@
 # Cycles render test for OpenUSD texture arithmetic / Combine graphs.
 #
 # Run inside Natron's headless interpreter:
-#   Natron-install\Renderer\NatronRenderer.exe \
+#   Natron-install\App\NatronRenderer.exe \
 #       Natron\tools\usd-samples\usd_tex_graph_render_test.py
 #
 # Builds three emission-only cubes sampling a 2x1 yellow|cyan texture:

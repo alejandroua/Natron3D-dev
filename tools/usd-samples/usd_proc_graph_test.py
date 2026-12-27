@@ -1,7 +1,7 @@
 # Procedural + shape-pattern shader-network test (helper 0.29.0).
 #
 # Run inside Natron's headless interpreter:
-#   Natron-install\Renderer\NatronRenderer.exe \
+#   Natron-install\App\NatronRenderer.exe \
 #       Natron\tools\usd-samples\usd_proc_graph_test.py
 #
 # Fixture: usd_proc_graph.usda (make_usd_shade_sample.py) with four cards:

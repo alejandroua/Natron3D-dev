@@ -131,7 +131,7 @@ Natron-install\bin\usdhelper\python\python.exe Natron\tools\usd-samples\usd_skel
 
 :: 2) archive vs reference inside Natron
 set NATRON_USD_WALK=C:\path\to\HumanFemale.walk.usd
-Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_skel_numeric_test.py
+Natron-install\App\NatronRenderer.exe Natron\tools\usd-samples\usd_skel_numeric_test.py
 ```
 
 `usd_skel_pxr_ref.py` writes `usd_skel_ref.json` into the (gitignored) asset
@@ -147,7 +147,7 @@ feature set) is documented in `Natron/tools/usd-scene-tests/README.md`.
 
 ```bat
 Natron-install\bin\usdhelper\python\python.exe Natron\tools\usd-samples\make_usd_subset_sample.py
-Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_subset_test.py
+Natron-install\App\NatronRenderer.exe Natron\tools\usd-samples\usd_subset_test.py
 ```
 
 `usd_subset_test.py` loads `usd_subset_cube.usda`, locates the native archive
@@ -160,7 +160,7 @@ parses. Prints `SUBSET RESULT DONE_OK`.
 
 ```bat
 Natron-install\bin\usdhelper\python\python.exe Natron\tools\usd-samples\make_usd_shade_sample.py
-Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_shade_test.py
+Natron-install\App\NatronRenderer.exe Natron\tools\usd-samples\usd_shade_test.py
 ```
 
 `usd_shade_test.py` asserts the archive carries: `MatCol` with
@@ -193,7 +193,7 @@ specularTint `[0.4,0.4,0.3]`, emission `[0.2,0.1,0.05]`. Prints
 ## Per-map UV sets (Cycles render)
 
 ```bat
-Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_uvlayer_render_test.py
+Natron-install\App\NatronRenderer.exe Natron\tools\usd-samples\usd_uvlayer_render_test.py
 ```
 
 Self-contained (inline `.usda` + a 2x1 red|green PNG written under `%TEMP%`):
@@ -206,7 +206,7 @@ emissive map fell back to the standard UVs. Prints `UVL RESULT DONE_OK`.
 ## Texture FX + wrap modes (Cycles render)
 
 ```bat
-Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_shade_fx_render_test.py
+Natron-install\App\NatronRenderer.exe Natron\tools\usd-samples\usd_shade_fx_render_test.py
 ```
 
 Self-contained (inline `.usda` + a 4x1 red|red|green|green PNG written under
@@ -218,7 +218,7 @@ colours and prints `FX R RESULT DONE_OK`.
 ## Material3D per-map UV/FX (Cycles render)
 
 ```bat
-Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_material3d_uvfx_render_test.py
+Natron-install\App\NatronRenderer.exe Natron\tools\usd-samples\usd_material3d_uvfx_render_test.py
 ```
 
 Self-contained (inline `.usda` + a 4x1 green|red|red|green PNG written under
@@ -234,7 +234,7 @@ repeat -> red; Wrap S clamp -> green texel at the edge; repeat plus
 
 ```bat
 Natron-install\bin\usdhelper\python\python.exe Natron\tools\usd-samples\make_usd_normals_sample.py
-Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_normals_test.py
+Natron-install\App\NatronRenderer.exe Natron\tools\usd-samples\usd_normals_test.py
 ```
 
 `usd_normals_test.py` asserts the archive carries: `HardCube` with 8
@@ -248,7 +248,7 @@ animated `SpinQuad` and skinned `usd_skel_cube` per-frame normal tracks; and
 ## Authored normals (Cycles render)
 
 ```bat
-Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_normals_render_test.py
+Natron-install\App\NatronRenderer.exe Natron\tools\usd-samples\usd_normals_render_test.py
 ```
 
 Self-contained inline `.usda`: two diffuse quads under a point light, both
@@ -261,7 +261,7 @@ uses them (and the merged-path splitting works). Prints `NRM R RESULT DONE_OK`.
 
 ```bat
 Natron-install\bin\usdhelper\python\python.exe Natron\tools\usd-samples\make_usd_curve_sample.py
-Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_curve_test.py
+Natron-install\App\NatronRenderer.exe Natron\tools\usd-samples\usd_curve_test.py
 ```
 
 `usd_curve_test.py` loads `usd_curves.usda` (linear, Bezier, B-spline,
@@ -295,7 +295,7 @@ adaptive refinement; `NATRON_USD_CURVE_PROFILE` selects `auto` / `round` /
 
 ```bat
 Natron-install\bin\usdhelper\python\python.exe Natron\tools\usd-samples\make_usd_instancer_sample.py
-Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_instancer_test.py
+Natron-install\App\NatronRenderer.exe Natron\tools\usd-samples\usd_instancer_test.py
 ```
 
 `usd_instancer_test.py` loads `usd_instancer_anim.usda` and checks the helper
@@ -311,9 +311,9 @@ Prints `INST RESULT DONE_OK`.
 
 ```bat
 Natron-install\bin\usdhelper\python\python.exe Natron\tools\usd-samples\make_usd_shade_sample.py
-Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_tex_graph_test.py
-Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_tex_graph_render_test.py
-Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_network_render_test.py
+Natron-install\App\NatronRenderer.exe Natron\tools\usd-samples\usd_tex_graph_test.py
+Natron-install\App\NatronRenderer.exe Natron\tools\usd-samples\usd_tex_graph_render_test.py
+Natron-install\App\NatronRenderer.exe Natron\tools\usd-samples\usd_network_render_test.py
 ```
 
 `usd_tex_graph_test.py` checks the extended fixture above (general function
@@ -328,10 +328,10 @@ distance/invert/cos/log/exp (cyan). Prints `NETR RESULT DONE_OK`.
 
 ```bat
 Natron-install\bin\usdhelper\python\python.exe Natron\tools\usd-samples\make_usd_shade_sample.py
-Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_proc_graph_test.py
-Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_proc_render_test.py
-Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_shape_render_test.py
-Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_uni_render_test.py
+Natron-install\App\NatronRenderer.exe Natron\tools\usd-samples\usd_proc_graph_test.py
+Natron-install\App\NatronRenderer.exe Natron\tools\usd-samples\usd_proc_render_test.py
+Natron-install\App\NatronRenderer.exe Natron\tools\usd-samples\usd_shape_render_test.py
+Natron-install\App\NatronRenderer.exe Natron\tools\usd-samples\usd_uni_render_test.py
 ```
 
 `usd_proc_graph_test.py` loads `usd_proc_graph.usda` and verifies the `proc`
@@ -359,7 +359,7 @@ parity. Prints `PROC RESULT DONE_OK` / `SHP RESULT DONE_OK` /
 ## Test
 
 ```bat
-Natron-install\Renderer\NatronRenderer.exe Natron\tools\usd-samples\usd_read_test.py
+Natron-install\App\NatronRenderer.exe Natron\tools\usd-samples\usd_read_test.py
 ```
 
 The test imports every asset in both Output Single Mesh modes, checks the

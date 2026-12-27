@@ -1,7 +1,7 @@
 # GeomSubset multi-material split test (native helper archive).
 #
 # Run inside Natron's headless interpreter:
-#   Natron-install\Renderer\NatronRenderer.exe \
+#   Natron-install\App\NatronRenderer.exe \
 #       Natron\tools\usd-samples\usd_subset_test.py
 #
 # Fixture: usd_subset_cube.usda (8 verts / 6 quad faces) split into two

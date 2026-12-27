@@ -1,7 +1,7 @@
 # Cycles render test for UsdUVTexture scale/bias + wrap modes.
 #
 # Run inside Natron's headless interpreter:
-#   Natron-install\Renderer\NatronRenderer.exe \
+#   Natron-install\App\NatronRenderer.exe \
 #       Natron\tools\usd-samples\usd_shade_fx_render_test.py
 #
 # Builds three emission-only cubes, each sampling a 4x1 red|red|green|green

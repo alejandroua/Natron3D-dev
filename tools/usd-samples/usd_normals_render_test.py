@@ -1,7 +1,7 @@
 # Cycles render test for authored per-vertex normals (OpenUSD import).
 #
 # Run inside Natron's headless interpreter:
-#   Natron-install\Renderer\NatronRenderer.exe \
+#   Natron-install\App\NatronRenderer.exe \
 #       Natron\tools\usd-samples\usd_normals_render_test.py
 #
 # Inline fixture: two lit quads on the XY plane, same diffuse material, a

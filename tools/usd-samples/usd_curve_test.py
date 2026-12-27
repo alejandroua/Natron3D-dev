@@ -1,7 +1,7 @@
 ﻿# Curve / subdivision fidelity test (native helper archive).
 #
 # Run inside Natron's headless interpreter:
-#   Natron-install\Renderer\NatronRenderer.exe \
+#   Natron-install\App\NatronRenderer.exe \
 #       Natron\tools\usd-samples\usd_curve_test.py
 #
 # Fixtures (make_usd_curve_sample.py):
