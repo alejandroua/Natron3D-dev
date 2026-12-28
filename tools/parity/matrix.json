@@ -113,7 +113,7 @@
       "macos": "v27.0.4.0"
     },
     "usd_helper": {
-      "contract": "usd-core 26.11 wheel + native helper 0.30.0 on all three platforms; staged at <root>/bin/usdhelper (Windows/Linux) or Contents/MacOS/usdhelper (macOS); per-platform Python runtime supply only (Windows embeddable 3.14 / Linux+macOS 3.13 shared library)",
+      "contract": "usd-core 26.11 wheel + native helper 0.30.0 on all three platforms; staged at <root>/bin/usdhelper (Windows/Linux) or Contents/Resources/usdhelper (macOS); per-platform Python runtime supply only (Windows embeddable 3.14 / Linux+macOS 3.13 shared library)",
       "windows": "usdhelper_native.exe (0.30.0, usd 26.11) built with MSVC against usd_ms.dll + python314.dll from usd-core cp314 wheel",
       "linux": "usdhelper_native (0.30.0, usd 26.11) built with g++ against libusd_ms from usd-core cp313 manylinux wheel + Python 3.13 libpython",
       "macos": "usdhelper_native (0.30.0, usd 26.11) built with clang++ against libusd_ms from usd-core cp313 universal2 wheel + Python 3.13 libpython"

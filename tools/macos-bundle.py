@@ -134,7 +134,7 @@ def main():
                          "(e.g. an extra-deps conda prefix lib; repeatable)")
     ap.add_argument("--usdhelper", metavar="DIR", default=None,
                     help="staged OpenUSD helper directory (build-posix.sh stage-posix); "
-                         "copied to Contents/MacOS/usdhelper")
+                         "copied to Contents/Resources/usdhelper")
     args = ap.parse_args()
     if not args.ofx:
         args.ofx = [os.path.expanduser("~/openfx-io/build/Plugins"),
@@ -196,14 +196,17 @@ def main():
     else:
         print("  !! natron-python launcher not found at %s" % py_launcher)
 
-    # OpenUSD helper: Contents/MacOS/usdhelper (ReadGeo discovers
-    # <exe dir>/usdhelper/usdhelper_native). Staged self-contained by
+    # OpenUSD helper: Contents/Resources/usdhelper (ReadGeo discovers
+    # <Contents>/Resources/usdhelper/usdhelper_native). Self-contained from
     # tools/usdhelper/native/build-posix.sh: helper + libusd_ms/libtbb +
-    # libpython3.13 + pluginfo with @loader_path rpaths.
+    # libpython3.13 + pluginfo with @loader_path rpaths. Kept under Resources
+    # (like the Python runtime) so codesign seals it as data instead of
+    # treating a directory under Contents/MacOS as nested code.
     usdhelper_dir = None
     if args.usdhelper:
         if os.path.isdir(args.usdhelper) and os.path.isfile(os.path.join(args.usdhelper, "usdhelper_native")):
-            usdhelper_dir = os.path.join(contents, "MacOS", "usdhelper")
+            usdhelper_dir = os.path.join(contents, "Resources", "usdhelper")
+            os.makedirs(os.path.dirname(usdhelper_dir), exist_ok=True)
             if os.path.isdir(usdhelper_dir):
                 shutil.rmtree(usdhelper_dir)
             copy_tree(args.usdhelper, usdhelper_dir)
@@ -327,6 +330,12 @@ def main():
 
     machos = []
     for base, dirs, files in os.walk(contents):
+        # The OpenUSD helper is self-contained in Resources/usdhelper (its
+        # @loader_path rpath resolves libusd_ms/libtbb/libpython beside it);
+        # keep the Frameworks dylib collector out of that directory.
+        if usdhelper_dir and (base == usdhelper_dir or base.startswith(usdhelper_dir + os.sep)):
+            dirs[:] = []
+            continue
         for f in files:
             p = os.path.join(base, f)
             if os.path.isfile(p) and not os.path.islink(p) and is_macho(p):
@@ -413,18 +422,15 @@ def main():
             continue
         if is_macho(p):
             run(["codesign", "--force", "--sign", "-", p])
-    # OpenUSD helper binaries live in Contents/MacOS/usdhelper, which codesign
-    # treats as nested code inside the outer bundle: sign every Mach-O there
-    # (fixing @loader_path rpath on the wheel dylibs if needed) before the app.
+    # OpenUSD helper binaries keep their own ad-hoc signature inside the
+    # sealed Resources tree (build-posix.sh already gave them @loader_path
+    # rpaths; install-name edits invalidated the wheel's signatures).
     if usdhelper_dir and os.path.isdir(usdhelper_dir):
         for base, dirs, files in os.walk(usdhelper_dir):
             for f in files:
                 p = os.path.join(base, f)
-                if not is_macho(p):
-                    continue
-                if f.endswith(".dylib"):
-                    run(["install_name_tool", "-add_rpath", "@loader_path", p], check=False)
-                run(["codesign", "--force", "--sign", "-", p])
+                if is_macho(p):
+                    run(["codesign", "--force", "--sign", "-", p], check=False)
     # The outer signature must succeed: a silently unsigned .app was shipped
     # because the old directory layout under PlugIns made this call fail.
     run(["codesign", "--force", "--sign", "-", app])

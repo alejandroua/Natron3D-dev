@@ -25,7 +25,7 @@ listed under *Exceptions* here **and** in `tools/parity/allowlist.json`.
 | OpenPGL / path guiding | OpenPGL **0.7.0** (Linux changed from v0.7.1), `WITH_CYCLES_PATH_GUIDING=ON` on all three |
 | FFmpeg / wgpu-native | FFmpeg **8.x** (Windows + macOS 8.1.2; Linux 8.0.3 patch delta) / **wgpu-native v27.0.4.0** |
 | Cycles devices | CPU only on all three (CUDA/OptiX/HIP/oneAPI/Metal OFF) — see Exceptions |
-| OpenUSD helper | `usd-core 26.11` wheel + native helper **0.30.0** (`usdhelper_native --version` = `usdhelper_native 0.30.0  usd 26.11`) staged and working on all three: Windows `Natron-install/bin/usdhelper/usdhelper_native.exe`, Linux `usr/bin/usdhelper/usdhelper_native` (AppImage), macOS `Natron.app/Contents/MacOS/usdhelper/usdhelper_native`; parity manifest `usd_helper.version` asserted by `matrix.json`, `present`/`pluginfo` required on all three |
+| OpenUSD helper | `usd-core 26.11` wheel + native helper **0.30.0** (`usdhelper_native --version` = `usdhelper_native 0.30.0  usd 26.11`) staged and working on all three: Windows `Natron-install/bin/usdhelper/usdhelper_native.exe`, Linux `usr/bin/usdhelper/usdhelper_native` (AppImage), macOS `Natron.app/Contents/Resources/usdhelper/usdhelper_native`; parity manifest `usd_helper.version` asserted by `matrix.json`, `present`/`pluginfo` required on all three |
 | Verification | `tools/parity/collect-manifest.py` + `compare-manifests.py` + `compare-smoke.py` green on the three build artifacts; headless smoke render passes on all three; macOS watcher `parityGate=true` blocks upload on any unexplained diff; DMG contents verified mounted |
 
 Exact pinned versions live in `tools/parity/matrix.json`; `compare-manifests.py`

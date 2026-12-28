@@ -109,7 +109,7 @@ python3 tools/parity/compare-manifests.py \
 
 - **windows**: `Natron-install/` (`App/Natron.exe`, `App/natron-python.exe`, `bin/usdhelper/usdhelper_native.exe`, `lib/python3.14`, `Plugins/OFX/Natron/*.ofx.bundle`, `Plugins/PyPlugs`, `Resources/OpenColorIO-Configs`)
 - **linux**: AppImage AppDir / `squashfs-root` (`usr/bin/...`, helper at `usr/bin/usdhelper/usdhelper_native`) or the `package.sh` tree (`bin/...`, helper at `bin/usdhelper/usdhelper_native`)
-- **macos**: `Natron.app` or a directory containing it (mounted DMG), e.g. `--root /Volumes/Natron/Natron.app`; helper at `Contents/MacOS/usdhelper/usdhelper_native`
+- **macos**: `Natron.app` or a directory containing it (mounted DMG), e.g. `--root /Volumes/Natron/Natron.app`; helper at `Contents/Resources/usdhelper/usdhelper_native`
 
 Pass `--probe` where the binaries can run (same OS); omit it for offline
 inspection of a foreign-platform tree. Without `--probe`, version fields are

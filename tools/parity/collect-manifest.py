@@ -89,7 +89,7 @@ def resolve_layout(root, platform):
             "pyplugs": first_existing(app, ["Contents/Resources/PyPlugs", "Contents/PlugIns/PyPlugs"]),
             "ocio": "Contents/Resources/OpenColorIO-Configs",
             "python_lib": "Contents/Resources/python/lib",
-            "usd_helper": "Contents/MacOS/usdhelper/usdhelper_native",
+            "usd_helper": "Contents/Resources/usdhelper/usdhelper_native",
         }
     if platform == "windows":
         return {

@@ -909,10 +909,15 @@ resolveNativeHelper(std::string& native)
     const std::string p = parent + "/bin/usdhelper/" + kNativeName;
     if (fileExists(p)) native = p;
 #ifndef _WIN32
-    // macOS bundle: Contents/MacOS/usdhelper/usdhelper_native (signed with the
-    // app's nested code); Linux also matches <exe dir>/usdhelper = usr/bin/usdhelper.
+    // Linux also matches <exe dir>/usdhelper = usr/bin/usdhelper.
     const std::string p2 = exeDir + "/usdhelper/" + kNativeName;
     if (native.empty() && fileExists(p2)) native = p2;
+#  ifdef __APPLE__
+    // macOS bundle: Contents/Resources/usdhelper (Resources are sealed as
+    // data by codesign instead of being treated as nested code under MacOS).
+    const std::string p3 = parent + "/Resources/usdhelper/" + kNativeName;
+    if (native.empty() && fileExists(p3)) native = p3;
+#  endif
 #endif
 }
 

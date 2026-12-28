@@ -41,7 +41,7 @@ stage the same helper built by `native/build-posix.sh` against the usd-core
 26.11 wheel for that platform (`libusd_ms` + TBB + `pluginfo`), plus the
 platform libpython it needs: Linux `Natron-<...>/bin/usdhelper/usdhelper_native`
 (staged in the install tree / AppImage `usr/bin/usdhelper/`), macOS
-`Natron.app/Contents/MacOS/usdhelper/usdhelper_native` (self-contained,
+`Natron.app/Contents/Resources/usdhelper/usdhelper_native` (self-contained,
 `@loader_path` rpaths, signed with the app's nested code). `ReadGeo` looks for
 `<exe dir>/usdhelper/usdhelper_native` there and sets `PXR_PLUGINPATH_NAME` to
 the staged `pluginfo` on POSIX too (`setenv` in the helper child's environment).
