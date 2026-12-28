@@ -127,13 +127,27 @@ Write-ImportLib $tbbDll (Join-Path $build "tbb12.lib")
 $redist = Join-Path $vs "VC\Redist\MSVC"
 $crtDir = $null
 if (Test-Path $redist) {
-    $msvcp = Get-ChildItem $redist -Recurse -Filter msvcp140.dll |
-        Where-Object { $_.FullName -match '\\x64\\' } |
-        Select-Object -First 1
-    if ($msvcp) { $crtDir = $msvcp.DirectoryName }
+    # Pick the desktop x64 CRT redist matching the compiler toolset (major.minor
+    # of VC\Tools\MSVC\<ver>), never onecore/old VS2019 folders (a current
+    # runner may install VS2026 next to legacy 14.29 onecore redists).
+    $mm = $null
+    $toolsRoot = Join-Path $vs "VC\Tools\MSVC"
+    if (Test-Path $toolsRoot) {
+        $tv = (Get-ChildItem $toolsRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1).Name
+        if ($tv -match '^(\d+\.\d+)') { $mm = $matches[1] }
+    }
+    $candidates = @(Get-ChildItem $redist -Recurse -Filter msvcp140.dll -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -match '\\VC\\Redist\\MSVC\\[^\\]+\\x64\\Microsoft\.VC[^\\]*\.CRT\\msvcp140\.dll$' })
+    $pick = $null
+    if ($mm) {
+        $pick = $candidates | Where-Object { $_.FullName -match "\\MSVC\\$([regex]::Escape($mm))\." } |
+            Sort-Object FullName -Descending | Select-Object -First 1
+    }
+    if (-not $pick) { $pick = $candidates | Sort-Object FullName -Descending | Select-Object -First 1 }
+    if ($pick) { $crtDir = $pick.DirectoryName }
 }
 if (-not $crtDir) {
-    throw "MSVC x64 CRT redistributable folder (msvcp140.dll/vcruntime140.dll) not found under $redist; cannot stage the helper runtime"
+    throw "MSVC x64 desktop CRT redistributable folder (msvcp140.dll/vcruntime140.dll) not found under $redist; cannot stage the helper runtime"
 }
 # Ship the whole x64 CRT redist trio: vcruntime140*.dll must match the cl that
 # compiled the helper (the embeddable Python's older vcruntime cannot satisfy a
