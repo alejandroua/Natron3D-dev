@@ -217,6 +217,15 @@ def main():
     # (older pre-P3-D baseline manifests have no plugin_ids field).
     if any(m.get("plugin_ids") is not None for m in manifests.values()):
         checks.append(("plugin_ids", "Plugin IDs", "set", lambda m: m.get("plugin_ids")))
+    # OpenUSD helper: only asserted when at least one manifest carries it
+    # (older baseline manifests predate the USD merge).
+    if any(m.get("usd_helper") is not None for m in manifests.values()):
+        checks.append(("usd_helper.version", "OpenUSD helper version", "equal",
+                       lambda m: (m.get("usd_helper") or {}).get("version")))
+        checks.append(("usd_helper.present", "OpenUSD helper present", "true",
+                       lambda m: (m.get("usd_helper") or {}).get("present")))
+        checks.append(("usd_helper.pluginfo", "OpenUSD helper plugInfo", "true",
+                       lambda m: (m.get("usd_helper") or {}).get("pluginfo")))
 
     pkg_keys = list(PACKAGE_KEYS)
     for m in manifests.values():

@@ -30,6 +30,11 @@ outside the explicit allow-list.
 - `python.minor`, `python.version`, `python.stdlib_dir`
 - `python.stdlib_dirs`, `python.site_packages`, `python.dist_packages`, `python.pyside6_modules`
 - `python.packages.{pyside6,shiboken6,qtpy,packaging,OpenImageIO,PyOpenColorIO,imath,openvdb}` (probe)
+- `usd_helper.present`, `usd_helper.pluginfo`, `usd_helper.version` (from
+  `usdhelper_native --version` with `PXR_PLUGINPATH_NAME` pointing at the staged
+  `pluginfo`/`plugInfo.json`; collected when `--probe` is used; skipped for
+  older manifests without the field) — `present` and `pluginfo` required true,
+  `version` must be identical across platforms
 - `plugin_ids`: sorted unique plugin IDs from `probe-plugins.py` (collected automatically
   when `--probe` is used; skipped for older manifests without the field) — must match exactly
 - `cycles.{oidn_device_cpu,openpgl,wgpu,fastvolume}` — required true (`wgpu`/`fastvolume`
@@ -102,9 +107,9 @@ python3 tools/parity/compare-manifests.py \
 
 `--root` layouts understood:
 
-- **windows**: `Natron-install/` (`App/Natron.exe`, `App/natron-python.exe`, `lib/python3.14`, `Plugins/OFX/Natron/*.ofx.bundle`, `Plugins/PyPlugs`, `Resources/OpenColorIO-Configs`)
-- **linux**: AppImage AppDir / `squashfs-root` (`usr/bin/...`) or the `package.sh` tree (`bin/...`)
-- **macos**: `Natron.app` or a directory containing it (mounted DMG), e.g. `--root /Volumes/Natron/Natron.app`
+- **windows**: `Natron-install/` (`App/Natron.exe`, `App/natron-python.exe`, `bin/usdhelper/usdhelper_native.exe`, `lib/python3.14`, `Plugins/OFX/Natron/*.ofx.bundle`, `Plugins/PyPlugs`, `Resources/OpenColorIO-Configs`)
+- **linux**: AppImage AppDir / `squashfs-root` (`usr/bin/...`, helper at `usr/bin/usdhelper/usdhelper_native`) or the `package.sh` tree (`bin/...`, helper at `bin/usdhelper/usdhelper_native`)
+- **macos**: `Natron.app` or a directory containing it (mounted DMG), e.g. `--root /Volumes/Natron/Natron.app`; helper at `Contents/MacOS/usdhelper/usdhelper_native`
 
 Pass `--probe` where the binaries can run (same OS); omit it for offline
 inspection of a foreign-platform tree. Without `--probe`, version fields are

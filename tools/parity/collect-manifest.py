@@ -89,6 +89,7 @@ def resolve_layout(root, platform):
             "pyplugs": first_existing(app, ["Contents/Resources/PyPlugs", "Contents/PlugIns/PyPlugs"]),
             "ocio": "Contents/Resources/OpenColorIO-Configs",
             "python_lib": "Contents/Resources/python/lib",
+            "usd_helper": "Contents/MacOS/usdhelper/usdhelper_native",
         }
     if platform == "windows":
         return {
@@ -102,6 +103,7 @@ def resolve_layout(root, platform):
             "pyplugs": "Plugins/PyPlugs",
             "ocio": "Resources/OpenColorIO-Configs",
             "python_lib": "lib",
+            "usd_helper": "bin/usdhelper/usdhelper_native.exe",
         }
     # linux: AppImage AppDir (usr/bin/...) or package tree (bin/...)
     prefix = "usr/" if os.path.isdir(os.path.join(root, "usr", "bin")) else ""
@@ -116,6 +118,7 @@ def resolve_layout(root, platform):
         "pyplugs": prefix + "Plugins/PyPlugs",
         "ocio": prefix + "Resources/OpenColorIO-Configs",
         "python_lib": prefix + "lib",
+        "usd_helper": prefix + "bin/usdhelper/usdhelper_native",
     }
 
 
@@ -296,8 +299,10 @@ def collect_plugin_ids(root, layout, probe):
     return None
 
 
-def run_capture(cmd, cwd=None, timeout=60):
+def run_capture(cmd, cwd=None, timeout=60, env_extra=None):
     env = os.environ.copy()
+    if env_extra:
+        env.update(env_extra)
     try:
         p = subprocess.run(
             cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -321,6 +326,32 @@ def binary_has_markers(paths, markers):
         if all(m in data for m in markers):
             return True
     return False
+
+
+def collect_usd_helper(root, layout, probe):
+    """Bundled OpenUSD neutral-archive helper (same binary/version on all 3)."""
+    rel = layout.get("usd_helper")
+    path = absolute(root, rel) if rel else None
+    present = bool(path and os.path.isfile(path))
+    info = {"present": present, "pluginfo": False, "version": None}
+    if not present:
+        return info
+    helper_dir = os.path.dirname(path)
+    plug = os.path.join(helper_dir, "pluginfo")
+    if not os.path.isfile(os.path.join(plug, "plugInfo.json")):
+        plug = os.path.join(helper_dir, "python", "Lib", "site-packages", "pxr", "pluginfo")
+    info["pluginfo"] = os.path.isfile(os.path.join(plug, "plugInfo.json"))
+    if not probe:
+        return info
+    res = run_capture(
+        [path, "--version"], cwd=helper_dir, timeout=60,
+        env_extra={"ARCH_AVOID_JIT": "1", "PXR_PLUGINPATH_NAME": plug},
+    )
+    if res["returncode"] == 0:
+        lines = [ln.strip() for ln in (res["stdout"] + "\n" + res["stderr"]).splitlines() if ln.strip()]
+        if lines and lines[0].startswith("usdhelper_native"):
+            info["version"] = lines[0]
+    return info
 
 
 def collect_cycles(root, layout):
@@ -405,6 +436,7 @@ def main():
         "ocio_configs": collect_ocio(root, layout),
         "python": collect_python(root, layout, args.probe, args.python_exe),
         "cycles": collect_cycles(root, layout),
+        "usd_helper": collect_usd_helper(root, layout, args.probe),
         "plugin_ids": collect_plugin_ids(root, layout, args.probe),
         "source_refs": {},
         "counts": {},

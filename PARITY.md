@@ -25,6 +25,7 @@ listed under *Exceptions* here **and** in `tools/parity/allowlist.json`.
 | OpenPGL / path guiding | OpenPGL **0.7.0** (Linux changed from v0.7.1), `WITH_CYCLES_PATH_GUIDING=ON` on all three |
 | FFmpeg / wgpu-native | FFmpeg **8.x** (Windows + macOS 8.1.2; Linux 8.0.3 patch delta) / **wgpu-native v27.0.4.0** |
 | Cycles devices | CPU only on all three (CUDA/OptiX/HIP/oneAPI/Metal OFF) — see Exceptions |
+| OpenUSD helper | `usd-core 26.11` wheel + native helper **0.30.0** (`usdhelper_native --version` = `usdhelper_native 0.30.0  usd 26.11`) staged and working on all three: Windows `Natron-install/bin/usdhelper/usdhelper_native.exe`, Linux `usr/bin/usdhelper/usdhelper_native` (AppImage), macOS `Natron.app/Contents/MacOS/usdhelper/usdhelper_native`; parity manifest `usd_helper.version` asserted by `matrix.json`, `present`/`pluginfo` required on all three |
 | Verification | `tools/parity/collect-manifest.py` + `compare-manifests.py` + `compare-smoke.py` green on the three build artifacts; headless smoke render passes on all three; macOS watcher `parityGate=true` blocks upload on any unexplained diff; DMG contents verified mounted |
 
 Exact pinned versions live in `tools/parity/matrix.json`; `compare-manifests.py`
@@ -32,6 +33,11 @@ reads the matrix contract assertions next to the allow-list and asserts the
 manifests against them. Live 3-way report for `ff61a371a`
 (`automation/logs/parity-ff61a37/`): 40 checks — 33 pass, 7 allowed, 0 DIFF;
 smoke render identical on all three; 613 plugin IDs identical.
+For the `Natron-2.7` USD merge (2026-12-28) the manifest also records
+`usd_helper` (`present`, `pluginfo`, `version`) and the comparator requires the
+same helper version on Windows, Linux and macOS (Linux/macOS build via
+`tools/usdhelper/native/build-posix.sh`, staged by `tools/linux/package.sh`
+and `tools/mac-build/{05-plugins,06-bundle}.sh`).
 
 ## Exceptions (OS-inherent or deliberate)
 
@@ -49,6 +55,7 @@ smoke render identical on all three; 613 plugin IDs identical.
 | GPU Cycles (CUDA/OptiX) OFF everywhere | parity state is CPU-only; enabling CUDA is a separate feature decision (Windows needs MSVC/CUDA toolkit) | P4-A |
 | arm64 builds, G'MIC, paid signing | out of scope | P4-B |
 | Qt plugin/platform details (`platforms/windows` vs `xcb` vs `cocoa`) | OS windowing | not a parity key |
+| OpenUSD helper runtime supply (`python314.dll`+`usd_ms.dll` on Windows vs `libusd_ms*.so`/`.dylib` + `libpython3.13` on POSIX) | wheel contents / OS ABI; the helper version, `pluginfo` presence and staged layout are identical | `usd_helper.{present,pluginfo,version}` compared; `matrix.json` asserts the version |
 
 ## Release checklist (from `CROSS-PLATFORM-PARITY-PLAN.md` §4)
 

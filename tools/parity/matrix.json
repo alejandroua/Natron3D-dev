@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "status": "active",
-  "updated": "2026-12-25",
+  "updated": "2026-12-28",
   "anchor": "Python minor 3.13 exact; shared library targets below; Qt/PySide6 minor is a documented per-platform exception",
   "contract_assertions": {
     "python.minor": {
@@ -27,6 +27,9 @@
     },
     "source_refs.cycles.commit": {
       "any": "b4e2d9e7f73b565feb0a15e4444256b6909f5168"
+    },
+    "usd_helper.version": {
+      "any": "usdhelper_native 0\\.30\\.0\\s+usd 26\\.11"
     }
   },
   "components": {
@@ -108,6 +111,12 @@
       "windows": "v27.0.4.0",
       "linux": "v27.0.4.0",
       "macos": "v27.0.4.0"
+    },
+    "usd_helper": {
+      "contract": "usd-core 26.11 wheel + native helper 0.30.0 on all three platforms; staged at <root>/bin/usdhelper (Windows/Linux) or Contents/MacOS/usdhelper (macOS); per-platform Python runtime supply only (Windows embeddable 3.14 / Linux+macOS 3.13 shared library)",
+      "windows": "usdhelper_native.exe (0.30.0, usd 26.11) built with MSVC against usd_ms.dll + python314.dll from usd-core cp314 wheel",
+      "linux": "usdhelper_native (0.30.0, usd 26.11) built with g++ against libusd_ms from usd-core cp313 manylinux wheel + Python 3.13 libpython",
+      "macos": "usdhelper_native (0.30.0, usd 26.11) built with clang++ against libusd_ms from usd-core cp313 universal2 wheel + Python 3.13 libpython"
     }
   },
   "verification": {
