@@ -52,8 +52,8 @@ if [ ! -f "$wheel" ]; then
   curl -fsSL -o "$wheel" "$wheelUrl"
 fi
 if [ -z "${USDHELPER_WHEEL:-}" ]; then
-  if command -v sha256sum >/dev/null 2>&1; then gotSha="$(sha256sum "$wheel" | awk '{print $1}')"
-  else gotSha="$(shasum -a 256 "$wheel" | awk '{print $1}')"; fi
+  if command -v sha256sum >/dev/null 2>&1; then gotSha="$(sha256sum "$wheel" | cut -d' ' -f1)"
+  else gotSha="$(shasum -a 256 "$wheel" | cut -d' ' -f1)"; fi
   if [ "$gotSha" != "$wheelSha" ]; then
     echo "build-posix.sh: $wheelName sha256 mismatch: $gotSha" >&2; exit 2
   fi
@@ -153,6 +153,9 @@ if [ -z "$pyLib" ] || [ ! -f "$pyLib" ]; then
   echo "build-posix.sh: libpython for $pyExe not found (need Python 3.13; set USDHELPER_PYTHON)" >&2
   exit 2
 fi
+# Resolve development symlinks (libpython3.13.so -> libpython3.13.so.1.0):
+# the helper's DT_NEEDED carries the SONAME, so stage/copy the real file name.
+pyLib="$(readlink -f "$pyLib" 2>/dev/null || echo "$pyLib")"
 echo "== python $pyVer: $pyLib"
 
 # ---- compile ---------------------------------------------------------------
@@ -192,6 +195,12 @@ if [ "$platform" = macos ]; then
   install_name_tool -change "$usdId" "@rpath/$usdName" "$stage/usdhelper_native"
   install_name_tool -change "$tbbId" "@rpath/$tbbName" "$stage/usdhelper_native"
   install_name_tool -add_rpath "@loader_path" "$stage/usdhelper_native" 2>/dev/null || true
+else
+  # The wheel's libusd_ms has RUNPATH $ORIGIN/lib; mirror libtbb there so a
+  # plain `ldd` on libusd_ms (AppImage distro test) resolves without the
+  # helper's own $ORIGIN lookup.
+  mkdir -p "$stage/lib"
+  cp "$tbbLib" "$stage/lib/"
 fi
 echo "== staged in $stage"
 ls -la "$stage"

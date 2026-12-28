@@ -125,12 +125,30 @@ Write-ImportLib $usdDll (Join-Path $build "usd_ms.lib")
 Write-ImportLib $tbbDll (Join-Path $build "tbb12.lib")
 
 $redist = Join-Path $vs "VC\Redist\MSVC"
+$crtDir = $null
 if (Test-Path $redist) {
     $msvcp = Get-ChildItem $redist -Recurse -Filter msvcp140.dll |
         Where-Object { $_.FullName -match '\\x64\\' } |
         Select-Object -First 1
-    if ($msvcp) { Copy-Item $msvcp.FullName (Join-Path $build "msvcp140.dll") -Force }
+    if ($msvcp) { $crtDir = $msvcp.DirectoryName }
 }
+if (-not $crtDir) {
+    throw "MSVC x64 CRT redistributable folder (msvcp140.dll/vcruntime140.dll) not found under $redist; cannot stage the helper runtime"
+}
+# Ship the whole x64 CRT redist trio: vcruntime140*.dll must match the cl that
+# compiled the helper (the embeddable Python's older vcruntime cannot satisfy a
+# newer compiler's imports, e.g. on a runner with a newer VS).
+foreach ($f in @('msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_atomic_wait.dll',
+                 'msvcp140_codecvt_ids.dll', 'vcruntime140.dll', 'vcruntime140_1.dll',
+                 'vcruntime140_threads.dll', 'concrt140.dll')) {
+    $src = Join-Path $crtDir $f
+    if (Test-Path $src) { Copy-Item $src (Join-Path $build $f) -Force }
+}
+if (-not (Test-Path (Join-Path $build "msvcp140.dll")) -or
+    -not (Test-Path (Join-Path $build "vcruntime140.dll"))) {
+    throw "MSVC runtime redist copy failed from $crtDir"
+}
+Write-Host "Staged VC runtime from $crtDir"
 
 New-Item -ItemType Directory -Force -Path (Join-Path $include "pxr\base\work") | Out-Null
 $pxrIn = Get-Content (Join-Path $OpenUsdSrc "pxr\pxr.h.in") -Raw

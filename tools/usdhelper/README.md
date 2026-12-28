@@ -176,15 +176,18 @@ The `--report` JSON records `curvePrims`, `curveControlPoints`,
 
 - Build (Windows): `powershell -File Natron/tools/usdhelper/native/build-msvc.ps1`
   (set `OPENUSD_SRC`/`TBB_INCLUDE` to reuse downloads). Output:
-  `native/build/usdhelper_native.exe`. `06-install` stages it under
-  `bin/usdhelper/`; `NATRON_USD_HELPER_NATIVE` overrides the path.
+  `native/build/usdhelper_native.exe` plus the matching x64 MSVC CRT redist
+  DLLs (`msvcp140*`/`vcruntime140*`/`concrt140`, which override the older
+  embeddable-Python copies). `06-install` stages them under `bin/usdhelper/`;
+  `NATRON_USD_HELPER_NATIVE` overrides the path.
 - Build (Linux/macOS): `tools/usdhelper/native/build-posix.sh` downloads the
   pinned usd-core 26.11 wheel into `vendor/` if absent (checksum verified),
   fetches the OpenUSD v26.11.1 headers + oneTBB v2021.12.0 headers into
   `.deps/`, links `usdhelper_native` with the system/conda Python 3.13 shared
   library (`USDHELPER_PYTHON` to pick it; Linux `python3.13`, macOS conda
   `$CONDA_ENV/bin/python3`), and stages `build/stage-posix/` (helper, wheel
-  libs, libpython, `pluginfo/`). `tools/linux/package.sh` copies it to
+  libs, the resolved libpython real file e.g. `libpython3.13.so.1.0` and a
+  `lib/` mirror of libtbb for libusd_ms's `$ORIGIN/lib` runpath, `pluginfo/`). `tools/linux/package.sh` copies it to
   `bin/usdhelper/`; `tools/mac-build/05-plugins.sh` builds it and
   `06-bundle.sh` passes it to `macos-bundle.py --usdhelper`.
 - Parity vs the old Python helper (byte-identical vertices/topology, diff 0

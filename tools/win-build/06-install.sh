@@ -159,8 +159,14 @@ if [ -f "$USDH_PYZIP" ] && [ -f "$USDH_WHEEL" ]; then
       [ -f "$I/bin/usdhelper/python/$f" ] && \
         cp "$I/bin/usdhelper/python/$f" "$I/bin/usdhelper/"
     done
-    [ -f "$USDH_SRC/native/build/msvcp140.dll" ] && \
-      cp "$USDH_SRC/native/build/msvcp140.dll" "$I/bin/usdhelper/"
+    # The CRT runtime built for the helper's compiler wins over the older
+    # embeddable-Python copies: vcruntime140*.dll/msvcp140*.dll from MSVC redist.
+    for f in msvcp140.dll msvcp140_1.dll msvcp140_2.dll msvcp140_atomic_wait.dll \
+             msvcp140_codecvt_ids.dll vcruntime140.dll vcruntime140_1.dll \
+             vcruntime140_threads.dll concrt140.dll; do
+      [ -f "$USDH_SRC/native/build/$f" ] && \
+        cp "$USDH_SRC/native/build/$f" "$I/bin/usdhelper/"
+    done
     ok "native OpenUSD helper staged (usdhelper_native.exe)"
   else
     rm -f "$I/bin/usdhelper/usdhelper_native.exe"
@@ -171,12 +177,13 @@ if [ -f "$USDH_PYZIP" ] && [ -f "$USDH_WHEEL" ]; then
     # usd_ms.dll resolves plugInfo at DLL-load time: both variables must be set
     # on the environment of the helper process (not just inside it).
     PXRPLUG="$(cygpath -m "$I/bin/usdhelper/python/Lib/site-packages/pxr/pluginfo")"
-    usdver="$(cd "$I/bin/usdhelper" && ARCH_AVOID_JIT=1 PXR_PLUGINPATH_NAME="$PXRPLUG" ./usdhelper_native.exe --version 2>/dev/null || true)"
+    usdver="$(cd "$I/bin/usdhelper" && ARCH_AVOID_JIT=1 PXR_PLUGINPATH_NAME="$PXRPLUG" ./usdhelper_native.exe --version 2>&1 || true)"
   fi
-  if [ -n "$usdver" ]; then
+  if [ -n "$usdver" ] && grep -q usdhelper_native <<<"$usdver"; then
     ok "OpenUSD helper staged (usd $usdver)"
   elif [ -f "$I/bin/usdhelper/usdhelper_native.exe" ]; then
-    warn "OpenUSD helper staged but pxr import failed — ReadGeo USD import will be unavailable"
+    warn "OpenUSD helper staged but --version failed (staged runtime mismatch?) — ReadGeo USD import will be unavailable"
+    [ -n "$usdver" ] && warn "  helper output: $usdver"
   fi
 else
   warn "OpenUSD helper vendor files missing (tools/usdhelper/vendor) — skipping; ReadGeo USD import will be unavailable"
