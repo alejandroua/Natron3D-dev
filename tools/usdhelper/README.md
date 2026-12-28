@@ -36,6 +36,18 @@ launched). `ReadGeo` discovers `<exe>/../bin/usdhelper/usdhelper_native.exe`
 automatically - no environment variables needed. `07-verify` runs
 `usdhelper_native --version` and a tiny round-trip.
 
+**Linux / macOS (parity):** `tools/linux/package.sh` and `tools/mac-build/`
+stage the same helper built by `native/build-posix.sh` against the usd-core
+26.11 wheel for that platform (`libusd_ms` + TBB + `pluginfo`), plus the
+platform libpython it needs: Linux `Natron-<...>/bin/usdhelper/usdhelper_native`
+(staged in the install tree / AppImage `usr/bin/usdhelper/`), macOS
+`Natron.app/Contents/MacOS/usdhelper/usdhelper_native` (self-contained,
+`@loader_path` rpaths, signed with the app's nested code). `ReadGeo` looks for
+`<exe dir>/usdhelper/usdhelper_native` there and sets `PXR_PLUGINPATH_NAME` to
+the staged `pluginfo` on POSIX too (`setenv` in the helper child's environment).
+The parity manifest records `usd_helper.present/pluginfo/version` on all three
+platforms and the comparator requires them identical.
+
 Environment overrides (development / custom builds):
 
 ```powershell
@@ -162,10 +174,19 @@ The `--report` JSON records `curvePrims`, `curveControlPoints`,
 `curveAdaptiveTolerance`, `curveAdaptiveDepth`, `curveAdaptiveSplits`,
 `curveProfile` and `curveRibbons` so tessellation error is observable.
 
-- Build: `powershell -File Natron/tools/usdhelper/native/build-msvc.ps1`
+- Build (Windows): `powershell -File Natron/tools/usdhelper/native/build-msvc.ps1`
   (set `OPENUSD_SRC`/`TBB_INCLUDE` to reuse downloads). Output:
   `native/build/usdhelper_native.exe`. `06-install` stages it under
   `bin/usdhelper/`; `NATRON_USD_HELPER_NATIVE` overrides the path.
+- Build (Linux/macOS): `tools/usdhelper/native/build-posix.sh` downloads the
+  pinned usd-core 26.11 wheel into `vendor/` if absent (checksum verified),
+  fetches the OpenUSD v26.11.1 headers + oneTBB v2021.12.0 headers into
+  `.deps/`, links `usdhelper_native` with the system/conda Python 3.13 shared
+  library (`USDHELPER_PYTHON` to pick it; Linux `python3.13`, macOS conda
+  `$CONDA_ENV/bin/python3`), and stages `build/stage-posix/` (helper, wheel
+  libs, libpython, `pluginfo/`). `tools/linux/package.sh` copies it to
+  `bin/usdhelper/`; `tools/mac-build/05-plugins.sh` builds it and
+  `06-bundle.sh` passes it to `macos-bundle.py --usdhelper`.
 - Parity vs the old Python helper (byte-identical vertices/topology, diff 0
   except float epsilon): cubes (smooth/creased/`none`), a level-2 mesh with
   `faceVarying` UVs + `vertex` colors (98v/96f), `mr_elephant` (348 meshes /
@@ -175,9 +196,11 @@ The `--report` JSON records `curvePrims`, `curveControlPoints`,
   maxdiff 0).
 - Note: `usd_ms.dll` resolves its plugin search path at DLL-load time, so
   `PXR_PLUGINPATH_NAME` must point at `python/Lib/site-packages/pxr/pluginfo`
-  **before** the process starts. `ReadGeo`'s `runNativeHelper` sets it in the
-  parent env; standalone runs must set it (and `ARCH_AVOID_JIT=1` to get a crash
-  report instead of an OpenUSD `ArchDebuggerAttach` trap if plugins are missing).
+  (POSIX: the staged `pluginfo/` next to the helper) **before** the process
+  starts. `ReadGeo`'s `runNativeHelper`/`runNativeHelperStream` sets it in the
+  child env on Windows (`_putenv_s`) and POSIX (`setenv`); standalone runs must
+  set it (and `ARCH_AVOID_JIT=1` to get a crash report instead of an OpenUSD
+  `ArchDebuggerAttach` trap if plugins are missing).
 - Skinned curves (helper 0.15.0): joint skinning is applied to the control
   points before basis evaluation and emitted as per-frame `anim.points`;
   authored ribbon normals are skinned too. Curve blend shapes (helper 0.17.0)

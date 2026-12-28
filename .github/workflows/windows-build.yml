@@ -104,6 +104,31 @@ jobs:
           }
           Get-ChildItem $dst | Select-Object Name, Length
 
+      - name: Build OpenUSD helper
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vendor = Join-Path $env:GITHUB_WORKSPACE 'Natron\tools\usdhelper\vendor'
+          New-Item -ItemType Directory -Force -Path $vendor | Out-Null
+          $files = @(
+            @{ url = 'https://www.python.org/ftp/python/3.14.0/python-3.14.0-embed-amd64.zip'; name = 'python-3.14.0-embed-amd64.zip'; sha = '8d4d3590c10449d78aa4375f534e6d5f3027d67fdc362dd1a882279db6f90fdf' },
+            @{ url = 'https://files.pythonhosted.org/packages/39/dd/d8e391d9a7a08e73334e69822e86d2e20181fcc4d698c74a098a171afdd2/usd_core-26.11-cp314-none-win_amd64.whl'; name = 'usd_core-26.11-cp314-none-win_amd64.whl'; sha = '9f31e6a1a6b81242b9856660efe3a5f37d5df02c8c065cfbd8a376a1d51f5911' },
+            @{ url = 'https://files.pythonhosted.org/packages/74/e2/494516771374b43060c1b778b371cba53d576abd3aee1275eecd73896e3b/numpy-2.5.5-cp314-cp314-win_amd64.whl'; name = 'numpy-2.5.5-cp314-cp314-win_amd64.whl'; sha = '20145b11776d2f7570cd61351b156a51d3a341822282095baa819d87272bc710' }
+          )
+          foreach ($f in $files) {
+            $p = Join-Path $vendor $f.name
+            if (-not (Test-Path $p)) {
+              Invoke-WebRequest -UseBasicParsing -Uri $f.url -OutFile $p -TimeoutSec 600
+            }
+            $h = (Get-FileHash $p -Algorithm SHA256).Hash.ToLower()
+            if ($h -ne $f.sha) { throw "sha256 mismatch for $($f.name): $h" }
+          }
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $env:GITHUB_WORKSPACE 'Natron\tools\usdhelper\native\build-msvc.ps1')
+          if ($LASTEXITCODE -ne 0) { throw "build-msvc.ps1 failed ($LASTEXITCODE)" }
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'Natron\tools\usdhelper\native\build\usdhelper_native.exe'
+          if (-not (Test-Path $exe)) { throw "usdhelper_native.exe not produced" }
+          Get-Item $exe | Select-Object Name, Length
+
       - name: Build Natron + Cycles + OFX plugins
         env:
           MSYSTEM: MINGW64

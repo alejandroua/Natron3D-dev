@@ -44,6 +44,9 @@
 #  include <sys/stat.h>
 #  include <sys/wait.h>
 #  include <unistd.h>
+#  ifdef __APPLE__
+#    include <mach-o/dyld.h>
+#  endif
 #  define NATRON_POPEN popen
 #  define NATRON_PCLOSE pclose
 #endif
@@ -84,6 +87,27 @@ tempDir()
     std::string t = envOrEmpty("TMPDIR");
     return t.empty() ? std::string("/tmp") : t;
 #endif
+}
+
+bool
+fileExists(const std::string& p)
+{
+    struct stat st;
+    return stat(p.c_str(), &st) == 0;
+}
+
+// Directory holding the helper's pxr plugInfo (PXR_PLUGINPATH_NAME). Windows
+// stages the embeddable Python tree under <helper>/python/Lib/site-packages/pxr;
+// Linux/macOS stage the wheel's pluginfo directly at <helper>/pluginfo.
+std::string
+usdHelperPluginPath(const std::string& native)
+{
+    const std::size_t slash = native.find_last_of("/\\");
+    if (slash == std::string::npos) return std::string();
+    const std::string dir = native.substr(0, slash);
+    const std::string flat = dir + "/pluginfo";
+    if (fileExists(flat + "/plugInfo.json")) return flat;
+    return dir + "/python/Lib/site-packages/pxr/pluginfo";
 }
 
 // FNV-1a over the source path + mtime + size: stable per file version.
@@ -349,18 +373,14 @@ runNativeHelper(const std::string& native,
 
     const char* oldPluginPath = std::getenv("PXR_PLUGINPATH_NAME");
     const std::string savedPluginPath = oldPluginPath ? oldPluginPath : "";
-    const std::size_t slash = native.find_last_of("/\\");
-    if (slash != std::string::npos) {
-        const std::string dir = native.substr(0, slash);
-        const std::string plug = dir + "/python/Lib/site-packages/pxr/pluginfo";
-        _putenv_s("PXR_PLUGINPATH_NAME", plug.c_str());
-    }
+    const std::string plug = usdHelperPluginPath(native);
+    if (!plug.empty()) _putenv_s("PXR_PLUGINPATH_NAME", plug.c_str());
 
     PROCESS_INFORMATION pi;
     ZeroMemory(&pi, sizeof(pi));
     const BOOL ok = CreateProcessA(native.c_str(), cmd.data(), NULL, NULL, TRUE,
                                    CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
-    _putenv_s("PXR_PLUGINPATH_NAME", savedPluginPath.c_str());
+    if (!plug.empty()) _putenv_s("PXR_PLUGINPATH_NAME", savedPluginPath.c_str());
     int rc = -1;
     if (ok) {
         bool cancelled = false;
@@ -384,10 +404,19 @@ runNativeHelper(const std::string& native,
     CloseHandle(hlog);
     return rc;
 #else
+    const char* oldPluginPath = std::getenv("PXR_PLUGINPATH_NAME");
+    const std::string savedPluginPath = oldPluginPath ? oldPluginPath : "";
+    const std::string plug = usdHelperPluginPath(native);
+    if (!plug.empty()) setenv("PXR_PLUGINPATH_NAME", plug.c_str(), 1);
     const std::string cmd = quote(native) +
                             " --input " + quote(src) + " --out " + quote(out) +
                             " > " + quote(logPath) + " 2>&1";
-    return std::system(cmd.c_str());
+    const int rc = std::system(cmd.c_str());
+    if (!plug.empty()) {
+        if (oldPluginPath) setenv("PXR_PLUGINPATH_NAME", savedPluginPath.c_str(), 1);
+        else unsetenv("PXR_PLUGINPATH_NAME");
+    }
+    return rc;
 #endif
 }
 
@@ -436,18 +465,14 @@ runNativeHelperStream(const std::string& native,
 
     const char* oldPluginPath = std::getenv("PXR_PLUGINPATH_NAME");
     const std::string savedPluginPath = oldPluginPath ? oldPluginPath : "";
-    const std::size_t slash = native.find_last_of("/\\");
-    if (slash != std::string::npos) {
-        const std::string dir = native.substr(0, slash);
-        const std::string plug = dir + "/python/Lib/site-packages/pxr/pluginfo";
-        _putenv_s("PXR_PLUGINPATH_NAME", plug.c_str());
-    }
+    const std::string plug = usdHelperPluginPath(native);
+    if (!plug.empty()) _putenv_s("PXR_PLUGINPATH_NAME", plug.c_str());
 
     PROCESS_INFORMATION pi;
     ZeroMemory(&pi, sizeof(pi));
     const BOOL ok = CreateProcessA(native.c_str(), cmd.data(), NULL, NULL, TRUE,
                                    CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
-    _putenv_s("PXR_PLUGINPATH_NAME", savedPluginPath.c_str());
+    if (!plug.empty()) _putenv_s("PXR_PLUGINPATH_NAME", savedPluginPath.c_str());
     CloseHandle(wr);
     int rc = -1;
     if (ok) {
@@ -485,9 +510,17 @@ runNativeHelperStream(const std::string& native,
     CloseHandle(hlog);
     return rc;
 #else
+    const char* oldPluginPath = std::getenv("PXR_PLUGINPATH_NAME");
+    const std::string savedPluginPath = oldPluginPath ? oldPluginPath : "";
+    const std::string plug = usdHelperPluginPath(native);
+    if (!plug.empty()) setenv("PXR_PLUGINPATH_NAME", plug.c_str(), 1);
     const std::string cmd = quote(native) + " --input " + quote(src) +
                             " --stdout 2> " + quote(logPath);
     FILE* p = popen(cmd.c_str(), "r");
+    if (!plug.empty()) {
+        if (oldPluginPath) setenv("PXR_PLUGINPATH_NAME", savedPluginPath.c_str(), 1);
+        else unsetenv("PXR_PLUGINPATH_NAME");
+    }
     if (!p) return -1;
     unsigned char chunk[1 << 20];
     bool cancelled = false;
@@ -785,16 +818,10 @@ fillFloat3f(const json& o, const char* k, float out[3])
     }
 }
 
-bool
-fileExists(const std::string& p)
-{
-    struct stat st;
-    return stat(p.c_str(), &st) == 0;
-}
-
 // Directory of the running executable (forward slashes). Used to discover the
 // bundled helper at <install>/bin/usdhelper (App/Natron.exe and
-// Renderer/NatronRenderer.exe both sit one level under <install>).
+// Renderer/NatronRenderer.exe both sit one level under <install>; on macOS
+// Contents/MacOS/Natron finds Contents/MacOS/usdhelper).
 std::string
 executableDir()
 {
@@ -806,6 +833,15 @@ executableDir()
     for (std::size_t i = 0; i < p.size(); ++i) {
         if (p[i] == '\\') p[i] = '/';
     }
+    const std::size_t slash = p.find_last_of('/');
+    return slash == std::string::npos ? std::string() : p.substr(0, slash);
+#elif defined(__APPLE__)
+    char buf[4096];
+    uint32_t sz = (uint32_t)sizeof(buf);
+    if (_NSGetExecutablePath(buf, &sz) != 0) return std::string();
+    char resolved[4096];
+    const char* real = realpath(buf, resolved);
+    std::string p(real ? resolved : buf);
     const std::size_t slash = p.find_last_of('/');
     return slash == std::string::npos ? std::string() : p.substr(0, slash);
 #else
@@ -865,8 +901,19 @@ resolveNativeHelper(std::string& native)
     const std::size_t slash = exeDir.find_last_of('/');
     const std::string parent = (slash == std::string::npos)
         ? exeDir : exeDir.substr(0, slash);
-    const std::string p = parent + "/bin/usdhelper/usdhelper_native.exe";
+#ifdef _WIN32
+    const char* kNativeName = "usdhelper_native.exe";
+#else
+    const char* kNativeName = "usdhelper_native";
+#endif
+    const std::string p = parent + "/bin/usdhelper/" + kNativeName;
     if (fileExists(p)) native = p;
+#ifndef _WIN32
+    // macOS bundle: Contents/MacOS/usdhelper/usdhelper_native (signed with the
+    // app's nested code); Linux also matches <exe dir>/usdhelper = usr/bin/usdhelper.
+    const std::string p2 = exeDir + "/usdhelper/" + kNativeName;
+    if (native.empty() && fileExists(p2)) native = p2;
+#endif
 }
 
 } // anonymous namespace

@@ -522,6 +522,15 @@ jobs:
             ninja -C /w/natron/build -k 0 -j"$(nproc)" 2>&1 | tee /w/build.log
           '
 
+      - name: Build OpenUSD helper
+        if: ${{ !cancelled() }}
+        run: |
+          docker exec natron-build bash -eo pipefail -c '
+            bash /w/natron/tools/usdhelper/native/build-posix.sh
+            cd /w/natron/tools/usdhelper/native/build/stage-posix
+            ARCH_AVOID_JIT=1 PXR_PLUGINPATH_NAME="$PWD/pluginfo" ./usdhelper_native --version
+          '
+
       - name: Build OFX plugins
         if: ${{ !cancelled() }}
         # PKG_CONFIG_PATH: openfx-io finds FFmpeg through pkg-config; it lives in /usr/local.

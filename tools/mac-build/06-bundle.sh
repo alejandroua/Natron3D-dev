@@ -19,7 +19,9 @@ if [ ! -d "$OCIO_ROOT/natron" ]; then
   mv "$BUILD_DIR/Resources/OpenColorIO-Configs-$OCIO_CONFIGS_TAG" "$OCIO_ROOT"
 fi
 
-log "bundling (this copies ~150 dylibs, full OCIO configs, PyPlugs and ad-hoc signs everything)"
+USDHELPER_STAGE="$NATRON_DIR/tools/usdhelper/native/build/stage-posix"
+[ -x "$USDHELPER_STAGE/usdhelper_native" ] || die "OpenUSD helper not staged - run 05-plugins.sh"
+log "bundling (this copies ~150 dylibs, full OCIO configs, PyPlugs, OpenUSD helper and ad-hoc signs everything)"
 python3 "$NATRON_DIR/tools/macos-bundle.py" \
   --build "$BUILD_DIR" --out "$DIST_DIR" --env "$CONDA_ENV" \
   --ofx "$OPENFX_IO_DIR/build" \
@@ -28,6 +30,7 @@ python3 "$NATRON_DIR/tools/macos-bundle.py" \
   --ofx "$NIK_KIT_DIR/build" \
   --ofx "$OFXLAB_BUILD_DIR/bundles" \
   --pyplugs "$NATRON_PLUGINS_DIR" \
+  --usdhelper "$USDHELPER_STAGE" \
   --full-ocio \
   --lib-dir "$EXTRA_DEPS_PREFIX/lib" \
   --lib-dir "/usr/local/lib"

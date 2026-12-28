@@ -62,14 +62,30 @@ curl -fsSL https://github.com/NatronGitHub/OpenColorIO-Configs/archive/Natron-v2
     | tar -xz -C "$D/Resources"
 mv "$D/Resources/OpenColorIO-Configs-Natron-v2.4" "$D/Resources/OpenColorIO-Configs"
 
+# OpenUSD native helper (tools/usdhelper/native/build-posix.sh stages the
+# binary + wheel libs + pluginfo; ReadGeo discovers it at <exe dir>/usdhelper).
+USDHELPER_STAGE="$R/natron/tools/usdhelper/native/build/stage-posix"
+if [ ! -x "$USDHELPER_STAGE/usdhelper_native" ]; then
+    echo "::error::OpenUSD helper not built - run tools/usdhelper/native/build-posix.sh first"
+    exit 1
+fi
+mkdir -p "$D/bin/usdhelper"
+cp -a "$USDHELPER_STAGE/." "$D/bin/usdhelper/"
+usdver="$(cd "$D/bin/usdhelper" && ARCH_AVOID_JIT=1 PXR_PLUGINPATH_NAME="$PWD/pluginfo" ./usdhelper_native --version 2>/dev/null || true)"
+case "$usdver" in
+    usdhelper_native*) echo "  OpenUSD helper: $usdver" ;;
+    *) echo "::error::OpenUSD helper --version failed in staged tree: $usdver"; exit 1 ;;
+esac
+
 # Strip every binary; keep its debug info in a separate .debug file linked
-# back by name (gdb finds it when placed next to the binary).
+# back by name (gdb finds it when placed next to the binary). The USD helper's
+# wheel libs are pre-stripped and keep their own rpaths; leave them intact.
 while IFS= read -r f; do
     n=$(basename "$f")
     objcopy --only-keep-debug "$f" "$G/$n.debug"
     strip --strip-debug --strip-unneeded "$f"
     objcopy --add-gnu-debuglink="$G/$n.debug" "$f"
-done < <(find "$D/bin" "$D/Plugins/OFX" -type f \( -path '*/bin/*' -o -name '*.ofx' \))
+done < <(find "$D/bin" "$D/Plugins/OFX" -type f \( -path '*/bin/*' -o -name '*.ofx' \) -not -path "$D/bin/usdhelper/*")
 du -sh "$D" "$G"
 
 tar -C "$R/dist" -czf "$R/Natron-$V.tar.gz" Natron

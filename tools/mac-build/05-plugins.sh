@@ -131,4 +131,16 @@ EOF
 done
 ok "ofxlab bundles staged (5 plugins)"
 
+log "OpenUSD helper: build for macOS (usd-core 26.11 wheel + conda libpython)"
+PATH="$CONDA_ENV/bin:$PATH" USDHELPER_PYTHON="$CONDA_ENV/bin/python3" \
+  bash "$NATRON_DIR/tools/usdhelper/native/build-posix.sh"
+[ -x "$NATRON_DIR/tools/usdhelper/native/build/stage-posix/usdhelper_native" ] \
+  || die "OpenUSD helper missing (tools/usdhelper/native/build/stage-posix/usdhelper_native)"
+ver="$(cd "$NATRON_DIR/tools/usdhelper/native/build/stage-posix" && \
+  ARCH_AVOID_JIT=1 PXR_PLUGINPATH_NAME="$PWD/pluginfo" ./usdhelper_native --version 2>/dev/null || true)"
+case "$ver" in
+  usdhelper_native*) ok "OpenUSD helper built ($ver)" ;;
+  *) die "OpenUSD helper --version failed: $ver" ;;
+esac
+
 ok "Phase 05 (plugins) complete"

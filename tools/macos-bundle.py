@@ -132,6 +132,9 @@ def main():
     ap.add_argument("--lib-dir", action="append", metavar="DIR",
                     help="extra directory searched for @rpath/@loader_path dylibs "
                          "(e.g. an extra-deps conda prefix lib; repeatable)")
+    ap.add_argument("--usdhelper", metavar="DIR", default=None,
+                    help="staged OpenUSD helper directory (build-posix.sh stage-posix); "
+                         "copied to Contents/MacOS/usdhelper")
     args = ap.parse_args()
     if not args.ofx:
         args.ofx = [os.path.expanduser("~/openfx-io/build/Plugins"),
@@ -192,6 +195,20 @@ def main():
         shutil.copy2(py_launcher, os.path.join(contents, "MacOS", "natron-python"))
     else:
         print("  !! natron-python launcher not found at %s" % py_launcher)
+
+    # OpenUSD helper: Contents/MacOS/usdhelper (ReadGeo discovers
+    # <exe dir>/usdhelper/usdhelper_native). Staged self-contained by
+    # tools/usdhelper/native/build-posix.sh: helper + libusd_ms/libtbb +
+    # libpython3.13 + pluginfo with @loader_path rpaths.
+    usdhelper_dir = None
+    if args.usdhelper:
+        if os.path.isdir(args.usdhelper) and os.path.isfile(os.path.join(args.usdhelper, "usdhelper_native")):
+            usdhelper_dir = os.path.join(contents, "MacOS", "usdhelper")
+            if os.path.isdir(usdhelper_dir):
+                shutil.rmtree(usdhelper_dir)
+            copy_tree(args.usdhelper, usdhelper_dir)
+        else:
+            print("  !! OpenUSD helper not found: %s" % args.usdhelper)
 
     # --- resources -------------------------------------------------------
     res = os.path.join(contents, "Resources")
@@ -396,6 +413,18 @@ def main():
             continue
         if is_macho(p):
             run(["codesign", "--force", "--sign", "-", p])
+    # OpenUSD helper binaries live in Contents/MacOS/usdhelper, which codesign
+    # treats as nested code inside the outer bundle: sign every Mach-O there
+    # (fixing @loader_path rpath on the wheel dylibs if needed) before the app.
+    if usdhelper_dir and os.path.isdir(usdhelper_dir):
+        for base, dirs, files in os.walk(usdhelper_dir):
+            for f in files:
+                p = os.path.join(base, f)
+                if not is_macho(p):
+                    continue
+                if f.endswith(".dylib"):
+                    run(["install_name_tool", "-add_rpath", "@loader_path", p], check=False)
+                run(["codesign", "--force", "--sign", "-", p])
     # The outer signature must succeed: a silently unsigned .app was shipped
     # because the old directory layout under PlugIns made this call fail.
     run(["codesign", "--force", "--sign", "-", app])
