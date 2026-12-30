@@ -14,9 +14,9 @@ clone_at() {
   git -C "$dir" checkout -q "$ref"
 }
 
-# Natron — track the consolidated Natron-2.7 branch tip.
+# Natron — track the Natron3D-dev release branch (RB-2.6).
 if [ -d Natron/.git ]; then ok "Natron already present (skipping clone)"
-else log "Cloning Natron (branch $NATRON_BRANCH)"; git clone --branch "$NATRON_BRANCH" https://github.com/alejandroua/Natron3D-USD.git Natron; fi
+else log "Cloning Natron (branch $NATRON_BRANCH)"; git clone --branch "$NATRON_BRANCH" https://github.com/alejandroua/Natron3D-dev.git Natron; fi
 log "Natron submodules"; git -C Natron submodule update --init --recursive
 
 if [ "${WITH_CYCLES:-1}" = "1" ]; then
