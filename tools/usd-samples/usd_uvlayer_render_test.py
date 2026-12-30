@@ -1,7 +1,7 @@
 # Cycles render test for per-map UV sets (OpenUSD multi-uv-set materials).
 #
 # Run inside Natron's headless interpreter:
-#   Natron-install\App\NatronRenderer.exe \
+#   Natron-install\bin\NatronRenderer.exe \
 #       Natron\tools\usd-samples\usd_uvlayer_render_test.py
 #
 # Builds a USD cube + camera whose material reads TWO uv sets:

@@ -2,7 +2,7 @@
 # UsdPreviewSurface networks + primvar graph leaves in 0.25.0).
 #
 # Run inside Natron's headless interpreter:
-#   Natron-install\App\NatronRenderer.exe \
+#   Natron-install\bin\NatronRenderer.exe \
 #       Natron\tools\usd-samples\usd_tex_graph_test.py
 #
 # Fixture: usd_tex_graph.usda (make_usd_shade_sample.py).

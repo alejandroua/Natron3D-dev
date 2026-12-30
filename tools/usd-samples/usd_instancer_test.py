@@ -1,7 +1,7 @@
 # Animated PointInstancer test (native helper archive + Cycles engine path).
 #
 # Run inside Natron's headless interpreter:
-#   Natron-install\App\NatronRenderer.exe \
+#   Natron-install\bin\NatronRenderer.exe \
 #       Natron\tools\usd-samples\usd_instancer_test.py
 #
 # Fixture: make_usd_instancer_sample.py writes usd_instancer_anim.usda with two

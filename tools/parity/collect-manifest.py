@@ -30,7 +30,7 @@ import sys
 SCHEMA = 1
 
 VERSION_RE = re.compile(
-    r"Natron version\s+(\S+)\s+at commit\s+([0-9a-fA-F]+)\s+on branch\s+(\S+)"
+    r"Natron(?:\s+3D/OpenUSD)?\s+(?:version|v\.)\s*(\S+)\s+at commit\s+([0-9a-fA-F]+)\s+on branch\s+(\S+)"
 )
 
 PROBE_CODE = r"""

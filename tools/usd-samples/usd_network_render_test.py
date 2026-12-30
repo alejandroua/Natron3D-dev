@@ -2,7 +2,7 @@
 # (helper 0.25.0).
 #
 # Run inside Natron's headless interpreter:
-#   Natron-install\App\NatronRenderer.exe \
+#   Natron-install\bin\NatronRenderer.exe \
 #       Natron\tools\usd-samples\usd_network_render_test.py
 #
 # Builds an emission-only 3-cube scene (2x1 yellow|cyan texture):

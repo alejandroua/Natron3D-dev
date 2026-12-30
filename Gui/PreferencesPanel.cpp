@@ -61,6 +61,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/LineEdit.h"
 #include "Gui/Label.h"
 #include "Gui/GuiApplicationManager.h"
+#include "Gui/Mcp/McpPreferencesWidget.h"
 #include "Gui/Splitter.h"
 #include "Gui/TableModelView.h"
 
@@ -750,6 +751,7 @@ PreferencesPanel::createGui()
     int maxLength = 0;
     QFontMetrics fm = fontMetrics();
     QGridLayout* pluginsFrameLayout = 0;
+    QGridLayout* mcpFrameLayout = 0;
     QTreeWidgetItem* uiTabTreeItem = 0;
     for (std::size_t i = 0; i < _imp->tabs.size(); ++i) {
         KnobPagePtr pageKnob = _imp->tabs[i].page.lock()->pageKnob.lock();
@@ -757,6 +759,8 @@ PreferencesPanel::createGui()
             pluginsFrameLayout = _imp->tabs[i].page.lock()->gridLayout;
         } else if (pageKnob->getName() == "userInterfacePage") {
             uiTabTreeItem = _imp->tabs[i].treeItem;
+        } else if (pageKnob->getName() == "mcpServerPage") {
+            mcpFrameLayout = _imp->tabs[i].page.lock()->gridLayout;
         }
         QString label = QString::fromUtf8( pageKnob->getLabel().c_str() );
         int w = fm.horizontalAdvance(label);
@@ -799,6 +803,11 @@ PreferencesPanel::createGui()
     // Create the shortcut Editor
     createShortcutEditor(uiTabTreeItem);
 
+    // Built-in MCP server instruments view (status, endpoint, toggles).
+    if (mcpFrameLayout) {
+        McpPreferencesWidget* mcpWidget = new McpPreferencesWidget(this);
+        mcpFrameLayout->addWidget(mcpWidget, mcpFrameLayout->rowCount(), 0, 1, 2);
+    }
 
     _imp->tabs[0].treeItem->setSelected(true);
     onItemSelectionChanged();

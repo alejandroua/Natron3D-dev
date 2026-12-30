@@ -51,25 +51,9 @@ SplashScreen::SplashScreen(const QString & filePath)
 {
     QString customBuildString = QString::fromUtf8(NATRON_CUSTOM_BUILD_USER_NAME);
 
-    if ( customBuildString.isEmpty() ) {
-        QString buildNo;
-        if ( QString::fromUtf8(NATRON_DEVELOPMENT_STATUS) == QString::fromUtf8(NATRON_DEVELOPMENT_RELEASE_CANDIDATE) ) {
-            buildNo = QString::number(NATRON_BUILD_NUMBER);
-        }
-        _versionString = tr("v%1 - %2 %3 (Qt6/Py3.14 Fork)")
-                         .arg( QString::fromUtf8(NATRON_VERSION_STRING) )
-                         .arg( QString::fromUtf8(NATRON_DEVELOPMENT_STATUS) )
-                         .arg(buildNo);
-#     if defined(NATRON_CONFIG_SNAPSHOT) || defined(DEBUG)
-        _versionString += QString::fromUtf8(" - ") + tr("built on %1").arg( QString::fromUtf8(__DATE__) );
-#     endif
-    } else {
-        _versionString = tr("%1 for %2")
-                         .arg( QString::fromUtf8(NATRON_APPLICATION_NAME) )
-                         .arg(customBuildString);
-#     if defined(NATRON_CONFIG_SNAPSHOT) || defined(DEBUG)
-        _versionString += QString::fromUtf8(" - ") + tr("built on %1").arg( QString::fromUtf8(__DATE__) );
-#     endif
+    _versionString = QString::fromUtf8(NATRON_PRODUCT_NAME) + QString::fromUtf8("   v." NATRON_VERSION_STRING);
+    if ( !customBuildString.isEmpty() ) {
+        _versionString += QString::fromUtf8(" - ") + customBuildString;
     }
 
     setAttribute( Qt::WA_TransparentForMouseEvents );
@@ -120,6 +104,10 @@ SplashScreen::paintEvent(QPaintEvent*)
     p.drawPixmap(0, 0, _pixmap);
     p.setPen(Qt::white);
     p.drawText(QPointF(120 * _scale, 100 * _scale), _text);
+    QFont titleFont = p.font();
+    titleFont.setBold(true);
+    titleFont.setPointSizeF(titleFont.pointSizeF() * 1.35);
+    p.setFont(titleFont);
     p.drawText(QPointF(20 * _scale, _pixmap.height() - 15 * _scale), _versionString);
 }
 

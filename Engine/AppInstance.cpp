@@ -41,6 +41,9 @@
 #include <QFileInfo>
 #include <QEventLoop>
 #include <QSettings>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
 #include <QNetworkReply>
 
 // ofxhPropertySuite.h:565:37: warning: 'this' pointer cannot be null in well-defined C++ code; comparison may be assumed to always evaluate to true [-Wtautological-undefined-compare]
@@ -274,168 +277,95 @@ AppInstance::checkForNewVersion() const
     loop.exec();
 }
 
-//return -1 if a < b, 0 if a == b and 1 if a > b
-//Returns -2 if not understood
-static
-int
-compareDevStatus(const QString& a,
-                 const QString& b)
+namespace {
+
+int versionDateToInt(const QString& date)
 {
-    if ( ( a == QString::fromUtf8(NATRON_DEVELOPMENT_DEVEL) ) || ( a == QString::fromUtf8(NATRON_DEVELOPMENT_SNAPSHOT) ) ) {
-        //Do not try updates when update available is a dev build
-        return -1;
-    } else if ( ( b == QString::fromUtf8(NATRON_DEVELOPMENT_DEVEL) ) || ( b == QString::fromUtf8(NATRON_DEVELOPMENT_SNAPSHOT) ) ) {
-        //This is a dev build, do not try updates
-        return -1;
-    } else if ( a == QString::fromUtf8(NATRON_DEVELOPMENT_ALPHA) ) {
-        if ( b == QString::fromUtf8(NATRON_DEVELOPMENT_ALPHA) ) {
-            return 0;
-        } else {
-            return -1;
-        }
-    } else if ( a == QString::fromUtf8(NATRON_DEVELOPMENT_BETA) ) {
-        if ( b == QString::fromUtf8(NATRON_DEVELOPMENT_ALPHA) ) {
-            return 1;
-        } else if ( b == QString::fromUtf8(NATRON_DEVELOPMENT_BETA) ) {
-            return 0;
-        } else {
-            return -1;
-        }
-    } else if ( a == QString::fromUtf8(NATRON_DEVELOPMENT_RELEASE_CANDIDATE) ) {
-        if ( b == QString::fromUtf8(NATRON_DEVELOPMENT_ALPHA) ) {
-            return 1;
-        } else if ( b == QString::fromUtf8(NATRON_DEVELOPMENT_BETA) ) {
-            return 1;
-        } else if ( b == QString::fromUtf8(NATRON_DEVELOPMENT_RELEASE_CANDIDATE) ) {
-            return 0;
-        } else {
-            return -1;
-        }
-    } else if ( a == QString::fromUtf8(NATRON_DEVELOPMENT_RELEASE_STABLE) ) {
-        if ( b == QString::fromUtf8(NATRON_DEVELOPMENT_RELEASE_STABLE) ) {
-            return 0;
-        } else {
-            return 1;
+    const QStringList parts = date.split(QLatin1Char('.'));
+    if (parts.size() != 3) {
+        return 0;
+    }
+    bool okY = false, okM = false, okD = false;
+    const int y = parts.at(0).toInt(&okY);
+    const int m = parts.at(1).toInt(&okM);
+    const int d = parts.at(2).toInt(&okD);
+    if (!okY || !okM || !okD) {
+        return 0;
+    }
+    return y * 10000 + m * 100 + d;
+}
+
+QString extractReleaseDate(const QJsonObject& release)
+{
+    const QRegularExpression re(QString::fromUtf8("(\\d{4})\\.(\\d{2})\\.(\\d{2})"));
+    const QStringList fields = QStringList()
+        << release.value(QString::fromUtf8("tag_name")).toString()
+        << release.value(QString::fromUtf8("name")).toString();
+    for (int i = 0; i < fields.size(); ++i) {
+        const QRegularExpressionMatch m = re.match(fields.at(i));
+        if ( m.hasMatch() ) {
+            return m.captured(1) + QLatin1Char('.') + m.captured(2) + QLatin1Char('.') + m.captured(3);
         }
     }
-    assert(false);
-
-    return -2;
+    // Fallback to the publication date (ISO-8601 YYYY-MM-DD...).
+    const QString published = release.value(QString::fromUtf8("published_at")).toString();
+    if ( published.size() >= 10 && published.at(4) == QLatin1Char('-') && published.at(7) == QLatin1Char('-') ) {
+        return published.mid(0, 4) + QLatin1Char('.') + published.mid(5, 2) + QLatin1Char('.') + published.mid(8, 2);
+    }
+    return QString();
 }
+
+} // anonymous namespace
 
 void
 AppInstance::newVersionCheckDownloaded()
 {
     FileDownloader* downloader = qobject_cast<FileDownloader*>( sender() );
-
-    assert(downloader);
-
-    QString extractedFileVersionStr, extractedSoftwareVersionStr, extractedDevStatusStr, extractedBuildNumberStr;
-    QString fileVersionTag( QString::fromUtf8("File version: ") );
-    QString softwareVersionTag( QString::fromUtf8("Software version: ") );
-    QString devStatusTag( QString::fromUtf8("Development status: ") );
-    QString buildNumberTag( QString::fromUtf8("Build number: ") );
-    QString data( QString::fromUtf8( downloader->downloadedData() ) );
-    QTextStream ts(&data);
-
-    while ( !ts.atEnd() ) {
-        QString line = ts.readLine();
-        if ( line.startsWith( QChar::fromLatin1('#') ) || line.startsWith( QChar::fromLatin1('\n') ) ) {
-            continue;
-        }
-
-        if ( line.startsWith(fileVersionTag) ) {
-            int i = fileVersionTag.size();
-            while ( i < line.size() && !line.at(i).isSpace() ) {
-                extractedFileVersionStr.push_back( line.at(i) );
-                ++i;
-            }
-        } else if ( line.startsWith(softwareVersionTag) ) {
-            int i = softwareVersionTag.size();
-            while ( i < line.size() && !line.at(i).isSpace() ) {
-                extractedSoftwareVersionStr.push_back( line.at(i) );
-                ++i;
-            }
-        } else if ( line.startsWith(devStatusTag) ) {
-            int i = devStatusTag.size();
-            while ( i < line.size() && !line.at(i).isSpace() ) {
-                extractedDevStatusStr.push_back( line.at(i) );
-                ++i;
-            }
-        } else if ( line.startsWith(buildNumberTag) ) {
-            int i = buildNumberTag.size();
-            while ( i < line.size() && !line.at(i).isSpace() ) {
-                extractedBuildNumberStr.push_back( line.at(i) );
-                ++i;
-            }
-        }
+    if (!downloader) {
+        return;
     }
-
+    const QByteArray data = downloader->downloadedData();
     downloader->deleteLater();
 
-
-    if ( extractedFileVersionStr.isEmpty() || (extractedFileVersionStr.toInt() < NATRON_LAST_VERSION_FILE_VERSION) ) {
-        //The file cannot be decoded here
+    // GitHub API: https://api.github.com/repos/alejandroua/Natron3D-dev/releases/latest
+    const QJsonDocument doc = QJsonDocument::fromJson(data);
+    if ( !doc.isObject() ) {
+        return;
+    }
+    const QJsonObject release = doc.object();
+    const QString latestDate = extractReleaseDate(release);
+    if ( latestDate.isEmpty() ) {
+        return;
+    }
+    const int latest = versionDateToInt(latestDate);
+    const int current = versionDateToInt( QString::fromUtf8(NATRON_VERSION_DATE) );
+    if ( latest <= current ) {
         return;
     }
 
-
-    QStringList versionDigits = extractedSoftwareVersionStr.split( QChar::fromLatin1('.') );
-
-    ///we only understand 3 digits formed version numbers
-    if (versionDigits.size() != 3) {
-        return;
+    QString downloadUrl = release.value(QString::fromUtf8("html_url")).toString();
+    if ( downloadUrl.isEmpty() ) {
+        downloadUrl = QString::fromUtf8(NATRON_RELEASES_URL);
     }
-
-
-    int buildNumber = extractedBuildNumberStr.toInt();
-    int major = versionDigits[0].toInt();
-    int minor = versionDigits[1].toInt();
-    int revision = versionDigits[2].toInt();
-    const QString currentDevStatus = QString::fromUtf8(NATRON_DEVELOPMENT_STATUS);
-    int devStatCompare = compareDevStatus(extractedDevStatusStr, currentDevStatus);
-    int versionEncoded = NATRON_VERSION_ENCODE(major, minor, revision);
-    bool hasUpdate = false;
-
-    if ( (versionEncoded > NATRON_VERSION_ENCODED) ||
-         ( ( versionEncoded == NATRON_VERSION_ENCODED) &&
-           ( ( devStatCompare > 0) || ( ( devStatCompare == 0) && ( buildNumber > NATRON_BUILD_NUMBER) ) ) ) ) {
-        if (devStatCompare == 0) {
-            if ( ( buildNumber > NATRON_BUILD_NUMBER) && ( versionEncoded == NATRON_VERSION_ENCODED) ) {
-                hasUpdate = true;
-            } else if (versionEncoded > NATRON_VERSION_ENCODED) {
-                hasUpdate = true;
-            }
-        } else {
-            hasUpdate = true;
-        }
-    }
-    if (hasUpdate) {
-        const QString popen = QString::fromUtf8("<p>");
-        const QString pclose = QString::fromUtf8("</p>");
-        QString text =  popen
-               + tr("Updates for %1 are now available for download.")
-               .arg( QString::fromUtf8(NATRON_APPLICATION_NAME) )
-               + pclose
-               + popen
-               + tr("You are currently using %1 version %2 - %3.")
-               .arg( QString::fromUtf8(NATRON_APPLICATION_NAME) )
-               .arg( QString::fromUtf8(NATRON_VERSION_STRING) )
-               .arg( QString::fromUtf8(NATRON_DEVELOPMENT_STATUS) )
-               + pclose
-               + popen
-               + tr("The latest version of %1 is version %4 - %5.")
-               .arg( QString::fromUtf8(NATRON_APPLICATION_NAME) )
-               .arg(extractedSoftwareVersionStr)
-               .arg(extractedDevStatusStr)
-               + pclose
-               + popen
-               + tr("You can download it from %1.")
-               .arg( QString::fromUtf8("<a href=\"https://natrongithub.github.io/#download\">"
-                                       "natrongithub.github.io</a>") )
-               + pclose;
-        Dialogs::informationDialog( tr("New version").toStdString(), text.toStdString(), true );
-    }
+    const QString popen = QString::fromUtf8("<p>");
+    const QString pclose = QString::fromUtf8("</p>");
+    QString text = popen
+           + tr("A new version of %1 is available for download.")
+           .arg( QString::fromUtf8(NATRON_PRODUCT_NAME) )
+           + pclose
+           + popen
+           + tr("You are currently using v.%1.")
+           .arg( QString::fromUtf8(NATRON_VERSION_STRING) )
+           + pclose
+           + popen
+           + tr("The latest version is v.%1.")
+           .arg(latestDate)
+           + pclose
+           + popen
+           + tr("You can download it from %1.")
+           .arg( QString::fromUtf8("<a href=\"%1\">%2</a>").arg(downloadUrl, QString::fromUtf8(NATRON_WEBSITE_URL)) )
+           + pclose;
+    Dialogs::informationDialog( tr("New version").toStdString(), text.toStdString(), true );
 } // AppInstance::newVersionCheckDownloaded
 
 void

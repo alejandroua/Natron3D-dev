@@ -1,7 +1,7 @@
 # Cycles render test for Material3D per-map UV layers and texture FX.
 #
 # Run inside Natron's headless interpreter:
-#   Natron-install\App\NatronRenderer.exe \
+#   Natron-install\bin\NatronRenderer.exe \
 #       Natron\tools\usd-samples\usd_material3d_uvfx_render_test.py
 #
 # The USD cube carries two UV sets and a file material whose emission map reads

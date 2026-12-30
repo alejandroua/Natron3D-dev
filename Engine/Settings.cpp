@@ -48,6 +48,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/LibraryBinary.h"
+#include "Engine/Mcp/McpPreferences.h"
 #include "Engine/MemoryInfo.h" // getSystemTotalRAM, isApplication32Bits, printAsRAM
 #include "Engine/Node.h"
 #include "Engine/OSGLContext.h"
@@ -133,6 +134,7 @@ Settings::initializeKnobs()
     initializeKnobsDopeSheetColors();
     initializeKnobsNodeGraphColors();
     initializeKnobsScriptEditorColors();
+    installMcpPreferenceKnobs(this);
 
     setDefaultValues();
 }

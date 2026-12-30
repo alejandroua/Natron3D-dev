@@ -31,7 +31,7 @@ list(APPEND NatronGui_SOURCES
 )
 
 set(PYGUI_OUT ${CMAKE_CURRENT_BINARY_DIR}/Qt${QT_VERSION_MAJOR})
-set(PYGUI_INCLUDE_DIRS . .. ../Engine ../Global ../libs/OpenFX/include)
+set(PYGUI_INCLUDE_DIRS . .. ../Engine ../Global ../libs/OpenFX/include ${NATRON_GENERATED_DIR})
 list(APPEND PYGUI_INCLUDE_DIRS ${PYSIDE_INCLUDE_DIRS} ${PYSIDE_INCLUDE_DIRS}/QtCore
     ${PYSIDE_INCLUDE_DIRS}/QtGui ${PYSIDE_INCLUDE_DIRS}/QtWidgets)
 list(APPEND PYGUI_INCLUDE_DIRS ${QTCORE_INCLUDE_DIRS} ${QTGUI_INCLUDE_DIRS}
@@ -68,6 +68,21 @@ list(APPEND NatronGui_SOURCES
     ${NatronGui_SOURCES}
     ${PyGui_SOURCES}
     GuiResources.qrc
+)
+# Built-in MCP server (native tools + preferences). Kept out of
+# NatronGui_HEADERS so the Shiboken wrapper generation is not affected.
+list(APPEND NatronGui_SOURCES
+    Mcp/McpPlatform.cpp
+    Mcp/McpToolCatalog.cpp
+    Mcp/McpTools.cpp
+    Mcp/McpTransport.cpp
+    Mcp/McpService.cpp
+    Mcp/McpPreferencesWidget.cpp
+)
+list(APPEND NatronGui_HEADERS
+    Mcp/McpService.h
+    Mcp/McpTransport.h
+    Mcp/McpPreferencesWidget.h
 )
 add_library(NatronGui STATIC ${NatronGui_HEADERS} ${NatronGui_SOURCES})
 

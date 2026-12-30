@@ -1,7 +1,7 @@
 # Cycles render test for procedural shader-network nodes (helper 0.29.0).
 #
 # Run inside Natron's headless interpreter:
-#   Natron-install\App\NatronRenderer.exe \
+#   Natron-install\bin\NatronRenderer.exe \
 #       Natron\tools\usd-samples\usd_proc_render_test.py
 #
 # Builds four emission-only quads under %TEMP% (2x2 grid, UV 0..1):

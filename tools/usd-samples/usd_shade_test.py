@@ -1,7 +1,7 @@
 # Deeper-UsdShade test: primvar base color + UV set / UsdTransform2d baking.
 #
 # Run inside Natron's headless interpreter:
-#   Natron-install\App\NatronRenderer.exe \
+#   Natron-install\bin\NatronRenderer.exe \
 #       Natron\tools\usd-samples\usd_shade_test.py
 #
 # Fixture: usd_shade_cube.usda (make_usd_shade_sample.py).

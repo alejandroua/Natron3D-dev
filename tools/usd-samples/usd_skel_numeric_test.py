@@ -1,7 +1,7 @@
 # USD skinning / blend-shape numeric acceptance (spec-based, no Blender).
 #
 # Run inside Natron's headless interpreter:
-#   Natron-install\App\NatronRenderer.exe \
+#   Natron-install\bin\NatronRenderer.exe \
 #       Natron\tools\usd-samples\usd_skel_numeric_test.py
 #
 # Compares the neutral archive written by the native OpenUSD helper against

@@ -10,7 +10,7 @@
 # through 07-verify) mirror the local MSYS2 MINGW64 build.
 #
 # Manual trigger for now (Actions -> "Windows Build" -> Run workflow) until
-# the first run is green. Result: Natron-2.6-windows-x86_64.zip (the staged
+# the first run is green. Result: Natron-3D-windows-x86_64.zip (the staged
 # Natron-install tree) + .sha256.
 
 name: Windows Build
@@ -26,7 +26,7 @@ permissions:
   contents: read
 
 env:
-  PACKAGE_NAME: Natron-2.6-windows-x86_64
+  PACKAGE_NAME: Natron-3D-windows-x86_64
 
 jobs:
   windows:
@@ -174,7 +174,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $app = Join-Path $env:GITHUB_WORKSPACE 'Natron-install\App'
+          $app = Join-Path $env:GITHUB_WORKSPACE 'Natron-install\bin'
           $out = Join-Path $env:GITHUB_WORKSPACE 'parity-smoke-windows'
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           $env:PARITY_SMOKE_DIR = $out
@@ -213,8 +213,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $install = Join-Path $env:GITHUB_WORKSPACE 'Natron-install'
-          if (-not (Test-Path (Join-Path $install 'App\Natron.exe'))) {
-            throw "staged install missing: $install\App\Natron.exe"
+          if (-not (Test-Path (Join-Path $install 'bin\Natron.exe'))) {
+            throw "staged install missing: $install\bin\Natron.exe"
           }
           $name = $env:PACKAGE_NAME
           $zip = Join-Path $env:GITHUB_WORKSPACE "$name.zip"
@@ -243,8 +243,8 @@ jobs:
       - name: Upload Windows build
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: Natron-2.6-windows-x86_64
+          name: Natron-3D-windows-x86_64
           path: |
-            Natron-2.6-windows-x86_64.zip
-            Natron-2.6-windows-x86_64.zip.sha256
+            Natron-3D-windows-x86_64.zip
+            Natron-3D-windows-x86_64.zip.sha256
           retention-days: 14
