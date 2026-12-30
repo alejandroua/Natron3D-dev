@@ -384,6 +384,30 @@ QCheckBox::indicator:unchecked:hover {
 QCheckBox::indicator:unchecked:focus {
     image: url(:/Resources/Images/checkbox_hovered.png);
 }
+QTreeWidget::indicator:unchecked,
+QTreeView::indicator:unchecked {
+    image: url(:/Resources/Images/checkbox.png);
+}
+QTreeWidget::indicator:checked,
+QTreeView::indicator:checked {
+    image: url(:/Resources/Images/checkbox_checked.png);
+}
+QTreeWidget::indicator:checked:hover,
+QTreeWidget::indicator:checked:focus,
+QTreeView::indicator:checked:hover,
+QTreeView::indicator:checked:focus {
+    image: url(:/Resources/Images/checkbox_checked_hovered.png);
+}
+QTreeWidget::indicator:unchecked:hover,
+QTreeWidget::indicator:unchecked:focus,
+QTreeView::indicator:unchecked:hover,
+QTreeView::indicator:unchecked:focus {
+    image: url(:/Resources/Images/checkbox_hovered.png);
+}
+QTreeWidget::indicator:indeterminate,
+QTreeView::indicator:indeterminate {
+    image: url(:/Resources/Images/checkbox_dash.png);
+}
 QCheckBox {
     color: %5
 }

@@ -417,6 +417,29 @@ QCheckBox::indicator:hover,
 QCheckBox::indicator:focus {
     border: 1px solid %1;
 }
+QTreeWidget::indicator,
+QTreeView::indicator {
+    width: 12px;
+    height: 12px;
+    border: 1px solid rgba(0, 0, 0, 170);
+    border-radius: 3px;
+    background-color: %3;
+    image: none;
+}
+QTreeWidget::indicator:checked,
+QTreeView::indicator:checked {
+    image: url(:/Resources/Images/checkbox_tick.png);
+}
+QTreeWidget::indicator:indeterminate,
+QTreeView::indicator:indeterminate {
+    image: url(:/Resources/Images/checkbox_dash.png);
+}
+QTreeWidget::indicator:hover,
+QTreeWidget::indicator:focus,
+QTreeView::indicator:hover,
+QTreeView::indicator:focus {
+    border: 1px solid %1;
+}
 QCheckBox {
     color: %5
 }
