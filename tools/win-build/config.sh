@@ -35,8 +35,8 @@ JOBS="auto"
 NATRON_JOBS=""          # leave empty to derive from JOBS (capped at 8 for moc safety)
 
 # ---- Source refs -----------------------------------------------------
-# Natron tracks the consolidated dev branch (Tip = Natron-2.7 @ alejandroua/Natron3D-USD).
-NATRON_BRANCH="Natron-2.7"
+# Natron tracks the Natron3D-dev release branch.
+NATRON_BRANCH="RB-2.6"
 # Dependencies are PINNED to the 2026-05-25 known-good build so the patches apply.
 # Fork of Niik-l/cycles. Branch tip carries the deep-EXR output API (deep_output_driver.h
 # etc.; = v5.0.0 + deep port 787be0655 + MinGW fixes) and the NODE_DEFINE mutex init-order fix

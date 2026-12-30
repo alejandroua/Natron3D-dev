@@ -20,7 +20,7 @@ Every release ships **one Natron commit** built for the three platforms, and the
 4. **Same colour management:** identical `Resources/OpenColorIO-Configs` directory set on all three (full Natron-v2.4 set, not macOS's `natron`-only subset).
 5. **Same Cycles feature set:** same Cycles branch/commit and switches on all three — CPU path tracing, Embree, OIDN, OpenSubdiv, OpenVDB, OpenColorIO, OpenPGL path guiding (enabled at build time and opt-in at runtime like macOS today), deep EXR, FastVolume/Splat/LensDefocus wgpu.
 6. **Same versions contract:** identical Python minor, Qt/PySide6 minor, and library major.minor across platforms (Python 3.13, Qt/PySide6 6.8 anchor — see P2; exact patch pins recorded in one manifest).
-7. **Same verification:** a shared parity manifest is generated from each staged artifact on every build (Windows CI, Linux Portable CI, macOS watcher) and **the release gate refuses to upload/publish if the three manifests differ outside an explicit allow-list** (allow-list = OS-inherent only: `.exe/.dll` vs ELF/`.so` vs Mach-O/`.dylib`, Qt platform plugin directory names, macOS ad-hoc signature, platform paths `App/` vs `usr/bin/` vs `Contents/MacOS/`). Plus a headless smoke render on each platform.
+7. **Same verification:** a shared parity manifest is generated from each staged artifact on every build (Windows CI, Linux Portable CI, macOS watcher) and **the release gate refuses to upload/publish if the three manifests differ outside an explicit allow-list** (allow-list = OS-inherent only: `.exe/.dll` vs ELF/`.so` vs Mach-O/`.dylib`, Qt platform plugin directory names, macOS ad-hoc signature, platform paths `bin/` vs `usr/bin/` vs `Contents/MacOS/`). Plus a headless smoke render on each platform.
 8. **Same release mechanics:** 6 assets in canonical order (AppImage, AppImage.sha256, DMG, DMG.sha256, zip, zip.sha256), body/title generated from the manifest, no internal artifacts, no release upload from CI workflows, `Tests`/`Build Installer`/`Build pacman repo` workflows stay disabled.
 
 Anything not covered above is explicitly listed as a documented exception in `parity.json` — no silent drift.
@@ -36,7 +36,7 @@ Anything not covered above is explicitly listed as a documented exception in `pa
 | OFX refs | pinned: misc `0abd46b`, io `31ebb48`, arena `49e4d5f`, nik-kit `692201d`, openfx `4249fe1`, natron-plugins tip | same | misc `alejandroua/openfx-misc@3ca4afd`, io `407918b`, nothing else | **3 commits differ; 7 bundles missing on macOS** |
 | PyPlugs | built-in + full community pack | built-in + full community pack | 10 built-in only | **community pack missing on macOS** |
 | OCIO configs | full Natron-v2.4 (~938 MB raw) | full Natron-v2.4 | `natron` only | **macOS subset** |
-| Launchers | `Natron.exe`, `NatronRenderer.exe`, `natron-python.exe` in `App/` | `usr/bin/Natron`, `NatronRenderer`, `natron-python` | `Contents/MacOS/Natron`, `NatronRenderer` | **no `natron-python` on macOS** |
+| Launchers | `Natron.exe`, `NatronRenderer.exe`, `natron-python.exe` in `bin/` | `usr/bin/Natron`, `NatronRenderer`, `natron-python` | `Contents/MacOS/Natron`, `NatronRenderer` | **no `natron-python` on macOS** |
 | Python | 3.14.8 | 3.13 | 3.12.14 | **3 different minors** |
 | Qt / PySide6 | 6.11.2 | 6.8.3 (PySide6 trimmed to 7 modules) | 6.12.1 | **3 different minors; payload differs** |
 | OIIO / OCIO | 3.1.15 / 2.5.2 | 3.1 / 2.5 | 3.2 / 2.6 | minors differ on macOS |
@@ -149,7 +149,7 @@ For a release candidate at commit `X`:
 2. **Manifests:** `parity-windows.json`, `parity-linux.json`, `parity-macos.json` generated and committed as CI/watcher artifacts; comparator exits 0 with the allow-list only.
 3. **Contents:** 10 OFX bundles (names + `.ofx` digests) identical; plugin ID list/count identical; PyPlugs list identical; OCIO config dir list identical; all three launchers (`Natron`, `NatronRenderer`, `natron-python`) present on all three; version matrix satisfied.
 4. **Smoke:** `smoke-render.py` passes on Windows, Linux AppImage (extracted), macOS DMG (mounted) with identical pass/fail results; no Qt image-format (`jpg/tiff/webp`) or qtpy regressions; `07-verify`/AppImage distro matrix green.
-5. **Size sanity:** Windows zip lean/stripped layout (shared `App/`, no `Renderer/`), Linux AppImage portable, macOS DMG full OCIO set — record sizes; no debug symbols/`*.glibc.txt`/`SHA256SUMS.txt`/tarballs in release assets.
+5. **Size sanity:** Windows zip lean/stripped layout (shared `bin/`, no `Renderer/`), Linux AppImage portable, macOS DMG full OCIO set — record sizes; no debug symbols/`*.glibc.txt`/`SHA256SUMS.txt`/tarballs in release assets.
 6. **Release:** 6 assets in canonical order uploaded via `upload-release-assets.ps1 -Resume`; title/body generated to describe 3 platforms × asset + checksum; internal artifacts moved to `releases/_internal/`; no CI workflow publishes releases; `Tests`/`Build Installer`/`Build pacman repo` workflows disabled.
 
 ---
