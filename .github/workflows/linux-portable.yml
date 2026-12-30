@@ -56,12 +56,12 @@ env:
   CYCLES_REF: b4e2d9e7f73b565feb0a15e4444256b6909f5168
   WGPU_VERSION: v27.0.4.0
   WGPU_SHA256: 271481ef76fbf3ea09631a6079e9493636ecf813cd9c92306c44a1a452991ba1
-  # Release files: Natron-2.6-linux-x86_64.AppImage / .tar.gz and their .sha256
+  # Release files: Natron-3D-linux-x86_64.AppImage / .tar.gz and their .sha256
   # files (built on Rocky 8 for glibc 2.28, but that is an implementation
   # detail). -debug-symbols.tar.gz and the AppImage .glibc.txt are internal
   # artifacts for appimage-test, not release assets. A non-default build type
   # is appended so a Debug build cannot be mistaken for it.
-  NAME: 2.6-linux-x86_64${{ inputs.build_type != 'RelWithDebInfo' && format('-{0}', inputs.build_type) || '' }}
+  NAME: 3D-linux-x86_64${{ inputs.build_type != 'RelWithDebInfo' && format('-{0}', inputs.build_type) || '' }}
 
 jobs:
   portable:
@@ -542,7 +542,7 @@ jobs:
         run: |
           docker exec -e FV="${{ inputs.fastvolume }}" natron-build bash -eo pipefail -c '
             cd /w; B=natron/build; bad=0
-            for f in $B/App/Natron $B/Renderer/NatronRenderer $B/PythonBin/natron-python \
+            for f in $B/App/Natron $B/App/natron-mcp $B/Renderer/NatronRenderer $B/PythonBin/natron-python \
                      $(find openfx-misc/build openfx-io/build openfx-arena/build nik-kit-natron/build ofxlab-build -name "*.ofx" -type f); do
               file "$f"
               if ldd "$f" | grep "not found"; then echo "::error::$f has unresolved libraries"; bad=1; fi

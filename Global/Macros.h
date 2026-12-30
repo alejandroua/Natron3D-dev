@@ -24,6 +24,9 @@
 #ifndef NATRON_GLOBAL_MACROS_H
 #define NATRON_GLOBAL_MACROS_H
 
+// Date-based build version (v.YYYY.MM.DD), generated at configure/build time.
+#include <NatronVersionDate.h>
+
 #ifdef __APPLE__
 #define __NATRON_OSX__
 #define __NATRON_UNIX__
@@ -81,9 +84,10 @@ namespace Python { }
 #define NATRON_ORGANIZATION_DOMAIN_SUB "inria"
 #define NATRON_ORGANIZATION_DOMAIN NATRON_ORGANIZATION_DOMAIN_SUB "." NATRON_ORGANIZATION_DOMAIN_TOPLEVEL
 #define NATRON_APPLICATION_NAME "Natron"
-#define NATRON_WEBSITE_URL "http://natrongithub.github.io"
+#define NATRON_PRODUCT_NAME "Natron 3D/OpenUSD"
+#define NATRON_WEBSITE_URL "https://github.com/alejandroua/Natron3D-dev"
 #define NATRON_FORUM_URL "https://discuss.pixls.us/c/software/natron"
-#define NATRON_ISSUE_TRACKER_URL "https://github.com/NatronGitHub/Natron/issues"
+#define NATRON_ISSUE_TRACKER_URL "https://github.com/alejandroua/Natron3D-dev/issues"
 
 // The MIME types for Natron documents are:
 // *.ntp: application/vnd.natron.project
@@ -160,7 +164,8 @@ namespace Python { }
 #define NATRON_VERSION_REVISION NATRON_VERSION_REVISION_26
 
 
-#define NATRON_LATEST_VERSION_URL "https://natrongithub.github.io/LATEST_VERSION.txt"
+#define NATRON_LATEST_VERSION_URL "https://api.github.com/repos/alejandroua/Natron3D-dev/releases/latest"
+#define NATRON_RELEASES_URL "https://github.com/alejandroua/Natron3D-dev/releases"
 #define NATRON_LAST_VERSION_FILE_VERSION 1
 
 // homemade builds should always show "Devel"
@@ -244,29 +249,10 @@ namespace Python { }
         NATRON_VERSION_MINOR, \
         NATRON_VERSION_REVISION)
 
-// Natron version string: if revision is 0, use only major.minor, else major.minor.revision
-#if NATRON_VERSION_REVISION > 0
-#define NATRON_VERSION_STRINGIZE__(major, minor, revision) \
-    # major "." # minor "." # revision
-
-#define NATRON_VERSION_STRINGIZE_(major, minor, revision) \
-    NATRON_VERSION_STRINGIZE__(major, minor, revision)
-
-#define NATRON_VERSION_STRING NATRON_VERSION_STRINGIZE_( \
-        NATRON_VERSION_MAJOR, \
-        NATRON_VERSION_MINOR, \
-        NATRON_VERSION_REVISION)
-#else
-#define NATRON_VERSION_STRINGIZE__(major, minor) \
-# major "." # minor
-
-#define NATRON_VERSION_STRINGIZE_(major, minor) \
-NATRON_VERSION_STRINGIZE__(major, minor)
-
-#define NATRON_VERSION_STRING NATRON_VERSION_STRINGIZE_( \
-        NATRON_VERSION_MAJOR, \
-        NATRON_VERSION_MINOR)
-#endif
+// Display version is date-based from now on: v.YYYY.MM.DD (no 2.6/2.7 etc.).
+// The numeric NATRON_VERSION_MAJOR/MINOR/REVISION macros above are kept only
+// for binary compatibility (OFX host version, project-format checks).
+#define NATRON_VERSION_STRING NATRON_VERSION_DATE
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////
 

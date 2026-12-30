@@ -15,7 +15,7 @@ listed under *Exceptions* here **and** in `tools/parity/allowlist.json`.
 | OFX plugins | 10 bundles: `Misc`, `CImg`, `IO`, `Arena`, `NikKit`, `GridWrap`, `UVGen`, `SharpenZ`, `TimeWarp`, `ZDefocusZ`, from the same pinned commits (`openfx-misc`, `openfx-io`, `openfx-arena`, `nik-kit-natron`, upstream OpenFX for `ofxlab`) |
 | PyPlugs | built-in + community `natron-plugins` (pinned commit), identical file list across platforms |
 | OCIO configs | full `Natron-v2.4` config set (9 config dirs: `natron`, `aces_*`, `blender*`, `nuke-default`, `spi-*`) on all three |
-| Launchers | `Natron`, `NatronRenderer`, `natron-python` present on all three |
+| Launchers | `Natron`, `NatronRenderer`, `natron-python`, `natron-mcp` (optional MCP stdio shim; built-in MCP server is compiled into `Natron`) present on all three |
 | Python | **3.13** on Linux (ASWF image) and macOS (pinned 3.13.18); **Windows exception 3.14.8** — MSYS2 archive PySide6 builds are cp312 (6.8.2–6.10.1) or cp314 (6.10.2–6.11.2), no cp313 build exists, so moving Windows to 3.13 would require rebuilding PySide6/Shiboken6 from source. Same stdlib prune (no `test`, `idlelib`, `tkinter`, `turtledemo`, `ensurepip`, `venv`, `pydoc_data`, `lib2to3`, `Tools`, `__pycache__`); `site-packages` = `PySide6` (8 modules: `QtAsyncio`, `QtConcurrent`, `QtCore`, `QtGui`, `QtNetwork`, `QtOpenGL`, `QtOpenGLWidgets`, `QtWidgets`), `shiboken6`, `qtpy`, `packaging`; no `dist-packages`; optional `OpenImageIO`/`PyOpenColorIO`/`imath`/`openvdb` Python bindings absent on all three (C++ only) |
 | Qt / PySide6 | **major 6**, PySide6 matches Qt within a platform. **Exception (P2-A):** conda-forge cannot co-install Qt/PySide6 6.8.3 (ICU 75 / libxml2 2.13) with OIIO 3.1 / OCIO 2.5 / FFmpeg 8 (ICU 78), so macOS uses **6.12.1**; Linux ASWF image **6.8.3**; Windows **6.11.2** (archive has 6.8.x/6.11.x). See `tools/parity/matrix.json` |
 | OpenImageIO / OpenColorIO | OIIO **3.1.x** (Windows + macOS 3.1.15, Linux image 3.1) / OCIO **2.5.2** (Linux image 2.5) |
@@ -44,13 +44,13 @@ and `tools/mac-build/{05-plugins,06-bundle}.sh`).
 | What | Why | Where tracked |
 |---|---|---|
 | Binary formats / file suffixes (`.exe`/`.dll` vs ELF/`.so` vs Mach-O/`.dylib`) | OS ABI | ignored by comparator (not a parity key) |
-| Layout prefixes (`App/`+`lib/` sitting next to the exe on Windows, `usr/bin/` in the AppImage, `Contents/MacOS/`+`Resources/` in `Natron.app`) | Natron path resolution per OS | `tools/parity/README.md` layout mapping |
+| Layout prefixes (`bin/`+`lib/` sitting next to the exe on Windows, `usr/bin/` in the AppImage, `Contents/MacOS/`+`Resources/` in `Natron.app`) | Natron path resolution per OS | `tools/parity/README.md` layout mapping |
 | Windows Python **3.14.8** (Linux 3.13.14 / macOS 3.13.18) | MSYS2 archive has no cp313 PySide6/Shiboken6 build (only cp312 6.8.2–6.10.1 and cp314 6.10.2–6.11.2); Python/PySide6 ABI must match per platform | P2-C decision; accepted exception |
 | Qt/PySide6 **6.8.3 Linux / 6.11.2 Windows / 6.12.1 macOS** | conda-forge cannot co-install Qt 6.8.3 (ICU 75) with OIIO 3.1 / OCIO 2.5 / FFmpeg 8 (ICU 78); MSYS2 archive has no cp313 PySide6; ASWF CY2026 image pins 6.8.3 | P2-A/P2-D; accepted exception |
 | Windows OIDN **2.3.3** (Linux/macOS 2.5.1) | MSYS2 archive carries 2.3.3; CPU device API used by Cycles is compatible | P2-C; accepted exception |
 | `packaging` patch version (Windows 26.3, Linux/macOS 26.4) | Pure-Python package from each platform's package set | allowlist.json |
 | `python.stdlib_dirs` | Module list follows Python 3.13 vs 3.14 + OS-specific modules; shared prune list enforced by build scripts, `site_packages`/`pyside6_modules` checked exactly | allowlist.json |
-| MCP bridge / tooling not bundled on any platform | MCP is a separate side app, not part of Natron (user decision 2026-12-25, P1-D) | omitted from Windows zip, Linux AppImage and macOS DMG |
+| MCP | Built-in MCP server (all 36 native tools + Preferences page, on by default) is compiled into `Natron`; the optional `natron-mcp` stdio↔HTTP shim is bundled as `bin/natron-mcp.exe`, `usr/bin/natron-mcp`, `Contents/MacOS/natron-mcp`; parity manifest checks its launcher presence | OS-level modal scanning in the shim: Win32 (Windows), Accessibility + CGWindowList (macOS, Accessibility permission needed to dismiss), X11 (Linux; Wayland reports unsupported). P1-D policy superseded by the built-in MCP feature. |
 | macOS ad-hoc signature only (no Developer ID / notarization) | **out of scope** (paid Apple Developer Program) | install note: right-click Open or `xattr -dr com.apple.quarantine /Applications/Natron.app` |
 | GPU Cycles (CUDA/OptiX) OFF everywhere | parity state is CPU-only; enabling CUDA is a separate feature decision (Windows needs MSVC/CUDA toolkit) | P4-A |
 | arm64 builds, G'MIC, paid signing | out of scope | P4-B |

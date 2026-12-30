@@ -2,7 +2,7 @@
 #
 # Run inside Natron's headless interpreter (from the workspace root or any
 # directory; the script locates itself):
-#   Natron-install\App\NatronRenderer.exe Natron\tools\usd-samples\usd_read_test.py
+#   Natron-install\bin\NatronRenderer.exe Natron\tools\usd-samples\usd_read_test.py
 #
 # The .usd/.usda/.usdc/.usdz assets are local-only and gitignored.  Generate
 # them first with:

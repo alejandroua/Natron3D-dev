@@ -64,7 +64,7 @@ AboutWindow::AboutWindow(QWidget* parent)
 {
     _scale = 1.;
 
-    setWindowTitle( tr("About %1").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ) );
+    setWindowTitle( tr("About %1").arg( QString::fromUtf8(NATRON_PRODUCT_NAME) ) );
     _mainLayout = new QVBoxLayout(this);
     setLayout(_mainLayout);
 
@@ -94,7 +94,7 @@ AboutWindow::AboutWindow(QWidget* parent)
         QString customBuild( QString::fromUtf8(NATRON_CUSTOM_BUILD_USER_NAME) );
         if ( !customBuild.isEmpty() ) {
             aboutText = QString::fromUtf8("<p>%1 custom build for %2 %3.</p>")
-                        .arg( QString::fromUtf8(NATRON_APPLICATION_NAME) )
+                        .arg( QString::fromUtf8(NATRON_PRODUCT_NAME) )
                         .arg(customBuild)
 #ifdef DEBUG
                         .arg( QString::fromUtf8("(debug)") );
@@ -108,8 +108,8 @@ AboutWindow::AboutWindow(QWidget* parent)
 #endif
 #endif
         } else {
-            aboutText = QString::fromUtf8("<p>%1 version %2 %3%4.</p>")
-                        .arg( QString::fromUtf8(NATRON_APPLICATION_NAME) )
+            aboutText = QString::fromUtf8("<p>%1 v.%2 %3%4.</p>")
+                        .arg( QString::fromUtf8(NATRON_PRODUCT_NAME) )
                         .arg( QString::fromUtf8(NATRON_VERSION_STRING) )
                         .arg( QString::fromUtf8(NATRON_DEVELOPMENT_STATUS) )
 #ifdef DEBUG
@@ -135,7 +135,7 @@ AboutWindow::AboutWindow(QWidget* parent)
     {
         QString endAbout = QString::fromUtf8("<p>%1</p>").arg( tr("See the <a href=\"%2\">%1 website</a> "
                                                                   "for more information on this software.")
-                             .arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ) // %1
+                             .arg( QString::fromUtf8(NATRON_PRODUCT_NAME) ) // %1
                              .arg( QString::fromUtf8(NATRON_WEBSITE_URL) ) ); // %2
         aboutText.append(endAbout);
     }

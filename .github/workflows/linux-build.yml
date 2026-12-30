@@ -323,7 +323,7 @@ jobs:
         run: |
           B=natron/build
           bad=0
-          for f in $B/App/Natron $B/Renderer/NatronRenderer $B/PythonBin/natron-python \
+          for f in $B/App/Natron $B/App/natron-mcp $B/Renderer/NatronRenderer $B/PythonBin/natron-python \
                    $(find openfx-misc/build openfx-io/build -name '*.ofx' -type f); do
             file "$f"
             if ldd "$f" | grep 'not found'; then
@@ -403,6 +403,11 @@ jobs:
           rm -rf "$R/dist"
           mkdir -p "$D/bin" "$D/Plugins/OFX/Natron" "$D/Plugins/PyPlugs" "$D/Resources" "$G"
           cp "$B/App/Natron" "$B/Renderer/NatronRenderer" "$B/PythonBin/natron-python" "$D/bin/"
+          if [ -x "$B/App/natron-mcp" ]; then
+            cp "$B/App/natron-mcp" "$D/bin/"
+          else
+            echo "::warning::natron-mcp stdio shim not built ($B/App/natron-mcp missing)"
+          fi
 
           for p in Misc CImg IO; do
             src=$(find openfx-misc/build openfx-io/build -name "$p.ofx" -type f | head -1)

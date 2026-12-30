@@ -21,6 +21,11 @@ cd "$R"
 rm -rf "$R/dist"
 mkdir -p "$D/bin" "$D/Plugins/OFX/Natron" "$D/Plugins/PyPlugs" "$D/Resources" "$G"
 cp "$B/App/Natron" "$B/Renderer/NatronRenderer" "$B/PythonBin/natron-python" "$D/bin/"
+if [ -x "$B/App/natron-mcp" ]; then
+    cp "$B/App/natron-mcp" "$D/bin/"
+else
+    echo "::warning::natron-mcp stdio shim not built ($B/App/natron-mcp missing)"
+fi
 
 for p in Misc CImg IO Arena NikKit; do
     src=$(find openfx-misc/build openfx-io/build openfx-arena/build nik-kit-natron/build -name "$p.ofx" -type f | head -1)

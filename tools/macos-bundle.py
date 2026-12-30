@@ -196,6 +196,17 @@ def main():
     else:
         print("  !! natron-python launcher not found at %s" % py_launcher)
 
+    # natron-mcp: the stdio <-> HTTP shim for MCP clients (parity with the
+    # Windows App/natron-mcp.exe and Linux usr/bin/natron-mcp). It is a small
+    # QtCore/QtNetwork console executable; the dylib collector below scans
+    # every Mach-O already present in Contents/MacOS, so its Qt dependencies
+    # are bundled like the other launchers'.
+    mcp_shim = os.path.join(args.build, "App", "natron-mcp")
+    if os.path.isfile(mcp_shim):
+        shutil.copy2(mcp_shim, os.path.join(contents, "MacOS", "natron-mcp"))
+    else:
+        print("  !! natron-mcp shim not found at %s" % mcp_shim)
+
     # OpenUSD helper: Contents/Resources/usdhelper (ReadGeo discovers
     # <Contents>/Resources/usdhelper/usdhelper_native). Self-contained from
     # tools/usdhelper/native/build-posix.sh: helper + libusd_ms/libtbb +
@@ -317,7 +328,7 @@ def main():
               os.path.join(os.path.expanduser("~"), "wgpu", "lib"),
               os.path.join(args.build, "App", "Natron.app", "Contents", "MacOS"),
               os.path.join(args.build, "Renderer")]
-    # Extra dependency prefixes (e.g. natron-fresh/extra-deps for Arena's
+    # Extra dependency prefixes (e.g. natron/extra-deps for Arena's
     # ImageMagick/poppler/SeExpr) come first so @rpath deps resolve there.
     search = [d for d in (args.lib_dir or [])] + search
 

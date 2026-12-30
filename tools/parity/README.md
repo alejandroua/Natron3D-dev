@@ -9,7 +9,7 @@ outside the explicit allow-list.
 
 | File | Purpose |
 |---|---|
-| `collect-manifest.py` | stdlib-only Python 3.8+ walker for a staged install (`App/` tree, AppImage AppDir / `squashfs-root`, `Natron.app` or DMG volume). Emits `parity-<platform>.json`. |
+| `collect-manifest.py` | stdlib-only Python 3.8+ walker for a staged install (`bin/` tree (or legacy `App/`), AppImage AppDir / `squashfs-root`, `Natron.app` or DMG volume). Emits `parity-<platform>.json`. |
 | `collect-refs.sh` | Writes the git commit of each sibling checkout (`natron`, `cycles`, `openfx-*`, `nik-kit-natron`, `openfx-upstream`, `natron-plugins`) + wgpu pin as JSON; missing repos are written as `null` so the comparator reports them. |
 | `compare-manifests.py` | Compares N manifests against `allowlist.json`, writes a Markdown report + optional JSON summary; exits 1 on unexplained differences. |
 | `allowlist.json` | Only OS-inherent differences go here, each with a reason. Everything else is a parity failure. |
@@ -23,7 +23,7 @@ outside the explicit allow-list.
 ## What is compared (manifest schema 1)
 
 - `natron.version`, `natron.commit`, `natron.branch` (from `NatronRenderer --version`, `--probe`)
-- `launchers.natron`, `launchers.renderer`, `launchers.natron-python` — all required present
+- `launchers.natron`, `launchers.renderer`, `launchers.natron-python`, `launchers.natron-mcp` - all required present
 - `ofx_bundles`: bundle name → `.ofx` binary names (10 bundles target)
 - `pyplugs`: sorted relative file list (excluding `__pycache__`, `.git`, `.github`, `.DS_Store`, `*.pyc`)
 - `ocio_configs`: sorted config directory names under `OpenColorIO-Configs/`
@@ -107,7 +107,7 @@ python3 tools/parity/compare-manifests.py \
 
 `--root` layouts understood:
 
-- **windows**: `Natron-install/` (`App/Natron.exe`, `App/natron-python.exe`, `bin/usdhelper/usdhelper_native.exe`, `lib/python3.14`, `Plugins/OFX/Natron/*.ofx.bundle`, `Plugins/PyPlugs`, `Resources/OpenColorIO-Configs`)
+- **windows**: `Natron-install/` (`bin/Natron.exe`, `bin/natron-python.exe`, `bin/usdhelper/usdhelper_native.exe`, `lib/python3.14`, `Plugins/OFX/Natron/*.ofx.bundle`, `Plugins/PyPlugs`, `Resources/OpenColorIO-Configs`)
 - **linux**: AppImage AppDir / `squashfs-root` (`usr/bin/...`, helper at `usr/bin/usdhelper/usdhelper_native`) or the `package.sh` tree (`bin/...`, helper at `bin/usdhelper/usdhelper_native`)
 - **macos**: `Natron.app` or a directory containing it (mounted DMG), e.g. `--root /Volumes/Natron/Natron.app`; helper at `Contents/Resources/usdhelper/usdhelper_native`
 

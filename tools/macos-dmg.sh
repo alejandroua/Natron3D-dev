@@ -11,7 +11,7 @@ cd "$ROOT"
 
 [ -d "$APP" ] || { echo "no $APP - run tools/macos-bundle.py first"; exit 1; }
 
-VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist" 2>/dev/null || echo 2.6)
+VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist" 2>/dev/null || date +%Y.%m.%d)
 STAMP=$(date +%Y%m%d)
 BUILD="$VER-$STAMP"
 

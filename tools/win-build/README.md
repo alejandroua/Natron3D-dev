@@ -43,7 +43,7 @@ build tree + sources, deletable afterward — see "Cleanup" below). `WITH_CYCLES
 under half that. When it finishes it prints:
 
 ```
-Launch: .../Natron-install/App/Natron.exe     ← double-click this
+Launch: .../Natron-install/bin/Natron.exe     ← double-click this
 ```
 
 **Only optional tweak:** to skip the long Cycles build, set `WITH_CYCLES=0` in `config.sh`
@@ -62,8 +62,8 @@ first (`nano config.sh`; Ctrl+O saves, Ctrl+X exits).
 | `03-cycles.sh`  | configure + build Cycles (skipped if `WITH_CYCLES=0`) |
 | `04-natron.sh`  | configure (Cycles flags conditional) + build Natron |
 | `05-plugins.sh` | build openfx-misc (Misc.ofx, CImg.ofx) + openfx-io (IO.ofx) |
-| `06-install.sh` | stage a clean `$INSTALL_DIR`: stripped shared `App/` (Natron.exe + NatronRenderer.exe + natron-python.exe + needed DLL closure) + Python + plugins + PyPlugs + OCIO |
-| `07-verify.sh`  | launch the staged App/NatronRenderer.exe headless with a clean PATH; assert version + plugins + Cycles |
+| `06-install.sh` | stage a clean `$INSTALL_DIR`: stripped shared `bin/` (Natron.exe + NatronRenderer.exe + natron-python.exe + needed DLL closure) + Python + plugins + PyPlugs + OCIO |
+| `07-verify.sh`  | launch the staged bin/NatronRenderer.exe headless with a clean PATH; assert version + plugins + Cycles |
 | `08-cleanup.sh` | **optional, destructive, NOT run by build-all** — after a verified install, delete the source/build trees (`Natron/ cycles/ openfx-misc/ openfx-io/ natron-plugins/`, ~10 GB); `Natron-install/` is self-contained. Prompts unless `--yes` |
 
 `build-all.sh` runs 00→07, tee-ing each phase to `logs/<phase>.log`, and stops loudly on failure.
@@ -104,7 +104,7 @@ scratch). After rebuilding, re-run `06-install.sh` to re-stage the new exes into
 with `cmake .. -G "MinGW Makefiles"` (the first rebuild is then a full one).
 
 > **Why the duplicate?** `06-install.sh` *copies* `Natron.exe` / `NatronRenderer.exe` from
-> `build-qt6/` into `Natron-install/App/`, strips them (`--strip-unneeded`), and stages only
+> `build-qt6/` into `Natron-install/bin/`, strips them (`--strip-unneeded`), and stages only
 > the DLL closure + Python + plugins they need around them — that's the relocatable bundle.
 > `NatronRenderer.exe` and `natron-python.exe` live next to `Natron.exe`, sharing one DLL and
 > plugin set instead of duplicating the whole closure. The full-symbol build tree stays
@@ -120,12 +120,12 @@ with `cmake .. -G "MinGW Makefiles"` (the first rebuild is then a full one).
   with a warning. Needs, on the build machine only: the CUDA Toolkit 13.x (`CUDA_DIR`) and Visual
   Studio 2022's C++ tools (`VCVARS`; nvcc compiles the GPU kernels with cl.exe, everything else stays
   MinGW). `CUDA_ARCHS` picks the card generations (default GTX 16 / RTX 20, RTX 30, 40, 50, plus PTX
-  for newer cards); ~20 min more Cycles build, ~35 MB of kernels staged in `App/lib/`.
+  for newer cards); ~20 min more Cycles build, ~35 MB of kernels staged in `bin/lib/`.
   Users need only an NVIDIA driver **580 or newer**; the PTX fallback (cards newer
   than the list) needs a driver at least as new as the toolkit. CUDA 13 can't build GTX 900 / 1000
   kernels: those cards stay on the CPU. LensDefocus / DeepDefocus Device = GPU needs none of this
   (wgpu, staged with FastVolumeRender's `wgpu_native.dll`).
-- `STAGE_RENDERER` — `1` also stage standalone `NatronRenderer.exe` into `App/` (shared DLLs)
+- `STAGE_RENDERER` — `1` also stage standalone `NatronRenderer.exe` into `bin/` (shared DLLs)
 - `JOBS` / `NATRON_JOBS` — parallelism (`auto`=nproc; Natron capped at 8 for moc safety)
 - Pinned dep refs (`CYCLES_REF`, `OPENFX_*_REF`) — keep the patches applying
 
@@ -156,7 +156,7 @@ git -C $NATRON_ROOT/openfx-io diff > tools/win-build/patches/openfx-io.patch
   runtime). If you hit a missing transitive DLL, `pacman -S <pkg>` it and re-run
   `06-install.sh` to re-bundle. See `BUILDING.md` §2.
 - Cycles statically links into Natron, so the unstripped build-tree exes are large (~2 GB
-  each with DWARF); `06-install.sh` strips the staged bundle (App/ ~550 MB including the
+  each with DWARF); `06-install.sh` strips the staged bundle (bin/ ~550 MB including the
   ~245-DLL runtime closure; full install ~1.7 GB including the 938 MB OCIO configs).
 
 ## GitHub Actions

@@ -54,6 +54,10 @@ FileDownloader::FileDownloader(const QUrl& imageUrl,
              SLOT(fileDownloaded(QNetworkReply*)) );
 
     QNetworkRequest request(imageUrl);
+    // GitHub API requires a User-Agent and the JSON media type for the
+    // releases/latest update check.
+    request.setRawHeader("User-Agent", "Natron3D-dev-update-check");
+    request.setRawHeader("Accept", "application/vnd.github+json");
     if (!useNetworkCache) {
         request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
     }

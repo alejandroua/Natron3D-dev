@@ -19,10 +19,18 @@
 
 cmake_minimum_required(VERSION 3.16.7)
 
+# Date-based version from now on: v.YYYY.MM.DD (no 2.6/2.7 etc.).
+# NATRON_VERSION_DATE in the environment pins it for reproducible/release builds.
+if(DEFINED ENV{NATRON_VERSION_DATE} AND NOT "$ENV{NATRON_VERSION_DATE}" STREQUAL "")
+    set(NATRON_VERSION_DATE "$ENV{NATRON_VERSION_DATE}")
+else()
+    string(TIMESTAMP NATRON_VERSION_DATE "%Y.%m.%d")
+endif()
+
 project(Natron
-    VERSION "2.6.0"
-    DESCRIPTION "Open Source Compositing Software"
-    HOMEPAGE_URL "https://natrongithub.github.io/"
+    VERSION "${NATRON_VERSION_DATE}"
+    DESCRIPTION "Natron 3D/OpenUSD - Open Source Compositing Software"
+    HOMEPAGE_URL "https://github.com/alejandroua/Natron3D-dev"
     LANGUAGES CXX C
 )
 
@@ -164,7 +172,7 @@ elseif(WIN32)
         add_link_options(-mwindows -municode)
         set(CMAKE_RC_COMPILER_INIT windres)
         set(CMAKE_RC_COMPILE_OBJECT
-            "<CMAKE_RC_COMPILER> <FLAGS> -O coff <DEFINES> -i <SOURCE> -o <OBJECT>")
+            "<CMAKE_RC_COMPILER> <DEFINES> <INCLUDES> <FLAGS> -O coff -i <SOURCE> -o <OBJECT>")
     endif()
 endif()
 
@@ -209,6 +217,10 @@ if(NATRON_BUILD_TESTS)
 endif()
 
 add_subdirectory(App)
+
+# Optional stdio <-> HTTP shim for MCP clients that only speak stdio (tiny
+# QtCore/QtNetwork console executable, no NatronEngine link).
+add_subdirectory(McpShim)
 
 # Opt-in GLSL/MRT feasibility testbed. Standalone executable, not linked
 # into Natron. Off by default; enable with `cmake -DBUILD_GLSL_TESTBED=ON ..`.

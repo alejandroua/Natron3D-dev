@@ -1,7 +1,7 @@
 # Dedicated UsdLuxShapingAPI IES profile test (archive + Import Lights + Cycles).
 #
 # Run inside Natron's headless interpreter:
-#   Natron-install\App\NatronRenderer.exe \
+#   Natron-install\bin\NatronRenderer.exe \
 #       Natron\tools\usd-samples\usd_ies_render_test.py
 #
 # Writes a tiny IES file + inline USD fixture under %TEMP%/natron_usd_ies_render:

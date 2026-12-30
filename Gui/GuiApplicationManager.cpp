@@ -50,6 +50,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/QtEnumConvert.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/Gui.h"
+#include "Gui/Mcp/McpService.h"
 #include "Gui/GuiDefines.h"
 #include "Gui/KnobGuiFactory.h"
 #include "Gui/SplashScreen.h"
@@ -1004,6 +1005,12 @@ GuiApplicationManager::initGui(const CLArgs& args)
     // Init documentation manager
     _imp->documentation.reset(new DocumentationManager);
     _imp->documentation->startServer();
+
+    // Built-in MCP server: started according to the MCP Server preferences.
+    McpService::instance()->initializeFromSettings();
+    QObject::connect(qApp, &QCoreApplication::aboutToQuit, []() {
+        McpService::instance()->shutdown();
+    });
 
     return exec();
 } // GuiApplicationManager::initGui

@@ -1,7 +1,7 @@
 # Cycles render test for MaterialX shape-pattern nodes (helper 0.27.0).
 #
 # Run inside Natron's headless interpreter:
-#   Natron-install\App\NatronRenderer.exe \
+#   Natron-install\bin\NatronRenderer.exe \
 #       Natron\tools\usd-samples\usd_shape_render_test.py
 #
 # Builds a 3x3 grid of emission-only quads under %TEMP% (UV 0..1, shape

@@ -2,12 +2,12 @@
 """Copy only the MINGW64 runtime DLLs a staged Windows install actually needs.
 
 Usage (from MSYS2 MINGW64 bash):
-    python3 copy-runtime-dlls.py <mingw-bin> <dest-app> <install-root>
+    python3 copy-runtime-dlls.py <mingw-bin> <dest-bin> <install-root>
 
-The roots are every staged App/ PE file (exes, Qt plugin DLLs, wgpu_native.dll),
+The roots are every staged bin/ PE file (exes, Qt plugin DLLs, wgpu_native.dll),
 every OFX plugin under <install-root>/Plugins/OFX, and every Python extension
 module under <install-root>/lib/python*. Their PE imports are walked
-recursively; each imported DLL found in <mingw-bin> is copied into <dest-app>
+recursively; each imported DLL found in <mingw-bin> is copied into <dest-bin>
 once. DLLs loaded by name at runtime rather than imported are added explicitly
 (OIIO Codec_*.dll, OIDN libOpenImageDenoise_device_*.dll, NSS softokn/freebl/
 nssckbi/ssl3).
@@ -44,7 +44,7 @@ def pe_imports(path, objdump, env):
 
 def main():
     if len(sys.argv) != 4:
-        sys.exit("usage: copy-runtime-dlls.py <mingw-bin> <dest-app> <install-root>")
+        sys.exit("usage: copy-runtime-dlls.py <mingw-bin> <dest-bin> <install-root>")
     source_dir, dest, root = (os.path.abspath(p) for p in sys.argv[1:4])
     if not os.path.isdir(source_dir) or not os.path.isdir(dest):
         sys.exit("source/dest directory missing: %s -> %s" % (source_dir, dest))
@@ -68,7 +68,7 @@ def main():
                 seen_roots.add(key)
                 roots.append(p)
 
-    # Everything already staged in App (exes, Qt plugins, wgpu_native.dll, ...).
+    # Everything already staged in bin (exes, Qt plugins, wgpu_native.dll, ...).
     for base, dirs, files in os.walk(dest):
         for f in files:
             if f.lower().endswith((".exe", ".dll", ".pyd")):

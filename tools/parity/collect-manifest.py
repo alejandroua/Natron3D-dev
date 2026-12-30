@@ -10,7 +10,7 @@ Usage:
         --probe --refs parity-refs-windows.json --out parity-windows.json
 
 `--root` may be:
-  * Windows: the staged install dir (App/, lib/, Plugins/, Resources/)
+  * Windows: the staged install dir (bin/, lib/, Plugins/, Resources/)
   * Linux:   the AppImage AppDir / extracted squashfs-root (usr/...), or the
              package.sh dist/Natron tree (bin/, lib/, Plugins/, Resources/)
   * macOS:   Natron.app, or a directory containing Natron.app (e.g. a mounted
@@ -30,7 +30,7 @@ import sys
 SCHEMA = 1
 
 VERSION_RE = re.compile(
-    r"Natron version\s+(\S+)\s+at commit\s+([0-9a-fA-F]+)\s+on branch\s+(\S+)"
+    r"Natron(?:\s+3D/OpenUSD)?\s+(?:version|v\.)\s*(\S+)\s+at commit\s+([0-9a-fA-F]+)\s+on branch\s+(\S+)"
 )
 
 PROBE_CODE = r"""
@@ -84,6 +84,7 @@ def resolve_layout(root, platform):
                 "natron": "Contents/MacOS/Natron",
                 "renderer": "Contents/MacOS/NatronRenderer",
                 "natron-python": "Contents/MacOS/natron-python",
+                "natron-mcp": "Contents/MacOS/natron-mcp",
             },
             "ofx": "Contents/PlugIns/OFX",
             "pyplugs": first_existing(app, ["Contents/Resources/PyPlugs", "Contents/PlugIns/PyPlugs"]),
@@ -92,12 +93,16 @@ def resolve_layout(root, platform):
             "usd_helper": "Contents/Resources/usdhelper/usdhelper_native",
         }
     if platform == "windows":
+        # Convention: executables live in bin/ (macOS keeps Contents/MacOS).
+        # Accept the former App/ layout for manifests collected from older builds.
+        wbin = "bin" if os.path.exists(os.path.join(root, "bin", "Natron.exe")) else "App"
         return {
             "root": root,
             "launchers": {
-                "natron": "App/Natron.exe",
-                "renderer": "App/NatronRenderer.exe",
-                "natron-python": "App/natron-python.exe",
+                "natron": wbin + "/Natron.exe",
+                "renderer": wbin + "/NatronRenderer.exe",
+                "natron-python": wbin + "/natron-python.exe",
+                "natron-mcp": wbin + "/natron-mcp.exe",
             },
             "ofx": "Plugins/OFX/Natron",
             "pyplugs": "Plugins/PyPlugs",
@@ -113,6 +118,7 @@ def resolve_layout(root, platform):
             "natron": prefix + "bin/Natron",
             "renderer": prefix + "bin/NatronRenderer",
             "natron-python": prefix + "bin/natron-python",
+            "natron-mcp": prefix + "bin/natron-mcp",
         },
         "ofx": prefix + "Plugins/OFX/Natron",
         "pyplugs": prefix + "Plugins/PyPlugs",
@@ -394,7 +400,7 @@ def collect_cycles(root, layout):
 
 def detect_platform(root):
     root = os.path.abspath(root)
-    if os.path.exists(os.path.join(root, "App", "Natron.exe")):
+    if os.path.exists(os.path.join(root, "bin", "Natron.exe")) or os.path.exists(os.path.join(root, "App", "Natron.exe")):
         return "windows"
     if os.path.exists(os.path.join(root, "Natron.app", "Contents")) or os.path.basename(root).lower() == "natron.app":
         return "macos"

@@ -278,10 +278,10 @@ CLArgs::isEmpty() const
 void
 CLArgs::printBackGroundWelcomeMessage()
 {
-    QString msg = tr("%1 Version %2\n"
+    QString msg = tr("%1 v.%2\n"
                      "(C) 2018-2023 The Natron developers\n"
                      "(C) 2013-2018 INRIA and Alexandre Gauthier-Foichat\n"
-                     ">>>Use the --help or -h option to print usage.<<<").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ).arg( QString::fromUtf8(NATRON_VERSION_STRING) );
+                     ">>>Use the --help or -h option to print usage.<<<").arg( QString::fromUtf8(NATRON_PRODUCT_NAME) ).arg( QString::fromUtf8(NATRON_VERSION_STRING) );
     std::cout << msg.toStdString() << std::endl;
 }
 
@@ -789,7 +789,7 @@ CLArgsPrivate::parse()
         if ( it != args.end() ) {
             it = args.erase(it);
 
-            QString msg = tr("%1 version %2 at commit %3 on branch %4").arg( QString::fromUtf8(NATRON_APPLICATION_NAME) ).arg( QString::fromUtf8(NATRON_VERSION_STRING) ).arg( QString::fromUtf8(GIT_COMMIT) ).arg( QString::fromUtf8(GIT_BRANCH) );
+            QString msg = tr("%1 v.%2 at commit %3 on branch %4").arg( QString::fromUtf8(NATRON_PRODUCT_NAME) ).arg( QString::fromUtf8(NATRON_VERSION_STRING) ).arg( QString::fromUtf8(GIT_COMMIT) ).arg( QString::fromUtf8(GIT_BRANCH) );
 #         if defined(NATRON_CONFIG_SNAPSHOT) || defined(DEBUG)
             msg += tr(" built on %1").arg( QString::fromUtf8(__DATE__) );
 #         endif

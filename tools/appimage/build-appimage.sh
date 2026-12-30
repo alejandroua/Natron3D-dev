@@ -158,6 +158,9 @@ args=( --appdir "$APPDIR"
        --icon-file "$WORK/natronIcon256_linux.png"
        --custom-apprun "$WORK/AppRun"
        --plugin qt )
+if [ -x "$APPDIR/usr/bin/natron-mcp" ]; then
+    args+=( --executable "$APPDIR/usr/bin/natron-mcp" )
+fi
 # FORCE_BUNDLE_LIBS: space-separated libraries to bundle even though they're
 # on the AppImage excludelist (--library bypasses it). The portable build
 # needs this for FreeType/HarfBuzz: its Qt requires newer ones than old hosts have.
