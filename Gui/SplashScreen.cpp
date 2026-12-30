@@ -104,10 +104,6 @@ SplashScreen::paintEvent(QPaintEvent*)
     p.drawPixmap(0, 0, _pixmap);
     p.setPen(Qt::white);
     p.drawText(QPointF(120 * _scale, 100 * _scale), _text);
-    QFont titleFont = p.font();
-    titleFont.setBold(true);
-    titleFont.setPointSizeF(titleFont.pointSizeF() * 1.35);
-    p.setFont(titleFont);
     p.drawText(QPointF(20 * _scale, _pixmap.height() - 15 * _scale), _versionString);
 }
 

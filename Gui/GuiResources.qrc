@@ -323,7 +323,9 @@
         <file>Resources/Images/classic/undo_grayscale.png</file>
         <file>Resources/Images/classic/unhide_unmodified.png</file>
         <file>Resources/Images/checkbox_tick.png</file>
+        <file>Resources/Images/checkbox_dash.png</file>
         <file>Resources/Images/checkbox_tick.png</file>
+        <file>Resources/Images/checkbox_dash.png</file>
         <file>Resources/Images/rotoNodeIcon.png</file>
         <file>Resources/Images/interp_constant.png</file>
         <file>Resources/Images/interp_linear.png</file>

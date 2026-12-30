@@ -150,7 +150,7 @@ McpPreferencesWidget::buildUi()
                            << QString::fromUtf8("Access")
                            << QString::fromUtf8("Description"));
     _tree->setRootIsDecorated(true);
-    _tree->setAlternatingRowColors(true);
+    _tree->setAlternatingRowColors(false);
     _tree->setUniformRowHeights(true);
     _tree->setSelectionMode(QAbstractItemView::NoSelection);
     _tree->header()->setSectionResizeMode(kColInstrument, QHeaderView::ResizeToContents);
